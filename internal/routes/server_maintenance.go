@@ -57,6 +57,9 @@ const (
 	maintenanceReasonImpactChanged     = "impact_changed"
 	maintenanceReasonImpactUnavailable = "impact_unavailable"
 	maintenanceReasonNotCancellable    = "maintenance_not_cancellable"
+	// An agent starts an OS update only after a recent restore point.
+	maintenanceReasonRestorePoint  = "restore_point_required"
+	maintenanceReasonNightlyBackup = "nightly_backup_required"
 )
 
 var maintenancePlanDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -257,6 +260,15 @@ func (h serverRuntimeHandlers) maintenanceAction(e *httpx.Event) error {
 	}
 	if server.LastHeartbeatAt == nil || now.Sub(server.LastHeartbeatAt.UTC()) > runtimehealth.FreshHeartbeatWindow {
 		return writeServerMaintenanceDenial(e, http.StatusConflict, maintenanceReasonHeartbeatStale, nil)
+	}
+	// Before the plan: a plan is good for minutes only, a backup can take longer.
+	if request.Action == controlplane.ServerMaintenanceActionUpdate && agentOriginated(ctx) {
+		point := h.restorePointOf(ctx, *server)
+		if requirement := agentUpdateRestorePoint(point); !requirement.Met {
+			return writeServerMaintenanceDenial(e, http.StatusConflict, requirement.ReasonCode, map[string]any{
+				"restore_point": point, "max_age_seconds": requirement.MaxAgeSeconds,
+			})
+		}
 	}
 	if request.Action == controlplane.ServerMaintenanceActionUpdate {
 		plan, planErr := m.jobs.LatestServerMaintenancePlan(ctx, tenantID, server.ID, request.ExpectedPlanDigest)
@@ -493,6 +505,25 @@ type maintenanceGuidance struct {
 }
 
 var serverMaintenanceGuidance = map[string]maintenanceGuidance{
+	maintenanceReasonRestorePoint: {
+		title: "An agent needs a recent restore point before an OS update",
+		body:  "The newest restore point of this server's application data is missing, older than 24 hours or cannot be read. No update was started.",
+		steps: []string{
+			"Make a restore point with create_server_restore_point and follow its action card until it is completed.",
+			"Read get_server_restore_point until it shows the new restore point, which can take about 30 minutes, then make a new update plan and start the update.",
+			"If the restore point cannot be made, tell the person. They can start the update themselves.",
+		},
+		retryable: true,
+	},
+	maintenanceReasonNightlyBackup: {
+		title: "An agent needs the nightly backup of this server before an OS update",
+		body:  "This server backs itself up every night, and its newest nightly backup counts as the restore point. It is missing, older than 24 hours or cannot be read. No update was started.",
+		steps: []string{
+			"Wait for the next nightly backup and read get_server_restore_point until it shows one that is at most 24 hours old. create_server_restore_point does not work on this server.",
+			"If the nightly backup stays away, tell the person. They can start the update themselves.",
+		},
+		retryable: true,
+	},
 	maintenanceReasonImpactRequired: {
 		title: "Review the maintenance impact",
 		body:  "Start maintenance with the digest of a current impact preview for this server and operation.",

@@ -76,11 +76,12 @@ func pairingAgentGuidanceFor(stack *controlplane.Stack, serverMode string) strin
 	}
 }
 
-// PairingTokenWithheld reports a call that must not receive the raw token: it
-// entered through MCP, or the Gateway signed it for anyone but the person. The
-// token enrols a host under the person's account, so it stays out of an
-// agent's context.
-func PairingTokenWithheld(ctx context.Context) bool {
+// CredentialWithheld reports a call that must not receive a live credential or
+// a one-time sign-in link: it entered through MCP, or the Gateway signed it for
+// anyone but the person. A pairing token enrols a host under the person's
+// account and a sign-in link opens an account, so neither enters an agent's
+// context.
+func CredentialWithheld(ctx context.Context) bool {
 	claims, _ := middleware.VerifiedStepUpFromContext(ctx)
 	return preenrollment.AgentCall(ctx) || strings.TrimSpace(claims.AgentID) != ""
 }
@@ -210,7 +211,7 @@ func createPairingTokenFromStore(stores RouteStores) func(e *httpx.Event) error 
 			"id":         minted.TokenID,
 			"expires_at": minted.ExpiresAt,
 		}
-		if PairingTokenWithheld(ctx) {
+		if CredentialWithheld(ctx) {
 			response["guidance"] = pairingAgentGuidanceFor(stack, req.ServerProvisioningMode)
 		} else {
 			response["token"] = minted.Token
@@ -240,7 +241,7 @@ func WithPlannedServer(req PairingTokenParams, serverID string) PairingTokenPara
 // MintedStackPairing is the outcome of MintStackPairingToken. The raw Token is
 // a live enrollment credential; callers must not persist it anywhere except
 // the registration job result (where the add-server wizard reads it), and must
-// not answer it to an agent (PairingTokenWithheld).
+// not answer it to an agent (CredentialWithheld).
 type MintedStackPairing struct {
 	TokenID   string
 	Token     string

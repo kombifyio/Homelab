@@ -48,7 +48,7 @@ func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.
 		if dbPool != nil {
 			alertStore = monitoring.NewPostgresAlertStateStore(dbPool)
 		}
-		boot.alertEngine = monitoring.NewAlertEngine(boot.queryBackend, combinedNotifier(optional), monitoring.DefaultAlertRules(), monitoring.AlertEngineConfig{
+		boot.alertEngine = monitoring.NewAlertEngine(boot.queryBackend, combinedNotifier(optional), monitoring.DefaultAlertRulesForOutboxRetention(serverRegistryOutboxRetention()), monitoring.AlertEngineConfig{
 			Outboxes: outboxes,
 			Interval: cfg.Monitoring.AlertIntervalDuration(),
 			Logger:   log.Logger,

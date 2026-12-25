@@ -25,12 +25,11 @@
     NoCurrentAnswerError,
     readUntilCurrent,
   } from "#lib/api/current-answer.js";
-  import {
-    signInNeedsOpenAddress,
-    type HomeAddressReach,
-  } from "#lib/api/server-home-address.js";
+  import { type HomeAddressReach } from "#lib/api/server-home-address.js";
   import { ownerUsernameFromEmail } from "#lib/wizard/session-owner.js";
   import { tr, stateLabel, getLocale } from "#lib/i18n.svelte.js";
+  import { cloudHref } from "#lib/cloud-links.js";
+  import { authStore } from "#lib/stores/auth.svelte.js";
   import OwnerReadiness from "./OwnerReadiness.svelte";
   import HouseholdAppPicker from "./HouseholdAppPicker.svelte";
   import { householdAppLabel } from "./household-app-label.js";
@@ -52,10 +51,7 @@
   const showOwner = $derived(section !== "household");
   const showHousehold = $derived(section !== "owner");
   let status = $state<HomelabIdentityStatus | null>(null);
-  const addressMissing = $derived(
-    address === "device" ||
-      (!!address && address !== "open" && signInNeedsOpenAddress(status?.owner.origin)),
-  );
+  const addressMissing = $derived(!!address && address !== "open");
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
@@ -371,7 +367,11 @@
         {tr(
           address === "device"
             ? "homeNames.passkeyWaits"
-            : "wizard.identity.addressMissing",
+            : address === "setting_up"
+              ? "wizard.identity.addressSettingUp"
+              : address === "unavailable"
+                ? "wizard.identity.addressUnavailable"
+                : "wizard.identity.addressMissing",
         )}
       </p>
     {:else}<p>
@@ -429,10 +429,25 @@
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {/if}
-  {#if showHousehold && section === "household" && status && !status.household.planned_people?.length}
-    <p data-testid="homelab-identity-no-planned-people">
-      {tr("wizard.settings.noPlannedPeople")}
-    </p>
+  {#if showHousehold && section === "household" && status}
+    {#if !status.household.planned_people?.length && !status.household.members?.length && !status.household.members_incomplete}
+      <p data-testid="homelab-identity-no-planned-people">
+        {tr("wizard.settings.noPlannedPeople")}
+      </p>
+    {/if}
+    <!-- People join through the household in kombify Cloud; without Cloud there is none. -->
+    {#if authStore.deploymentMode === "saas"}
+      <a
+        class="quiet"
+        href={cloudHref("/dashboard/household?tab=setup")}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="homelab-identity-add-people"
+        ><UsersRound size={14} aria-hidden="true" />{tr(
+          "wizard.settings.addPeopleInCloud",
+        )}</a
+      >
+    {/if}
   {/if}
   {#if showHousehold && section === "household" && status?.household.members?.length}
     <section class="household members" data-testid="homelab-identity-members">

@@ -203,6 +203,12 @@ func (r *commandReader) node(node syntax.Node, taken map[*syntax.Word]bool) {
 		r.piped = r.piped || ok && (pipe.Op == syntax.Pipe || pipe.Op == syntax.PipeAll)
 	case *syntax.ProcSubst:
 		r.piped = true
+		r.refuseIf(substHasHeredocAndSemicolon(node.Stmts))
+	case *syntax.CmdSubst:
+		// Bash 5.2 drops semicolons at or after a here-document inside $(...)
+		// and <(...)/(>...), which can join later words onto an earlier command
+		// differently from mvdan.cc/sh (ADR-0058). Refuse fail-closed.
+		r.refuseIf(substHasHeredocAndSemicolon(node.Stmts))
 	case *syntax.CoprocClause:
 		// bash takes the first word for a name only before a compound command.
 		_, simple := leftmost(node.Stmt).(*syntax.CallExpr)
@@ -268,6 +274,50 @@ func leftmost(statement *syntax.Stmt) syntax.Command {
 		statement = list.X
 	}
 	return nil
+}
+
+// substHasHeredocAndSemicolon reports whether a command or process substitution
+// mixes a here-document with a semicolon at or after it (not crossing into
+// nested substitutions, which are checked on their own visit).
+func substHasHeredocAndSemicolon(stmts []*syntax.Stmt) bool {
+	var firstHdoc uint
+	hasHdoc := false
+	var semicolons []uint
+	for _, stmt := range stmts {
+		syntax.Walk(stmt, func(n syntax.Node) bool {
+			if n == nil {
+				return true
+			}
+			switch n.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				return false
+			}
+			switch typed := n.(type) {
+			case *syntax.Redirect:
+				if (typed.Op == syntax.Hdoc || typed.Op == syntax.DashHdoc) && typed.OpPos.IsValid() {
+					off := typed.OpPos.Offset()
+					if !hasHdoc || off < firstHdoc {
+						firstHdoc = off
+						hasHdoc = true
+					}
+				}
+			case *syntax.Stmt:
+				if typed.Semicolon.IsValid() {
+					semicolons = append(semicolons, typed.Semicolon.Offset())
+				}
+			}
+			return true
+		})
+	}
+	if !hasHdoc {
+		return false
+	}
+	for _, off := range semicolons {
+		if off >= firstHdoc {
+			return true
+		}
+	}
+	return false
 }
 
 // takePatterns takes the words an expansion only searches for.
@@ -372,7 +422,7 @@ func (r *commandReader) data(text string, argument bool) {
 	if isScript || !argument {
 		plain = references(text)
 	}
-	r.refuseIf(tokenCarries(text) || urlCarries(plain) || fieldCarries(plain) || headerLineCarries(plain) || assignmentCarries(plain, false) ||
+	r.refuseIf(tokenCarries(text) || urlCarries(plain) || fieldCarries(plain) || headerLineCarries(plain) || sqlPasswordCarries(plain) || assignmentCarries(plain, false) ||
 		argument && assignmentCarries(text, true))
 	if !isScript {
 		return

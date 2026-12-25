@@ -119,12 +119,15 @@
 <!-- A finished setup always offers the owner's first sign-in: this page may
      have been opened from the dashboard and know nothing of the wizard. -->
 {#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff || creation.homelabInstalled)}
-  <OwnerAccessGuide
-    route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
-  />
+  <!-- One sign-in block: the address above, the passkey here, and the help for
+       a lost passkey beneath it (the address guide used to repeat the first). -->
   <IdentitySetup
     deploymentId={creation.stackId}
     address={creation.homelabInstalled ? addressReach : undefined}
+  />
+  <OwnerAccessGuide
+    route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
+    recoveryOnly
   />
 {/if}
 {#if profileOwner && !creation.degradedCompletion}

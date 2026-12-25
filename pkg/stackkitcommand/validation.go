@@ -41,6 +41,7 @@ var ObservedStackKitCapabilities = append([]string{
 	HostOperateCapability,
 	HostContainerPackagesCapability,
 	HostUnitJournalCapability,
+	HostUnitNamesCapability,
 	ApplicationTransferPresignedRelayCapability,
 	GuardTerminalCapability,
 	DrivesCapability,
@@ -1169,11 +1170,14 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && IsGuardHostOperation(command.Operation) {
 		if IsGuardHostMutation(command.Operation) {
-			required = append(required, HostOperateCapability)
+			required = append(required, HostActionCapabilities(command.HostTarget, command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION)...)
 		} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES {
 			required = append(required, HostContainerPackagesCapability)
 		} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL {
 			required = append(required, HostUnitJournalCapability)
+			if strings.Contains(command.HostTarget, `\`) {
+				required = append(required, HostUnitNamesCapability)
+			}
 		} else {
 			required = append(required, HostInspectCapability)
 		}

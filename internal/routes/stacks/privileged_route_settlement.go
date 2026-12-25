@@ -1,7 +1,9 @@
 package stacks
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -59,7 +61,7 @@ func PrivilegedRouteDecisionForStack(ctx context.Context, stack *controlplane.St
 	} else {
 		decision = specv2.PreparePrivilegedRouteDecision(committed)
 	}
-	if !orchestrator.HasAppliedStackSpec(stack.Config) {
+	if !orchestrator.CanSettlePrivilegedRoutes(stack.Status, stack.Config) {
 		decision = decision.WithoutAppliedStackSpec()
 	}
 	if !tenantguard.Active() {
@@ -184,4 +186,97 @@ func OwnerInPerson(e *httpx.Event, mode config.DeploymentMode) bool {
 	}
 	_, err := authsession.ClaimsFrom(ctx)
 	return err == nil
+}
+
+// admitNotAppliedDeploySettlement validates and persists the owner's chosen
+// privileged-route settlement for a stack that has no applied StackSpec yet
+// before POST /api/v1/stacks/{id}/deploy starts its rollout. It keeps the
+// exact same person-only, step-up and prepared-candidate checks as
+// retryStackRollout and never silently opts in to remote access.
+func (h crudRouteHandlers) admitNotAppliedDeploySettlement(e *httpx.Event, stack *controlplane.Stack, candidate map[string]any, ownerApproved bool) (*controlplane.Stack, error) {
+	if !ownerApproved {
+		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Settling refused settings requires explicit owner approval", map[string]any{
+			"reason_code": "owner_approval_required", "retryable": false,
+		})
+	}
+	if orchestrator.HasAppliedStackSpec(stack.Config) {
+		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "An applied stack settles refused settings through rollout retry", map[string]any{
+			"reason_code": "applied_stack_requires_rollout_retry", "retryable": false,
+		})
+	}
+	committed := StoredStackSpec(stack)
+	if len(specv2.LegacyPrivilegedPolicies(committed)) == 0 {
+		// If a prior click already saved this exact candidate before deploy
+		// dispatch failed transiently (e.g. ErrNoAssignedWorkers), treat the
+		// retry with the identical candidate as already settled and proceed.
+		if sameJSONDocument(committed, candidate) {
+			return stack, nil
+		}
+		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "This stack has no refused privileged settings to settle", map[string]any{
+			"reason_code": "privileged_route_settlement_not_required", "retryable": false,
+		})
+	}
+	if pending, err := controlplane.PendingSettlementOf(stack.Config); err != nil {
+		return nil, httpx.Reject(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to inspect pending settlement", nil)
+	} else if pending != nil {
+		return nil, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Another choice for this server's settings is already waiting", map[string]any{
+			"reason_code": "privileged_route_settlement_pending", "retryable": false,
+		})
+	}
+	if decisionErr := h.admitPrivilegedRouteDecision(e, committed, candidate); decisionErr != nil {
+		return nil, decisionErr
+	}
+	migrator := h.specMigrator
+	if migrator == nil {
+		migrator = currentSpecMigrator()
+	}
+	if corrector, ok := migrator.(specv2.PrivilegedRouteCorrector); ok {
+		option, prepared := corrector.CorrectPrivilegedRoutes(e.Request.Context(), committed).PreparedOption(candidate)
+		switch {
+		case prepared && option.Correction == specv2.CorrectionReady:
+		case prepared && option.Correction == specv2.CorrectionNotSupported:
+			return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "The installed StackKits release does not accept this correction for the stored StackSpec", map[string]any{
+				"reason_code": "privileged_route_correction_not_supported", "retryable": false,
+			})
+		case prepared:
+			return nil, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+				"The installed StackKits release could not verify this correction right now", map[string]any{
+					"reason_code": "privileged_route_correction_unverified", "retryable": true,
+				})
+		default:
+			return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "The submitted StackSpec is not a prepared correction of this stack's refused settings", map[string]any{
+				"reason_code": "privileged_route_correction_invalid", "retryable": false,
+			})
+		}
+	} else if _, exact := specv2.IsPrivilegedRouteSettlement(committed, candidate); !exact {
+		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "The submitted StackSpec is not an exact settlement of this stack's refused settings", map[string]any{
+			"reason_code": "privileged_route_correction_invalid", "retryable": false,
+		})
+	}
+	nextConfig := cloneMapForMutation(stack.Config)
+	nextConfig[stackConfigKeySpecV2] = cloneMapForMutation(candidate)
+	updated, err := h.stackStore.CompareAndSwapStackConfig(e.Request.Context(), controlplane.StackConfigCAS{
+		TenantID:          stack.TenantID,
+		StackID:           stack.ID,
+		ExpectedUpdatedAt: stack.UpdatedAt,
+		Config:            nextConfig,
+	})
+	if err != nil {
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return nil, refusal
+		}
+		return nil, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Stack settings changed while saving your choice; try again", map[string]any{
+			"reason_code": "stack_config_conflict", "retryable": true,
+		})
+	}
+	return updated, nil
+}
+
+func sameJSONDocument(left, right map[string]any) bool {
+	if len(left) == 0 || len(right) == 0 {
+		return false
+	}
+	leftRaw, leftErr := json.Marshal(left)
+	rightRaw, rightErr := json.Marshal(right)
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftRaw, rightRaw)
 }

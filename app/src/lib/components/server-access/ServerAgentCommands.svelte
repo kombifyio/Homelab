@@ -61,6 +61,7 @@
       const found = await listJobs({
         type: "agent-terminal.ssh",
         kitDeploymentId: stackId,
+        serverId,
         page: next,
         perPage: PAGE,
       });
@@ -71,7 +72,7 @@
         .filter(({ id }) => !seen.has(id));
       receipts = next === 1 ? added : [...receipts, ...added];
       page = next;
-      more = found.items.length === PAGE;
+      more = found.page < found.totalPages;
     } catch {
       if (mine === generation) failed = true;
     }
@@ -124,10 +125,6 @@
               class="mt-1 whitespace-pre-wrap font-mono text-xs text-foreground [overflow-wrap:anywhere] [unicode-bidi:isolate]"><code
                 >{text(fields.command)}</code
               ></pre>
-          {:else}
-            <p class="mt-1 text-muted-foreground">
-              {tr("ui.serverCommands.notRecorded")}
-            </p>
           {/if}
         </li>
       {/each}

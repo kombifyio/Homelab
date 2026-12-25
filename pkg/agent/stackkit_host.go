@@ -207,6 +207,9 @@ var hostCapabilities = []hostCapability{
 	{stackkitcommand.HostUnitJournalCapability, func(*StackKitExecutor, string) bool {
 		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("systemctl") && installedTool("journalctl")
 	}},
+	{stackkitcommand.HostUnitNamesCapability, func(*StackKitExecutor, string) bool {
+		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("systemctl")
+	}},
 	// The home network move commands act on the workspace and need no root.
 	{stackkitcommand.NetworkCapability, func(_ *StackKitExecutor, release string) bool {
 		return stackkitcommand.ReleaseAtLeast(release, stackkitcommand.MinNetworkRelease)

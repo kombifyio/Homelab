@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
@@ -188,6 +189,14 @@ func NewAlertEngine(backend MetricsQueryBackend, notifier Notifier, rules []Aler
 
 // DefaultAlertRules returns built-in alert rules for common infrastructure conditions.
 func DefaultAlertRules() []AlertRule {
+	return DefaultAlertRulesForOutboxRetention(serverregistry.DefaultOutboxRetention)
+}
+
+// DefaultAlertRulesForOutboxRetention returns built-in alert rules with the
+// server_registry_outbox prune-stall threshold aligned to the active outbox
+// retention window.
+func DefaultAlertRulesForOutboxRetention(outboxRetention time.Duration) []AlertRule {
+	stallThreshold, stallLabel := outboxPruneStallThreshold(outboxRetention)
 	return []AlertRule{
 		{
 			Name:        "HighCPU",
@@ -222,9 +231,9 @@ func DefaultAlertRules() []AlertRule {
 			MessageCode: "container_down",
 		},
 		{
-			// server_registry_outbox is bounded by the registry sweeper's 30d
-			// retention prune until the K6 projector lands; a growing estimate
-			// means the prune is not keeping up with accepted revisions.
+			// server_registry_outbox is bounded by the registry sweeper's
+			// retention prune; a growing estimate means the prune is not
+			// keeping up with accepted revisions.
 			Name:        "ServerRegistryOutboxBacklog",
 			Expr:        `server_registry_outbox_rows_estimate > 500000`,
 			For:         30 * time.Minute,
@@ -233,16 +242,32 @@ func DefaultAlertRules() []AlertRule {
 			MessageCode: "server_registry_outbox_backlog",
 		},
 		{
-			// Oldest row far beyond the 30d retention window means the prune
+			// Oldest row far beyond the active retention window means the prune
 			// loop has stalled entirely.
 			Name:        "ServerRegistryOutboxPruneStalled",
-			Expr:        `server_registry_outbox_oldest_age_seconds > 3456000`,
+			Expr:        fmt.Sprintf("server_registry_outbox_oldest_age_seconds > %d", int64(stallThreshold/time.Second)),
 			For:         1 * time.Hour,
 			Severity:    "warning",
-			Message:     "server_registry_outbox oldest row is older than 40 days; retention prune stalled (%v seconds)",
+			Message:     fmt.Sprintf("server_registry_outbox oldest row is older than %s; retention prune stalled (%%v seconds)", stallLabel),
 			MessageCode: "server_registry_outbox_prune_stalled",
 		},
 	}
+}
+
+func outboxPruneStallThreshold(retention time.Duration) (time.Duration, string) {
+	if retention <= 0 {
+		retention = serverregistry.DefaultOutboxRetention
+	}
+	grace := min(3*24*time.Hour, max(time.Hour, retention))
+	threshold := retention + grace
+	if threshold%(24*time.Hour) == 0 {
+		days := int(threshold / (24 * time.Hour))
+		if days == 1 {
+			return threshold, "1 day"
+		}
+		return threshold, fmt.Sprintf("%d days", days)
+	}
+	return threshold, threshold.String()
 }
 
 // Run starts the alert evaluation loop. Blocks until ctx is canceled.

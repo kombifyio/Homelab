@@ -20,7 +20,9 @@ import (
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/features"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 func TestRequireAuthAcceptsSignedEdgeIdentity(t *testing.T) {
@@ -463,4 +465,232 @@ func TestPilotLogRouteRequiresSignedFeatureFlag(t *testing.T) {
 	if got := call(grantedCtx).Code; got != http.StatusServiceUnavailable {
 		t.Fatalf("granted non-staff test identity status = %d, want 503 (past feature gate)", got)
 	}
+}
+
+type stubHomeAddressStacks struct{ stack *controlplane.Stack }
+
+func (s stubHomeAddressStacks) GetStack(context.Context, string, string) (*controlplane.Stack, error) {
+	if s.stack == nil {
+		return nil, controlplane.ErrNotFound
+	}
+	return s.stack, nil
+}
+
+type stubHomeAddressReach struct {
+	rows []guardreach.Row
+	err  error
+}
+
+func (s stubHomeAddressReach) ListByTenant(context.Context, string) ([]guardreach.Row, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.rows, nil
+}
+
+func stackWithDomain(domain string) *controlplane.Stack {
+	return &controlplane.Stack{
+		ID: "stk-1",
+		Config: map[string]any{
+			"stack_spec_v2": map[string]any{
+				"network": map[string]any{
+					"domain": map[string]any{"base": domain},
+				},
+			},
+		},
+	}
+}
+
+func TestEnrichHomeAddressSignInFailsClosedUntilServed(t *testing.T) {
+	baseServer := controlplane.ServerRuntime{ID: "srv-1", TenantID: "t-1", StackID: "stk-1", WorkerID: "wrk-1", ConnectionState: "connected"}
+
+	t.Run("not_applicable without stack fails closed as setting_up", func(t *testing.T) {
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{Stacks: stubHomeAddressStacks{}}}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("sign_in_state = %q, want %q", resp.SignInState, signInStateSettingUp)
+		}
+	})
+
+	t.Run("available with waiting state stays waiting only when address exists", func(t *testing.T) {
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{
+			Stacks: stubHomeAddressStacks{stack: stackWithDomain("alpha.kombify.me")},
+		}}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportAvailable, Address: "alpha.kombify.me", State: stackkitcommand.HomeAddressWaiting, Reason: "sign_in_not_ready"}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateWaiting || resp.SignInReason != "sign_in_not_ready" {
+			t.Fatalf("got (%q, %q), want (waiting, sign_in_not_ready)", resp.SignInState, resp.SignInReason)
+		}
+		resp.State = stackkitcommand.HomeAddressOpen
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateServed {
+			t.Fatalf("open home sign_in_state = %q, want served", resp.SignInState)
+		}
+	})
+
+	t.Run("offline support fails closed as unavailable", func(t *testing.T) {
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{
+			Stacks: stubHomeAddressStacks{stack: stackWithDomain("alpha.kombify.me")},
+		}}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportOffline}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateUnavailable {
+			t.Fatalf("offline sign_in_state = %q, want unavailable", resp.SignInState)
+		}
+	})
+
+	t.Run("placeholder sh.kombify.me stays setting_up", func(t *testing.T) {
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{
+			Stacks: stubHomeAddressStacks{stack: stackWithDomain("sh.kombify.me")},
+		}}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("placeholder sign_in_state = %q, want setting_up", resp.SignInState)
+		}
+	})
+
+	t.Run("cloud kombify.me fails closed without reach row or on reach error", func(t *testing.T) {
+		workers := controlplane.NewMemoryStore()
+		_, err := workers.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{
+			ID: "wrk-1", TenantID: "t-1",
+			Resources: map[string]any{"deployment": map[string]any{"sign_in_origin_url": "https://h1234.kombifyid.com"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Missing reach row must NOT fall through to served even when worker observed sign_in_origin_url.
+		h := serverRuntimeHandlers{
+			homeAddress: &ServerHomeAddressRouteConfig{
+				Stacks:  stubHomeAddressStacks{stack: stackWithDomain("alpha.kombify.me")},
+				Workers: workers,
+			},
+			reach: stubHomeAddressReach{},
+		}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("missing reach row = %q, want setting_up", resp.SignInState)
+		}
+		// Reach read error must fail closed as unavailable.
+		h.reach = stubHomeAddressReach{err: fmt.Errorf("db error")}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateUnavailable {
+			t.Fatalf("reach error = %q, want unavailable", resp.SignInState)
+		}
+		// Pending reach row stays setting_up; connected registered row becomes served.
+		pending := guardreach.Row{
+			WorkerID: "wrk-1", Generation: 1,
+			Public: guardreach.PublicReach{Enabled: true},
+			Me:     guardreach.Target{State: guardreach.TargetPending, Generation: 1},
+		}
+		h.reach = stubHomeAddressReach{rows: []guardreach.Row{pending}}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("pending reach sign_in_state = %q, want setting_up", resp.SignInState)
+		}
+		ready := pending
+		ready.Me = guardreach.Target{State: guardreach.TargetRegistered, Generation: 1, Ref: "alpha.kombify.me"}
+		ready.Relay = guardreach.RelayReport{State: guardreach.RelayStateConnected, Generation: 1}
+		h.reach = stubHomeAddressReach{rows: []guardreach.Row{ready}}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateServed {
+			t.Fatalf("connected reach sign_in_state = %q, want served", resp.SignInState)
+		}
+		// Nil reach reader must fail closed as setting_up.
+		hNilReach := serverRuntimeHandlers{
+			homeAddress: &ServerHomeAddressRouteConfig{
+				Stacks:  stubHomeAddressStacks{stack: stackWithDomain("alpha.kombify.me")},
+				Workers: workers,
+			},
+		}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		hNilReach.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("nil reach reader = %q, want setting_up", resp.SignInState)
+		}
+		// Registered row with Public.Enabled=false stays setting_up.
+		privateRow := ready
+		privateRow.Public = guardreach.PublicReach{Enabled: false}
+		h.reach = stubHomeAddressReach{rows: []guardreach.Row{privateRow}}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("private kombify.me = %q, want setting_up", resp.SignInState)
+		}
+	})
+
+	t.Run("local-only home waits for home_names then reports home_only", func(t *testing.T) {
+		workers := controlplane.NewMemoryStore()
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{
+			Stacks:  stubHomeAddressStacks{stack: stackWithDomain("lab.home")},
+			Workers: workers,
+		}}
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("local-only without home_names = %q, want setting_up", resp.SignInState)
+		}
+		_, err := workers.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{
+			ID: "wrk-1", TenantID: "t-1",
+			Resources: map[string]any{"deployment": map[string]any{homeNamesKey: map[string]any{"address": "10.0.0.2", "sign_in_host": "habc.kombifyid.com"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateHomeOnly || resp.SignInHost != "habc.kombifyid.com" {
+			t.Fatalf("local-only with home_names = (%q, %q), want (home_only, habc.kombifyid.com)", resp.SignInState, resp.SignInHost)
+		}
+	})
+
+	t.Run("own domain works for connected legacy/modern guards and waits when disconnected", func(t *testing.T) {
+		workers := controlplane.NewMemoryStore()
+		h := serverRuntimeHandlers{homeAddress: &ServerHomeAddressRouteConfig{
+			Stacks:  stubHomeAddressStacks{stack: stackWithDomain("home.example.com")},
+			Workers: workers,
+		}}
+		// Disconnected own-domain server stays setting_up.
+		disconnected := baseServer
+		disconnected.ConnectionState = "disconnected"
+		resp := serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), disconnected, &resp)
+		if resp.SignInState != signInStateSettingUp {
+			t.Fatalf("disconnected own domain = %q, want setting_up", resp.SignInState)
+		}
+		// Connected own-domain server without sign_in_origin_url falls back to id.<domain> and reports served.
+		resp = serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}
+		h.enrichHomeAddressSignIn(t.Context(), baseServer, &resp)
+		if resp.SignInState != signInStateServed || resp.SignInHost != "id.home.example.com" {
+			t.Fatalf("connected legacy own domain = (%q, %q), want (served, id.home.example.com)", resp.SignInState, resp.SignInHost)
+		}
+		_, err := workers.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{
+			ID: "wrk-1", TenantID: "t-1",
+			Resources: map[string]any{"deployment": map[string]any{"sign_in_origin_url": "https://h1234.kombifyid.com"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name   string
+			resp   serverHomeAddressResponse
+			server controlplane.ServerRuntime
+		}{
+			{"not_applicable", serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}, baseServer},
+			{"self-hosted available+none", serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportAvailable, State: stackkitcommand.HomeAddressNone}, baseServer},
+			{"self-hosted update_required", serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportUpdateRequired}, baseServer},
+			{"degraded connection", serverHomeAddressResponse{ServerID: "srv-1", Support: driveSupportNotApplicable}, controlplane.ServerRuntime{ID: "srv-1", TenantID: "t-1", StackID: "stk-1", WorkerID: "wrk-1", ConnectionState: "degraded"}},
+		} {
+			r := tc.resp
+			h.enrichHomeAddressSignIn(t.Context(), tc.server, &r)
+			if r.SignInState != signInStateServed || r.SignInHost != "h1234.kombifyid.com" {
+				t.Fatalf("%s: own domain observed = (%q, %q), want (served, h1234.kombifyid.com)", tc.name, r.SignInState, r.SignInHost)
+			}
+		}
+	})
 }

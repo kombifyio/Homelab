@@ -161,6 +161,7 @@
       homelabServers.some((server) => server.state === changeRefused),
   );
   let deploymentNames = $state(new Map<string, string>());
+  let deploymentGoals = $state(new Map<string, string[]>());
   let homelabLoading = $state(untrack(() => chooseServer));
   let homelabFailed = $state(false);
   let homelabNotice = $state("");
@@ -206,11 +207,12 @@
     if (url.href !== currentUrl.href)
       replaceState(`${url.pathname}${url.search}${url.hash}`, page.state);
   }
-  // One homelab per person: once they have a server, a new one adds use cases
-  // to it rather than creating a homelab.
-  const addsToHomelab = $derived(
-    Boolean(chosenDeployment) || homelabServers.length > 0,
-  );
+  // Adding use cases goes through the deployment the chosen server runs or
+  // joins, and the last button names that. A chosen server without a
+  // deployment founds its first homelab instead — also after a homelab was
+  // deleted and its enrolled server stayed behind — so it keeps the
+  // "Create homelab" button.
+  const addsToHomelab = $derived(Boolean(chosenDeployment) || Boolean(joinTarget));
 
   function selectServer(id: string) {
     // A join chosen for one server never carries over to another.
@@ -252,6 +254,17 @@
       );
       deploymentNames = new Map(
         deployments.map((deployment) => [deployment.id, deployment.name]),
+      );
+      deploymentGoals = new Map(
+        deployments.map((deployment) => [
+          deployment.id,
+          [
+            ...new Set([
+              ...(deployment.desired_workloads ?? []).map((w) => w.id),
+              ...(deployment.services ?? []),
+            ]),
+          ],
+        ]),
       );
       enrolledServers = homelabServerChoices(
         servers,
@@ -1301,6 +1314,10 @@
       {draftKey}
       {homelab}
       {targetServerId}
+      preferredLayoutServerId={chosenDeployment ? chosenServer?.id : undefined}
+      preferredLayoutExcludedGoals={chosenDeployment
+        ? (deploymentGoals.get(chosenDeployment) ?? [])
+        : undefined}
       layoutStackId={chosenDeployment}
       layoutReplacement={chosenDeployment ? addRun.replacement : undefined}
       layoutRefresh={addRun.refresh}

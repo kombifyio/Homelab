@@ -347,7 +347,10 @@ class AuthStore {
       this.portalUrl = authModeResponse.portal_url;
       this.allowLocalLogin = authModeResponse.allow_local_login;
       this.walletSource =
-        authModeResponse.wallet_source === "kombify" ? "kombify" : "legacy";
+        this.deploymentMode === "saas" &&
+        authModeResponse.wallet_source === "kombify"
+          ? "kombify"
+          : "legacy";
       this.authModeConfirmed = true;
       this.modeDetected = true;
     } catch {
@@ -763,6 +766,8 @@ class AuthStore {
     this.gatewayTokenIsNew = false;
     forgetPageAccount();
     this.mode = "local";
+    this.deploymentMode = "self-hosted";
+    this.walletSource = "legacy";
     this.authModeConfirmed = false;
     this.modeDetected = false;
     this.cloudAuthUrl = null;

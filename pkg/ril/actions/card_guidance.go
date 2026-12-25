@@ -67,6 +67,15 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 			},
 		}
 	}
+	if has["stackkit-stale-operations-digest"] {
+		return &UserGuidance{
+			Title: "The server needs a newer StackKits release before this update",
+			Body:  "The Homelab Guard on this server was updated since the last StackKits change, so Guard refused the update before running the older StackKits command; nothing was changed.",
+			NextSteps: []string{
+				"Wait for Homelab to install a newer StackKits release on the server, then start the update again.",
+			},
+		}
+	}
 	if card.Evidence.PrimitiveID != "check-backup" {
 		return nil
 	}

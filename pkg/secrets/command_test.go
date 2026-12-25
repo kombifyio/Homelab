@@ -121,9 +121,36 @@ func TestReceiptCommandRefusesAWrittenCredential(t *testing.T) {
 		// A line continued inside a sign.
 		"mysql$\\\n{IFS}-psecret", "mysql $\\\n'\\x2dpsecret'", "echo $\\\n(mysql -psecret)", "echo $\\\n\\\n{X:-$\\\n(mysql -psecret)}", "sh -c 'echo $\\\n(mysql -psecret)'", "echo \"$\\\n(mysql -psecret)\"", "cat <\\\n<E\n$\\\n(mysql -psecret)\nE",
 		"echo \xff",
+		// Additional CLI password forms, SQL password clauses, uppercase *PASS names,
+		// and Bash 5.2 $(... <<E; ...) parser-differential refusal (platform-7rni.10.101.10).
+		"useradd -m -p '$6$salt$hash' alice", "usermod -p secret alice",
+		"docker login -u alice -p secret registry.example", "docker -H unix:///var/run/docker.sock login -psecret registry.example", "podman login -p secret registry.example", "podman --runtime crun login -p secret registry.example",
+		"ldapsearch -x -D cn=admin -w secret -b dc=example", "ldapmodify -xwsecret -f mod.ldif", "ldappasswd -x -a oldpw -s newpw",
+		"smbclient //files/share -U alice%secret -c ls", "smbclient //files/share --user=alice%secret", "smbclient //files/share secret -U alice",
+		"nmcli dev wifi connect HomeSSID password hunter2", "nmcli con mod home wifi-sec.psk hunter2",
+		"psql -c \"ALTER USER app WITH PASSWORD 'secret'\"", "psql -c \"ALTER USER app WITH PASSWORD E'secret'\"", "mysql -e \"CREATE USER 'a'@'%' IDENTIFIED BY 'secret'\"", "mysql -e \"SET PASSWORD FOR 'a'@'%' = 'secret'\"",
+		"DBPASS=secret ./migrate", "PGPASS=secret psql", "ROOTPASS=secret ./setup",
+		"echo $(cat <<E; mysql; -psecret\nhello\nE\n)", "echo $(cat <<E\nhello\nE\n; ls)", "cat <(cat <<E; mysql; -psecret\nhello\nE\n)",
 	} {
 		if text, err := ReceiptCommand(command); !errors.Is(err, ErrCommandNotShowable) || text != "" {
 			t.Errorf("%q starts, shown as %q", command, text)
+		}
+	}
+
+	// Non-credentials that look near the added forms stay allowed.
+	for _, allowed := range []string{
+		"docker run -p 8080:80 nginx",
+		"podman run -p 127.0.0.1:8080:80 nginx",
+		"docker login -u alice --password-stdin registry.example",
+		"smbclient -L //files -N",
+		"nmcli dev status",
+		"BYPASS=1 ./migrate",
+		"AUTH_BYPASS=1 ./migrate",
+		"psql -c \"ALTER USER app WITH PASSWORD '$NEW_PW'\"",
+		"echo $(cat <<E\nhello\nE\n)",
+	} {
+		if text, err := ReceiptCommand(allowed); err != nil || text == "" {
+			t.Errorf("harmless command %q was refused: %v", allowed, err)
 		}
 	}
 }

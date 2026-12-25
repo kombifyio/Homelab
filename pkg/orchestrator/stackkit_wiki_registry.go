@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 )
 
 func (o *Orchestrator) ConfigureCustomerRegistryIssuer(issuer jobs.CustomerRegistryIssuer) {
@@ -288,6 +291,101 @@ func (o *Orchestrator) savedSpec(ctx context.Context, req jobs.StackKitLifecycle
 	return controlplane.CommittedStackSpecByHash(stack.Config, specHash)
 }
 
+// savedSetupAtAddress reports whether the document a node holds is a setup this
+// homelab saved, bound to the home's address.
+func (o *Orchestrator) savedSetupAtAddress(ctx context.Context, req jobs.StackKitLifecycleRequest, held []byte) (bool, error) {
+	source, err := o.savedSourceOf(ctx, req, held)
+	return source != nil, err
+}
+
+// savedSourceOf returns the newest saved setup that bound is the server's form
+// of, or nil when this homelab saved none. The rollout adds the additional
+// domains recorded for the home, so exactly those may answer beside its address;
+// one connected since the last rollout is not on the server yet.
+func (o *Orchestrator) savedSourceOf(ctx context.Context, req jobs.StackKitLifecycleRequest, bound []byte) ([]byte, error) {
+	store := o.effectiveStackStore()
+	if store == nil {
+		return nil, nil
+	}
+	stack, err := store.GetStack(ctx, req.TenantID, req.StackID)
+	if err != nil {
+		return nil, err
+	}
+	if stack.TenantID != req.TenantID || stack.OwnerSubjectID != req.OwnerID {
+		return nil, jobs.ErrManagedWikiInstallNotAdmitted
+	}
+	var document map[string]any
+	if err := json.Unmarshal(bound, &document); err != nil {
+		return nil, err
+	}
+	// The key a server reported here before stays the home's key.
+	signIn, err := controlplane.CommittedSignInSpec(stack.Config)
+	if err != nil {
+		return nil, err
+	}
+	if len(signIn) != 0 {
+		var known map[string]any
+		if err := json.Unmarshal(signIn, &known); err != nil {
+			return nil, err
+		}
+		if specv2.SignInKeyOf(known) != specv2.SignInKeyOf(document) {
+			return nil, nil
+		}
+	}
+	domains, err := o.recordedDomainsOn(ctx, req, document)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := controlplane.CommittedStackSpecs(stack.Config)
+	if err != nil {
+		return nil, err
+	}
+	for _, raw := range saved {
+		var spec map[string]any
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return nil, err
+		}
+		rolledOut := specv2.SavedSetupAt(spec, document)
+		stackrouting.ApplyAdditionalDomainsToCanonicalV2(rolledOut, domains)
+		if specv2.SameSetupOnServer(rolledOut, document) {
+			return raw, nil
+		}
+	}
+	return nil, nil
+}
+
+// recordedDomainsOn are the additional domains recorded for the home that its
+// server's setup answers under already.
+func (o *Orchestrator) recordedDomainsOn(ctx context.Context, req jobs.StackKitLifecycleRequest, document map[string]any) ([]string, error) {
+	if o.routingStore == nil {
+		return nil, nil
+	}
+	state, err := o.routingStore.Get(ctx, req.TenantID, req.StackID)
+	if errors.Is(err, stackrouting.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the domains of stack %s: %w", req.StackID, err)
+	}
+	if state.OwnerSubjectID != req.OwnerID {
+		return nil, jobs.ErrManagedWikiInstallNotAdmitted
+	}
+	routes, _ := document["routes"].(map[string]any)
+	return slices.DeleteFunc(state.AdditionalDomainNames(), func(domain string) bool {
+		for _, raw := range routes {
+			route, _ := raw.(map[string]any)
+			addresses, _ := route["addresses"].([]any)
+			for _, raw := range addresses {
+				address, _ := raw.(map[string]any)
+				if host, _ := address["host"].(string); host == domain || strings.HasSuffix(host, "."+domain) {
+					return false
+				}
+			}
+		}
+		return true
+	}), nil
+}
+
 func (o *Orchestrator) commitRollbackTarget(ctx context.Context, req jobs.StackKitLifecycleRequest, target string, baseline []byte) error {
 	if len(baseline) == 0 {
 		return nil
@@ -344,14 +442,20 @@ func (o *Orchestrator) commitSpecCanonical(ctx context.Context, req jobs.StackKi
 	if err != nil {
 		return err
 	}
+	source := req.CandidateSpecJSON
 	if !known {
-		return nil
+		// The candidate carries the address a rollout bound after the setup was
+		// saved. Its saved source keeps the node's form, by whose hash the next
+		// rollout replaces it.
+		if source, err = o.savedSourceOf(ctx, req, canonical); err != nil || source == nil {
+			return err
+		}
 	}
 	store, ok := o.effectiveStackStore().(controlplane.CommittedStackSpecStore)
 	if !ok {
 		return nil
 	}
-	if _, err := jobs.PrepareManagedWikiChange(ctx, req.TenantID, req.OwnerID, req.StackID, req.CandidateSpecJSON, canonical, false); err != nil {
+	if _, err := jobs.PrepareManagedWikiChange(ctx, req.TenantID, req.OwnerID, req.StackID, source, canonical, false); err != nil {
 		return err
 	}
 	var document map[string]any
@@ -361,7 +465,7 @@ func (o *Orchestrator) commitSpecCanonical(ctx context.Context, req jobs.StackKi
 	if specv2.StackKitInstanceID(document) != req.StackKitInstanceID {
 		return jobs.ErrManagedWikiInstallNotAdmitted
 	}
-	digest, err := controlplane.CommittedStackSpecDigest(req.CandidateSpecJSON)
+	digest, err := controlplane.CommittedStackSpecDigest(source)
 	if err != nil {
 		return err
 	}

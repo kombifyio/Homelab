@@ -102,13 +102,24 @@
   {/if}
   <li class="flex items-center gap-2">
     {@render indicator(owner.owner_device_ready)}
-    {tr(
-      owner.owner_device_ready === true
-        ? "wizard.identity.deviceReady"
-        : owner.owner_device_ready === false
-          ? "wizard.identity.deviceMissing"
-          : "wizard.identity.deviceUnknown",
-    )}
+    {#if owner.owner_device_ready === false && owner.hub_url && !preview}
+      <!-- The step is named "in the Hub": the sentence opens the Hub. -->
+      <a
+        class="font-medium underline"
+        href={owner.hub_url}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="owner-device-hub-link">{tr("wizard.identity.deviceMissing")}</a
+      >
+    {:else}
+      {tr(
+        owner.owner_device_ready === true
+          ? "wizard.identity.deviceReady"
+          : owner.owner_device_ready === false
+            ? "wizard.identity.deviceMissing"
+            : "wizard.identity.deviceUnknown",
+      )}
+    {/if}
   </li>
   {#if owner.remote_reach}
     <li class="flex items-center gap-2">

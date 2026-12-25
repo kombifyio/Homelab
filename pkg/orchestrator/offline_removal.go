@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/meenrollment"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
@@ -45,6 +46,9 @@ const (
 // control plane still proves each server offline and owner-operated.
 type OfflineRemovalRequest struct {
 	ConfirmServerIDs []string
+	// ReleaseAddress gives up the address a home on a detached server would
+	// keep: the owner says that this server no longer exists either.
+	ReleaseAddress bool
 }
 
 // OfflineServerAuthority reads the canonical server projection and ends the
@@ -61,6 +65,8 @@ type OfflineServerSummary struct {
 	Name                string     `json:"name"`
 	LastHeartbeatAt     *time.Time `json:"last_heartbeat_at,omitempty"`
 	HeartbeatAgeSeconds int64      `json:"heartbeat_age_seconds"`
+	// Disconnected: the owner detached this server; what runs on it goes on.
+	Disconnected bool `json:"disconnected,omitempty"`
 }
 
 // OfflineRemovalError is a destroy admission refusal about servers that are,
@@ -69,6 +75,10 @@ type OfflineRemovalError struct {
 	Code    string
 	Servers []OfflineServerSummary
 	Message string
+	// KeepsAddress: the home's own server was detached before, so removing the
+	// entry leaves the home there its own kombify.me address, which still counts
+	// for the person. CanReleaseAddress: this installation can give it up.
+	KeepsAddress, CanReleaseAddress bool
 }
 
 func (e *OfflineRemovalError) Error() string {
@@ -172,11 +182,7 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 				// more, so it needs no confirmation and its retirement only
 				// replays.
 				item := classified{summary: summarizeOfflineServer(*server, now)}
-				item.evidence = jobs.OfflineRemovalServerEvidence{
-					ServerID: serverID, AgentID: agentID, ConnectionState: strings.TrimSpace(server.ConnectionState),
-					LastHeartbeatAt: server.LastHeartbeatAt, HeartbeatAgeSeconds: item.summary.HeartbeatAgeSeconds,
-					ServerRevision: server.Revision,
-				}
+				item.evidence = offlineServerEvidence(*server, item.summary)
 				retired[serverID] = item
 				continue
 			}
@@ -195,17 +201,27 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 					Message: "no approved agent of this stack holds the server, so its custody cannot end"}
 			}
 			item := classified{summary: summarizeOfflineServer(*server, now)}
-			item.evidence = jobs.OfflineRemovalServerEvidence{
-				ServerID: serverID, AgentID: agentID, ConnectionState: strings.TrimSpace(server.ConnectionState),
-				LastHeartbeatAt: server.LastHeartbeatAt, HeartbeatAgeSeconds: item.summary.HeartbeatAgeSeconds,
-				ServerRevision: server.Revision,
-			}
+			item.evidence = offlineServerEvidence(*server, item.summary)
 			offline[serverID] = item
 		case errors.Is(checkErr, controlplane.ErrServerAbsenceUnsupported):
 			providerOperated[serverID] = struct{}{}
 		default:
 			online[serverID] = struct{}{}
 		}
+	}
+
+	silent := make([]jobs.OfflineRemovalServerEvidence, 0, len(offline)+len(retired))
+	for _, group := range []map[string]classified{offline, retired} {
+		for _, item := range group {
+			silent = append(silent, item.evidence)
+		}
+	}
+	keepsAddress := (jobs.OfflineRemovalEvidence{Servers: silent}).HomeDisconnected(snapshot) && jobs.HoldsOwnHomeAddress(stack.config)
+	_, enrolled := meenrollment.FromStackConfig(stack.config)
+	canReleaseAddress := keepsAddress && enrolled && o.addressEnrollment != nil
+	if request != nil && request.ReleaseAddress && keepsAddress && !canReleaseAddress {
+		return nil, &OfflineRemovalError{Code: ReasonOfflineRemovalInvalid,
+			Message: "this installation cannot give up the kombify.me address of this home; its server or a mail from kombify.me can"}
 	}
 
 	if request == nil {
@@ -222,6 +238,7 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 			}
 		}
 		return nil, &OfflineRemovalError{Code: ReasonServerAbsenceConfirmationRequired, Servers: summaries,
+			KeepsAddress: keepsAddress, CanReleaseAddress: canReleaseAddress,
 			Message: "a server of this stack is offline; if it no longer exists, confirm it by its id to remove the stack without it"}
 	}
 
@@ -275,6 +292,7 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 	}
 	if len(missing) > 0 {
 		return nil, &OfflineRemovalError{Code: ReasonOfflineRemovalUnconfirmed, Servers: missing,
+			KeepsAddress: keepsAddress, CanReleaseAddress: canReleaseAddress,
 			Message: "every offline server of the stack must be confirmed"}
 	}
 	evidence, evidenceErr := jobs.NewOfflineRemovalEvidence(stack.id, stack.tenantID, stack.ownerID, now, servers)
@@ -434,6 +452,8 @@ func summarizeOfflineServer(server controlplane.ServerRuntime, now time.Time) Of
 	summary := OfflineServerSummary{
 		ID:   server.ID,
 		Name: firstNonEmptyString(server.DisplayName, server.Name, server.ID),
+
+		Disconnected: controlplane.OwnerDisconnectedServer(server),
 	}
 	if server.LastHeartbeatAt != nil && !server.LastHeartbeatAt.IsZero() {
 		at := server.LastHeartbeatAt.UTC()
@@ -443,6 +463,16 @@ func summarizeOfflineServer(server controlplane.ServerRuntime, now time.Time) Of
 		}
 	}
 	return summary
+}
+
+// offlineServerEvidence is what a removal records about a server it does not
+// ask any more.
+func offlineServerEvidence(server controlplane.ServerRuntime, summary OfflineServerSummary) jobs.OfflineRemovalServerEvidence {
+	return jobs.OfflineRemovalServerEvidence{
+		ServerID: server.ID, AgentID: strings.TrimSpace(server.WorkerID), ConnectionState: strings.TrimSpace(server.ConnectionState),
+		LastHeartbeatAt: server.LastHeartbeatAt, HeartbeatAgeSeconds: summary.HeartbeatAgeSeconds,
+		ServerRevision: server.Revision, OwnerDisconnected: summary.Disconnected,
+	}
 }
 
 // offlineServerWalletTimeout bounds the Wallet call that follows the tombstone.

@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/meenrollment"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/homelab/pkg/unifier"
@@ -518,6 +519,23 @@ func OwnHomeAddress(config map[string]any) string {
 	return domain
 }
 
+// HoldsOwnHomeAddress reports a home with a registration of its own at kombify
+// Me. Unlike OwnHomeAddress it also counts a home that went home-only and keeps
+// its address reserved, and one that was taken over with its address: that
+// registration is only on its server.
+func HoldsOwnHomeAddress(config map[string]any) bool {
+	_, enrolled := meenrollment.FromStackConfig(config)
+	_, takenOver := nodehome.StackTakeover(config)
+	return enrolled || stackkitcommand.ValidOwnerEmail(strings.TrimSpace(stringFromMap(config, HomeAddressEmailConfigKey))) ||
+		takenOver && stackkitcommand.ValidHomeAddressDomain(StackDomainBase(config))
+}
+
+// TakenOverHomeResultField says, in a removal, that the home was taken over
+// from its server. Homelab holds no enrollment of such a home, not even one it
+// made for the same home before the owner detached the server and connected it
+// again, so the server gives back the address it is registered with itself.
+const TakenOverHomeResultField = "taken_over_home"
+
 // ownHomeAddressOfRemoval is that address for the home a job removes.
 func ownHomeAddressOfRemoval(job *Job) string {
 	address, _ := job.Snapshot().Result[OwnHomeAddressResultField].(string)
@@ -580,7 +598,7 @@ func (r *deployRollout) openHomeAddress(ctx context.Context) {
 // one, a server that cannot answer such a question never opened one.
 func withdrawHomeAddresses(ctx context.Context, cfg *ProvisionConfig, job *Job, servers []LocalStackKitTeardownServerAuthority, tenantID string, release stackkitrelease.Release) error {
 	own := ownHomeAddressOfRemoval(job) != ""
-	if !own && kombifyme.InstallZoneRegistrationAvailable() {
+	if !own && kombifyme.InstallZoneRegistrationAvailable() && job.Snapshot().Result[TakenOverHomeResultField] != true {
 		return nil
 	}
 	dispatcher := homeAddressDispatcherFor(cfg.StackKitCommander, release)

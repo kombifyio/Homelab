@@ -89,6 +89,7 @@
   import GuardBadge from "#lib/components/guard/GuardBadge.svelte";
   import ServerNetworkCard from "#lib/components/server-network/ServerNetworkCard.svelte";
   import ServerAvailabilityCard from "#lib/components/server-availability/ServerAvailabilityCard.svelte";
+  import ServerLocationCard from "#lib/components/server-availability/ServerLocationCard.svelte";
   import StackKitOperatorPanel from "#lib/components/stackkit/StackKitOperatorPanel.svelte";
   import PrivilegedRouteDecision, { preselectedOption } from "#lib/components/stackkit/PrivilegedRouteDecision.svelte";
   import ServerMaintenanceCard from "#lib/components/server-maintenance/ServerMaintenanceCard.svelte";
@@ -835,6 +836,8 @@
               <div class="mb-6">
                 <PrivilegedRouteDecision
                   stackId={stackId || ""}
+                  stackName={details.stack.name}
+                  stackStatus={details.stack.status || details.stack.state || ""}
                   leaseId={managedLeaseId()}
                   decision={details.privileged_route_decision}
                   onChanged={() => load()}
@@ -931,6 +934,15 @@
                   canonicalServer?.connection.state === "offline"}
               />
             </div>
+            {#if canonicalServer && !managedLeaseId() && canonicalServer.offering !== "managed_vps" && canonicalServer.offering !== "substrate_vm"}
+              <div class="mb-6">
+                <ServerLocationCard
+                  serverId={canonicalServer.id}
+                  environmentClass={canonicalServer.environment_class}
+                  onChanged={() => void load()}
+                />
+              </div>
+            {/if}
             <div class="mb-6">
               <ServerAvailabilityCard serverId={serverId || ""} />
             </div>
@@ -1724,6 +1736,9 @@
                           </p>
                           <p class="mt-1 text-sm text-muted-foreground">
                             {tr("ui.stacksIdServersServerId.theAgentIdentityWillBe")}
+                          </p>
+                          <p class="mt-1 text-sm text-muted-foreground">
+                            {tr("guard.detach.ownAddress")}
                           </p>
                           <div class="mt-4 flex flex-wrap gap-2">
                             <Button

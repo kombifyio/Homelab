@@ -20,7 +20,7 @@ const (
 
 // bootServerRegistrySweeper composes the honest-observed-state sweeper: it
 // demotes stale server connection/health through ApplyServerEvent and bounds
-// server_registry_outbox (30d retention prune + size gauge into the
+// server_registry_outbox (7d default retention prune + size gauge into the
 // monitoring/alert path).
 func bootServerRegistrySweeper(boot *v2Boot, monitor *monitoringBoot, log *logger.Logger) *serverregistry.Sweeper {
 	if boot == nil || boot.db == nil || boot.db.DB == nil {
@@ -31,7 +31,7 @@ func bootServerRegistrySweeper(boot *v2Boot, monitor *monitoringBoot, log *logge
 		Registry:        store,
 		Outbox:          store,
 		Interval:        durationFromEnv(envServerRegistrySweepInterval, serverregistry.DefaultSweepInterval),
-		OutboxRetention: durationFromEnv(envServerRegistryOutboxRetention, serverregistry.DefaultOutboxRetention),
+		OutboxRetention: serverRegistryOutboxRetention(),
 		Logger:          log.Logger,
 		IsBenignConflict: func(err error) bool {
 			return errors.Is(err, controlplane.ErrConflict)
@@ -43,6 +43,10 @@ func bootServerRegistrySweeper(boot *v2Boot, monitor *monitoringBoot, log *logge
 		return nil
 	}
 	return sweeper
+}
+
+func serverRegistryOutboxRetention() time.Duration {
+	return durationFromEnv(envServerRegistryOutboxRetention, serverregistry.DefaultOutboxRetention)
 }
 
 // serverRegistryOutboxStatsRecorder wires the outbox size signal into the

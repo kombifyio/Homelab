@@ -171,11 +171,16 @@
     if (
       !(await confirmInApp({
         title: tr("ui.serverAccessActions.authorizeSshKey"),
-        message: tr("ui.serverAccess.installKeyConfirm", {
-          key:
-            key?.name || selectedWalletKeyName || tr("ui.serverAccess.sshKey"),
-          server: serverName,
-        }),
+        message: tr(
+          useWallet
+            ? "ui.serverAccess.installKeyConfirm"
+            : "ui.serverAccess.installKeyConfirmLocal",
+          {
+            key:
+              key?.name || selectedWalletKeyName || tr("ui.serverAccess.sshKey"),
+            server: serverName,
+          },
+        ),
         confirmText: tr("ui.serverAccessActions.installPublicKey"),
       }))
     )

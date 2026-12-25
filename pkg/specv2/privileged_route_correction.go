@@ -63,10 +63,12 @@ type PrivilegedRouteCorrector interface {
 }
 
 // WithoutAppliedStackSpec returns the decision for a stack without an applied
-// StackSpec on record: its settings can be shown, but no option can replace a
-// document Homelab does not know.
+// StackSpec on record: its confirmed choices become not_applied while
+// not_supported and unverified remain explicit.
 func (d *PrivilegedRouteDecision) WithoutAppliedStackSpec() *PrivilegedRouteDecision {
-	return d.withCorrection(CorrectionNotApplied, func(PrivilegedRouteOption) bool { return true })
+	return d.withCorrection(CorrectionNotApplied, func(option PrivilegedRouteOption) bool {
+		return option.Correction == "" || option.Correction == CorrectionReady
+	})
 }
 
 // WithoutRemoteReach returns the decision for a control plane that cannot

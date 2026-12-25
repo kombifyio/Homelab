@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -669,6 +670,8 @@ func hostPrimitiveName(profile primitives.Profile) string {
 	return "host-" + profile.HostObject + "-" + profile.HostAction
 }
 
+var upgradeFailedPhaseCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,40}$`)
+
 // updateOutcome maps the node's upgrade transaction (the job result's
 // jobs.UpgradeOutcomeResultField, when the normalizer reports one) into the
 // closed result:
@@ -685,8 +688,9 @@ func (d *StackKitDispatcher) updateOutcome(ctx context.Context, request rilactio
 	if ok {
 		result = "updated"
 	}
-	if value := jobs.StackKitUpgradeOutcome(sent.request, sent.result); value != "" {
-		result = value
+	upgradeResult, failedPhase, home := jobs.StackKitUpgradeOutcomeDetail(sent.request, sent.result)
+	if upgradeResult != "" {
+		result = upgradeResult
 	}
 	if _, err := jobs.RecordStackKitsTarget(ctx, d.targets, request.ExecutionID, sent.request, sent.result); err != nil {
 		codes = append(codes, "stackkit-target-unrecorded")
@@ -699,7 +703,17 @@ func (d *StackKitDispatcher) updateOutcome(ctx context.Context, request rilactio
 		return withCodes(outcome{observed: true, recovery: rilaction.RecoveryEvidence{Kind: "manual", Status: "recovered"},
 			checks: []rilaction.VerificationCheck{{ID: "previous-release-restored", Status: "passed"}, {ID: "stackkit-upgrade", Status: "failed"}}}, append(codes, "service-update-returned-to-previous-release"))
 	default:
-		failure := closedOutcome(false, true, "stackkit-upgrade", "service-update", reason, failed)
+		recovery := failed
+		if home == controlplane.StackKitsHomeUnchanged || jobs.StackKitRefusedBeforeChange(reason) {
+			recovery = rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"}
+			codes = append(codes, "service-update-home-unchanged")
+		} else if home == controlplane.StackKitsHomeUnfinished {
+			codes = append(codes, "service-update-home-unfinished")
+		}
+		if phase := strings.ToLower(strings.TrimSpace(failedPhase)); upgradeFailedPhaseCodePattern.MatchString(phase) {
+			codes = append(codes, "service-update-phase-"+strings.ReplaceAll(phase, "_", "-"))
+		}
+		failure := closedOutcome(false, true, "stackkit-upgrade", "service-update", reason, recovery)
 		if result == "rollback_failed" {
 			codes = append(codes, "service-update-rollback-failed")
 		}

@@ -136,7 +136,7 @@ func (h serverRuntimeHandlers) bindingRepairPair(e *httpx.Event) error {
 	// The token enrols a host as this server, so an agent gets the person's
 	// route instead, and nothing is minted that nobody could read. It meets
 	// the refusals the person would meet there first.
-	if trust.PairingTokenWithheld(e.Request.Context()) {
+	if trust.CredentialWithheld(e.Request.Context()) {
 		if err := h.bindingRepair.CanPair(e.Request.Context(), server.TenantID, server.OwnerSubjectID, *server); err != nil {
 			return bindingRepairRefused(e, server.ID, err)
 		}

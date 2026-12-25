@@ -1,4 +1,7 @@
-import { createServerConnection } from "#lib/api/tunnel.js";
+import {
+  createServerConnection,
+  type ServerLocationClass,
+} from "#lib/api/tunnel.js";
 import { getGuardBinaryPins } from "#lib/api/workers.js";
 import { generateInstallerConnectCommand } from "./requirements";
 
@@ -14,8 +17,10 @@ export interface ServerConnectCommand {
  * The command that connects a server to this Homelab. It prepares an
  * account-level pairing: no deployment and no operated change is created.
  */
-export async function prepareServerConnectCommand(): Promise<ServerConnectCommand> {
-  const connection = await createServerConnection();
+export async function prepareServerConnectCommand(
+  environmentClass?: ServerLocationClass,
+): Promise<ServerConnectCommand> {
+  const connection = await createServerConnection(environmentClass);
   if (connection.address_missing === true)
     return { command: "", pairing: "", expiresAt: "", addressMissing: true };
   // The installer, in kombify Cloud too: `stackkit connect` is no command on

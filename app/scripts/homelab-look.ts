@@ -40,6 +40,8 @@
 // `?failure=settings-choice` and one the owner can accept here for two pages,
 // with `?failure=settings-running` and one the server is working on, with
 // `?failure=settings-failed` and one the server did not take over, with
+// `?failure=settings-not-applied` and a set-up Homelab has no applied StackSpec
+// of (the stack is not running, so "Repeat the set-up" is offered), with
 // `?failure=settings-unsupported` and one the release does not take,
 // with `?failure=settings-unverified` and one the release could not be asked
 // about, before the server sent its first recovery report, with
@@ -257,11 +259,13 @@ function refusedSettings(failure: Set<string>) {
   }
   const correction = failure.has("settings")
     ? "on_server"
-    : failure.has("settings-unsupported")
-      ? "not_supported"
-      : failure.has("settings-unverified")
-        ? "unverified"
-        : undefined;
+    : failure.has("settings-not-applied")
+      ? "not_applied"
+      : failure.has("settings-unsupported")
+        ? "not_supported"
+        : failure.has("settings-unverified")
+          ? "unverified"
+          : undefined;
   if (!correction) return {};
   const admin = storedSpec.access["cloud-public-admin"];
   const decision: PrivilegedRouteDecision = {
@@ -2465,6 +2469,7 @@ export function homelabLook(backend: string): Plugin {
               "settings-choice",
               "settings-running",
               "settings-failed",
+              "settings-not-applied",
               "settings-unsupported",
               "settings-unverified",
               "settings-reported",
@@ -3067,7 +3072,12 @@ export function homelabLook(backend: string): Plugin {
             `^/api/v1/stacks/${STACK}/servers/(look-[a-z]+)$`,
           ).exec(path)?.[1];
           if (detailed === HOME || detailed === CLOUD) {
-            const { stack, services, monitoring } = operations(moved);
+            const { stack: operationsStack, services, monitoring } =
+              operations(moved);
+            // A stack Homelab holds no applied StackSpec of is not running.
+            const stack = failures.has("settings-not-applied")
+              ? { ...operationsStack, status: "error", state: "error" }
+              : operationsStack;
             const server = operationServer(detailed);
             const refused = detailed === CLOUD ? refusedSettings(failures) : {};
             if (settingsRefused && detailed === CLOUD)

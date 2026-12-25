@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"slices"
 	"sort"
@@ -2239,7 +2240,7 @@ func mergeOperationServerFallback(primary *stackOperationServer, fallback stackO
 	}
 	primary.ServerID = firstNonEmptyString(operationServerCanonicalID(*primary), operationServerCanonicalID(fallback))
 	primary.LeaseID = firstNonEmptyString(operationServerLeaseID(*primary), operationServerLeaseID(fallback))
-	primary.IP = firstNonEmptyString(primary.IP, fallback.IP)
+	primary.IP = firstServerAddress(primary.IP, fallback.IP)
 	primary.HostAddresses = mergeServerAddresses(primary.HostAddresses, fallback.HostAddresses)
 	primary.OS = firstNonEmptyString(primary.OS, fallback.OS)
 	primary.OSVersion = firstNonEmptyString(primary.OSVersion, fallback.OSVersion)
@@ -2284,7 +2285,7 @@ func applyServerInventoryMetadata(server *stackOperationServer, metadata map[str
 		server.ServerID = runtimeidentity.LeaseServerID(server.LeaseID)
 	}
 	server.Hostname = firstNonEmptyString(stringFromAnyMap(host, "hostname"), server.Hostname)
-	server.IP = firstNonEmptyString(
+	server.IP = firstServerAddress(
 		server.IP,
 		stringFromAnyMap(host, "public_ip"),
 		stringFromAnyMap(host, "private_ip"),
@@ -2350,6 +2351,25 @@ func applyServerInventoryMetadata(server *stackOperationServer, metadata map[str
 	}
 }
 
+// federationLinkAddressPrefix is the internal WireGuard link range (RFC 2544)
+// between Home and Cloud servers; it must never surface as a server's address.
+var federationLinkAddressPrefix = netip.MustParsePrefix("198.18.0.0/15")
+
+func isFederationLinkAddress(raw string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
+	return err == nil && federationLinkAddressPrefix.Contains(addr.Unmap())
+}
+
+func firstServerAddress(candidates ...string) string {
+	for _, candidate := range candidates {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && !isFederationLinkAddress(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func inventoryServerAddresses(host map[string]any, primary, provenance string) []stackServerAddress {
 	addresses := make([]stackServerAddress, 0, 4)
 	for _, item := range []struct{ scope, key string }{
@@ -2357,21 +2377,28 @@ func inventoryServerAddresses(host map[string]any, primary, provenance string) [
 		{scope: "private", key: "private_ip"},
 		{scope: "local", key: "local_ip"},
 	} {
-		if address := stringFromAnyMap(host, item.key); address != "" {
+		if address := stringFromAnyMap(host, item.key); address != "" && !isFederationLinkAddress(address) {
 			addresses = append(addresses, stackServerAddress{Address: address, Scope: item.scope, Provenance: provenance})
 		}
 	}
-	if primary = strings.TrimSpace(primary); primary != "" {
+	if primary = strings.TrimSpace(primary); primary != "" && !isFederationLinkAddress(primary) {
 		addresses = append(addresses, stackServerAddress{Address: primary, Scope: "primary", Provenance: provenance})
 	}
 	return addresses
 }
 
 func mergeServerAddresses(primary, fallback []stackServerAddress) []stackServerAddress {
-	result := append([]stackServerAddress{}, primary...)
+	result := make([]stackServerAddress, 0, len(primary)+len(fallback))
+	for _, item := range primary {
+		item.Address = strings.TrimSpace(item.Address)
+		if item.Address == "" || isFederationLinkAddress(item.Address) {
+			continue
+		}
+		result = append(result, item)
+	}
 	for _, candidate := range fallback {
 		candidate.Address = strings.TrimSpace(candidate.Address)
-		if candidate.Address == "" {
+		if candidate.Address == "" || isFederationLinkAddress(candidate.Address) {
 			continue
 		}
 		matched := false
@@ -2906,7 +2933,7 @@ func (h stackOperationsRouteHandlers) operationServerFromControlPlaneWorker(ctx 
 		Assignment:      assignment,
 		KitDeploymentID: workerStackID,
 		AgentID:         worker.ID,
-		IP:              worker.IP,
+		IP:              firstServerAddress(worker.IP),
 		OS:              worker.OS,
 		Arch:            worker.Arch,
 		LastSeen:        lastSeen,

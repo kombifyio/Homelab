@@ -143,6 +143,7 @@ type jobListQuery struct {
 	PerPage   int
 	StackID   string
 	ServiceID string
+	ServerID  string
 	State     string
 	Type      string
 	Search    string
@@ -380,6 +381,7 @@ func parseJobListQuery(r *http.Request) jobListQuery {
 		PerPage:   perPage,
 		StackID:   strings.TrimSpace(values.Get("stack_id")),
 		ServiceID: strings.TrimSpace(values.Get("service_id")),
+		ServerID:  strings.TrimSpace(values.Get("server_id")),
 		State:     strings.TrimSpace(values.Get("state")),
 		Type:      strings.TrimSpace(firstNonEmptyString(values.Get("type"), values.Get("job_type"))),
 		Search:    strings.ToLower(strings.TrimSpace(values.Get("search"))),
@@ -415,6 +417,22 @@ func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, own
 			// Indistinguishable from a missing stack (platform-s95wlq).
 			return jobListPayload{}, httpx.NotFound(e, "Stack not found")
 		}
+		if query.State == "" && query.Search == "" {
+			if reader, ok := stores.Jobs.(controlplane.FilteredJobLister); ok {
+				page, listErr := reader.ListFilteredJobs(e.Request.Context(), tenantID, controlplane.FilteredJobQuery{
+					StackID:   query.StackID,
+					Type:      query.Type,
+					ServiceID: query.ServiceID,
+					ServerID:  query.ServerID,
+					Page:      query.Page,
+					PerPage:   query.PerPage,
+				})
+				if listErr != nil {
+					return jobListPayload{}, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch jobs", nil)
+				}
+				return jobListPageResponseFromStore(page.Items, page.TotalItems, query, enrichment), nil
+			}
+		}
 	}
 	if query.ServiceID != "" {
 		reader, ok := stores.Jobs.(controlplane.ServiceJobLister)
@@ -438,6 +456,9 @@ func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, own
 			continue
 		}
 		if query.ServiceID != "" && !jobTargetsService(job, query.ServiceID) {
+			continue
+		}
+		if query.ServerID != "" && stringFromAnyMap(job.Result, "server_id") != query.ServerID {
 			continue
 		}
 		projectedState, _, _ := apiJobWaitProjection(job.State, job.Result)
@@ -485,10 +506,6 @@ func jobMatchesSearchFromStore(job controlplane.Job, search string) bool {
 
 func jobListResponseFromStore(jobs []controlplane.Job, query jobListQuery, enrichment *jobEnrichment) jobListPayload {
 	totalItems := len(jobs)
-	totalPages := 0
-	if totalItems > 0 {
-		totalPages = (totalItems + query.PerPage - 1) / query.PerPage
-	}
 	start := (query.Page - 1) * query.PerPage
 	if start > totalItems {
 		start = totalItems
@@ -497,9 +514,16 @@ func jobListResponseFromStore(jobs []controlplane.Job, query jobListQuery, enric
 	if end > totalItems {
 		end = totalItems
 	}
+	return jobListPageResponseFromStore(jobs[start:end], totalItems, query, enrichment)
+}
 
-	items := make([]map[string]any, 0, end-start)
-	for _, job := range jobs[start:end] {
+func jobListPageResponseFromStore(pageJobs []controlplane.Job, totalItems int, query jobListQuery, enrichment *jobEnrichment) jobListPayload {
+	totalPages := 0
+	if totalItems > 0 {
+		totalPages = (totalItems + query.PerPage - 1) / query.PerPage
+	}
+	items := make([]map[string]any, 0, len(pageJobs))
+	for _, job := range pageJobs {
 		details := jobDetailsFromStore(job)
 		enrichment.apply(details, job)
 		items = append(items, details)

@@ -746,6 +746,11 @@ func installStackKitRuntimeBundleChecked(bundlePath, targetRoot, bundleDigest st
 		return err
 	}
 	defer os.RemoveAll(stage)
+	// The logins an agent uses over SSH start the CLI in this folder under their
+	// own accounts. It holds releases of StackKits and no credential.
+	if err := os.Chmod(stage, 0o755); err != nil { // #nosec G302 -- see above.
+		return err
+	}
 	file, err := os.Open(bundlePath)
 	if err != nil {
 		return err

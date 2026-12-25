@@ -84,8 +84,14 @@
     } catch (error) {
       if (revision !== connectionRevision) return;
       remoteTestState = "error";
-      remoteTestMessage =
-        error instanceof Error
+      // The client's own timeout text names the request address; the person
+      // is told what to check instead.
+      const timedOut =
+        error instanceof Error &&
+        (error.cause as Error | undefined)?.name === "AbortError";
+      remoteTestMessage = timedOut
+        ? tr("wizard.server.remote.test.timeout")
+        : error instanceof Error
           ? error.message
           : tr("wizard.server.remote.test.failed");
     }
@@ -218,6 +224,13 @@
       </div>
     {/if}
   </div>
+
+  <!-- The login user stays visible: it sits in the folded details otherwise. -->
+  <small data-testid="remote-server-sign-in-as"
+    >{tr("wizard.server.remote.signInAs", {
+      user: remote.sshUser.trim() || "root",
+    })}</small
+  >
 
   <div class="technical-settings">
     <div class="toggle-row">

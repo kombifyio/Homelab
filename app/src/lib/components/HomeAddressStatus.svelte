@@ -58,14 +58,43 @@
   });
 
   onMount(() => {
-    void read();
+    void read(true);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden && !opening && reach !== "open" && reach !== "device") {
+        pollDelayMs = 10_000;
+        void read(false);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       left = true;
+      clearTimeout(pollTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
       homeNames.waiting = false;
     };
   });
 
   let left = false;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDelayMs = 10_000;
+  let generation = 0;
+  let readFailed = false;
+  let hasManagedServer = false;
+
+  function scheduleRefresh() {
+    clearTimeout(pollTimer);
+    if (left || opening || reach === "open" || reach === "device") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    const delay = pollDelayMs;
+    pollDelayMs = Math.min(pollDelayMs * 2, 60_000);
+    pollTimer = setTimeout(() => {
+      void read(false);
+    }, delay);
+  }
 
   async function servers(): Promise<{ all: CanonicalServer[]; own?: CanonicalServer }> {
     const all = await listCanonicalServers();
@@ -77,39 +106,100 @@
     };
   }
 
-  async function read(): Promise<void> {
+  async function read(initial = false): Promise<void> {
+    const mine = ++generation;
+    readFailed = false;
+    hasManagedServer = false;
     try {
       let { all, own } = await servers();
-      // Right after the setup the server has not reported its home yet.
+      if (left || mine !== generation) return;
+      // Right after the setup the server has not reported its home yet; only
+      // wait on the first read so background refreshes stay fast and quiet.
       for (
         let tries = 12;
-        !closedOnly && own && !own.capabilities?.home_names && tries > 0;
+        initial && !closedOnly && own && !own.capabilities?.home_names && tries > 0;
         tries -= 1
       ) {
         homeNames.waiting = true;
         await new Promise((resolve) => setTimeout(resolve, 5_000));
-        if (left) return;
+        if (left || mine !== generation) return;
         ({ all, own } = await servers());
       }
       if (own && homeNamesOf(own)) {
+        hasManagedServer = true;
         await homeNames.load(all);
-        home = homeNames.homeOf(stackId);
-        return;
+        if (left || mine !== generation) return;
+        const found = homeNames.homeOf(stackId);
+        if (found) {
+          home = found;
+          return;
+        }
       }
       if (own) {
-        answer = await getHomeAddress(own.id);
+        hasManagedServer = true;
+        const next = await getHomeAddress(own.id);
+        if (left || mine !== generation) return;
+        answer = next;
         serverId = own.id;
       }
     } catch {
-      // Nothing is known, so nothing is claimed here.
+      if (left || mine !== generation) return;
+      readFailed = true;
     } finally {
-      if (!left) homeNames.waiting = false;
+      if (!left && mine === generation) homeNames.waiting = false;
     }
+    if (left || mine !== generation) return;
     settle();
   }
 
   function settle() {
-    reach = answer?.address && answer.state !== "open" ? "closed" : "open";
+    if (readFailed) {
+      reach = "unavailable";
+      scheduleRefresh();
+      return;
+    }
+    if (!hasManagedServer) {
+      // Existing non-worker stack in settings has no managed home address to
+      // wait on; during creation the server row may still be settling.
+      reach = closedOnly ? "open" : "setting_up";
+      scheduleRefresh();
+      return;
+    }
+    if (!answer) {
+      reach = "unavailable";
+      scheduleRefresh();
+      return;
+    }
+    switch (answer.sign_in_state) {
+      case "served":
+        reach = "open";
+        return;
+      case "home_only":
+        reach = home ? (homeNames.isClosed(home) ? "device" : "open") : "setting_up";
+        scheduleRefresh();
+        return;
+      case "waiting":
+        reach = answer.address ? "closed" : "setting_up";
+        scheduleRefresh();
+        return;
+      case "setting_up":
+        reach = "setting_up";
+        scheduleRefresh();
+        return;
+      case "unavailable":
+        reach = "unavailable";
+        scheduleRefresh();
+        return;
+    }
+    // Fail closed if an older backend omits sign_in_state.
+    if (answer.support === "available") {
+      reach = answer.state === "open" ? "open" : answer.address ? "closed" : "setting_up";
+    } else if (answer.support === "offline" || answer.support === "update_required") {
+      reach = "unavailable";
+    } else {
+      reach = "setting_up";
+    }
+    scheduleRefresh();
   }
 
   async function copy(): Promise<void> {
@@ -123,15 +213,26 @@
   }
 
   async function open(): Promise<void> {
+    const mine = ++generation;
+    clearTimeout(pollTimer);
+    pollDelayMs = 10_000;
     opening = true;
     silent = false;
     try {
-      answer = await openHomeAddress(serverId);
+      const next = await openHomeAddress(serverId);
+      if (left || mine !== generation) return;
+      hasManagedServer = true;
+      readFailed = false;
+      answer = next;
       settle();
     } catch {
+      if (left || mine !== generation) return;
       silent = true;
     } finally {
-      opening = false;
+      if (!left) {
+        opening = false;
+        if (mine === generation) scheduleRefresh();
+      }
     }
   }
 </script>

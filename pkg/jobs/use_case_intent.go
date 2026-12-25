@@ -38,6 +38,9 @@ func authorNativeUseCaseCandidate(ctx context.Context, sender StackKitCommandSen
 	default:
 		return nil, nil, fmt.Errorf("unsupported native use-case authoring operation")
 	}
+	if err := AddressNodeStackKitRelease(ctx, request.TenantID, request.AgentID, command); err != nil {
+		return nil, nil, err
+	}
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, nil, err
 	}

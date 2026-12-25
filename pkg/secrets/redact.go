@@ -359,7 +359,7 @@ func defaultPatterns() []Pattern {
 		// it in a text: cut off, or printed by another program.
 		{
 			Name:        "json-credential",
-			Regex:       regexp.MustCompile(`(?i)((?:` + credentialNames + `)"\s*:\s*)"(?:[^"\\]|\\.)+"?`),
+			Regex:       regexp.MustCompile(`(?i)((?:` + credentialNames + `)"\s*:\s*)(?:"(?:[^"\\]|\\.)+"?|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`),
 			Replacement: `${1}"[REDACTED]"`,
 		},
 		{

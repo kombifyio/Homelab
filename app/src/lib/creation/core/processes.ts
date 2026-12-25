@@ -59,7 +59,7 @@ export interface CreationProcess {
 
 const INHERITED = "wizard.step.inherited";
 const EXISTING_OWNER = "wizard.step.existingOwner";
-const PROFILE_OWNER = "wizard.step.profileOwner";
+export const PROFILE_OWNER = "wizard.step.profileOwner";
 
 const base = {
   inactive: {},
@@ -246,18 +246,35 @@ export interface FoundingAnswers {
 }
 
 /**
+ * Live founding sessions that have already opened the Login step: choosing
+ * "Start with my kombify profile" while on Login keeps Login active so the
+ * person stays on step 5 and can finish cleanly instead of jumping back to 4.
+ */
+const foundingLoginOpenSessions = new Set<symbol>();
+
+export function setFoundingLoginOpen(token: symbol, open: boolean): void {
+  if (open) foundingLoginOpenSessions.add(token);
+  else foundingLoginOpenSessions.delete(token);
+}
+
+/**
  * The first founding run (process `stack`) without the steps it already has
  * an answer for: Login when the signed-in profile becomes the owner, visible
  * with its reason. Access is always asked here, never before (the first-run
- * setup does not ask it). Every other process, and a process that would be
- * left without a step, is unchanged.
+ * setup does not ask it). Every other process, a founding session that already
+ * opened Login, and a process that would be left without a step are unchanged.
  */
 export function withFoundingAnswers(
   process: CreationProcess,
   answers: FoundingAnswers,
 ): CreationProcess {
   if (process.key !== "stack") return process;
-  if (!answers.profileOwner || process.inactive.login) return process;
+  if (
+    !answers.profileOwner ||
+    process.inactive.login ||
+    foundingLoginOpenSessions.size > 0
+  )
+    return process;
   const inactive = { ...process.inactive };
   inactive.login = PROFILE_OWNER;
   const next = { ...process, inactive };

@@ -9,8 +9,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
-// StartRestoreCheck starts the restore test Homelab repeats for one server by
-// itself, as the job with the id the schedule chose. A backup that is proven to
+// StartRestoreCheck starts the restore test of one server that Homelab repeats by
+// itself, or that requestedBy asked for, as the job with the id its claim chose. A
+// backup that is proven to
 // come back is part of every home (D-2026-12-21-17): the test changes nothing on
 // the server and removes its own copy, so it needs no approval of its own.
 // agentID is the server the schedule judged: when the home has another one by
@@ -18,7 +19,7 @@ import (
 //
 // Each server of a Modern Homelab proves its own backup, named by nodeRef. The
 // test of the Cloud server also needs Home, which approves it.
-func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID string) error {
+func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID, requestedBy string) error {
 	request, err := o.resolveBackupNode(ctx, tenantID, ownerID, stackID, nodeRef)
 	if err != nil {
 		return err
@@ -30,7 +31,7 @@ func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID,
 		return fmt.Errorf("stack %s has another server than the one judged for its restore test", stackID)
 	}
 	request.Operation, request.OwnerApproved, request.ScheduledRestoreCheck = jobs.StackKitLifecycleRestoreDrill, true, true
-	request.SelfStartedJobID = jobID
+	request.SelfStartedJobID, request.RestoreCheckRequestedBy = jobID, requestedBy
 	_, err = o.EnqueueStackKitLifecycle(ctx, request)
 	return err
 }
@@ -66,6 +67,9 @@ func (o *Orchestrator) reserveSelfStartedJob(ctx context.Context, stack *orchest
 	prepared := &jobs.Job{ID: request.SelfStartedJobID, Type: jobs.JobTypeStackKitLifecycle, TargetID: stack.id, Payload: jobs.StackKitLifecyclePayload(request)}
 	jobs.CaptureJobAuthorization(ctx, prepared, stack.tenantID, stack.ownerID)
 	queued := "Queued the scheduled restore test"
+	if request.RestoreCheckRequestedBy != "" {
+		queued = "Queued the requested restore test"
+	}
 	if request.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
 		queued = "Queued closing an earlier restore test"
 	}

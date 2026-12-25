@@ -101,7 +101,7 @@ var TerminalWorkspaces = []string{"/opt/stackkit", "/root/my-homelab"}
 var terminalCoreProjects = []string{"stackkit-basement-core", "stackkit-cloud-core", "stackkit-cloud-core-standalone", "stackkit-cloud-core-joined"}
 
 var terminalCoreControlNetworks = []string{
-	"stackkit-basement-control", "stackkit-basement-backup", "stackkit-remote-connector",
+	"stackkit-basement-control", "stackkit-basement-backup", "stackkit-remote-connector", "stackkit-remote-signin",
 	"stackkit-cloud-control", "stackkit-cloud-control-standalone", "stackkit-cloud-control-joined",
 }
 

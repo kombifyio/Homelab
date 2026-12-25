@@ -78,10 +78,15 @@ func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
 	}
 	evidence, err := h.crud.orch.InspectUseCaseConfiguration(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID, selected, selectedModule)
 	if err != nil {
+		if errors.Is(err, jobs.ErrStackKitsUpgradeUnfinished) {
+			view = configurationView(catalog, stack.ID, spec, "configuration_busy")
+			return httpx.Success(e, http.StatusOK, view)
+		}
 		return nativeConfigurationFailure(e, stack.ID, selected, "inspect", err, "configuration_native_inspection_unavailable", "The installed native configuration could not be inspected")
 	}
 	if !sameConfigurationRelease(catalog.Release.Version, evidence.ReleaseVersion) {
-		return configurationError(e, http.StatusServiceUnavailable, "configuration_catalog_release_mismatch", "Configuration descriptors do not match the pinned compiler")
+		view = configurationView(catalog, stack.ID, evidence.PreviousSpec, "configuration_catalog_release_mismatch")
+		return httpx.Success(e, http.StatusOK, view)
 	}
 	if !specv2.MatchesServer(spec, evidence.PreviousSpec) {
 		reason = "configuration_desired_runtime_mismatch"

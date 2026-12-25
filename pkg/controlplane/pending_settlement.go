@@ -34,6 +34,11 @@ type PendingSettlement struct {
 	// sets both.
 	ReplacesSHA256 string           `json:"replaces_spec_sha256"`
 	Earlier        []map[string]any `json:"earlier_specs,omitempty"`
+	// LegacyRunningHome marks a settlement submitted for an older running home
+	// that had no stackkit_rollout_binding on record yet, so replays while
+	// provisioning and retries after a failed attempt stay eligible without
+	// admitting a never-applied stack that only recorded a source-job retry.
+	LegacyRunningHome bool `json:"legacy_running_home,omitempty"`
 }
 
 // PendingSettlementOf returns the owner's choice a stack config still waits

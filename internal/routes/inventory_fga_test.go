@@ -21,6 +21,8 @@ import (
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/internal/backupjobs"
+	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/rilactionexecution"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
@@ -35,14 +37,17 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/servermaintenance"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"github.com/kombifyio/homelab/pkg/tunnel"
 )
 
 func TestManagedServiceActionPlacementPinSurvivesProjectionAndGuardsTheLock(t *testing.T) {
@@ -880,6 +885,92 @@ func TestPairingTokenThroughTheGatewayEnvelopeGoesOnlyToThePerson(t *testing.T) 
 			}
 			if !tc.wantToken && (strings.Contains(answer, "kpt1.") || !strings.Contains(answer, "/servers/connect")) {
 				t.Fatalf("an answer without a token must name the person's route: %s", answer)
+			}
+		})
+	}
+}
+
+// The install command carries a pairing token, so an agent gets the person's
+// route instead and no token is minted, over MCP and over REST.
+func TestInstallCommandIsAnsweredOnlyToThePerson(t *testing.T) {
+	signed := func(principalType, agentID string) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: principalType, AgentID: agentID})
+		}
+	}
+	for name, test := range map[string]struct {
+		origin       func(context.Context) context.Context
+		body         map[string]any
+		mcp, command bool
+		want         string
+	}{
+		"local session":           {command: true},
+		"signed person":           {origin: signed(middleware.PrincipalTypeUser, ""), command: true},
+		"signed person, connect":  {origin: signed(middleware.PrincipalTypeUser, ""), body: map[string]any{"mode": "connect"}, command: true},
+		"signed agent":            {origin: signed(middleware.PrincipalTypeAgent, "agent-1"), want: "/servers/connect"},
+		"on behalf of the person": {origin: signed(middleware.PrincipalTypeDelegatedUser, "agent-1"), want: "/servers/connect"},
+		"agent, connect":          {origin: signed(middleware.PrincipalTypeAgent, "agent-1"), body: map[string]any{"mode": "connect"}, want: "/servers/connect"},
+		"agent, own token":        {origin: signed(middleware.PrincipalTypeAgent, "agent-1"), body: map[string]any{"token": "kpt1.example"}, want: "/servers/connect"},
+		"MCP":                     {mcp: true, want: "/servers/connect"},
+		"MCP, reinstall":          {mcp: true, body: map[string]any{"mode": "reinstall-guard"}, want: "Reinstall the Guard"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			router := httpx.NewRouter()
+			RegisterTunnelRoutes(router, tunnel.NewRegistryURLResolver(tunnel.Config{Mode: tunnel.NetworkModeCustom, CustomURL: "https://homelab.example"}, logger.Default()),
+				TrustRouteStores{Stacks: store, Workers: store, Jobs: store})
+			target, body := "/api/v1/tunnel/install-command", test.body
+			if body == nil {
+				body = map[string]any{}
+			}
+			if test.mcp {
+				target, body = "/api/v1/mcp", map[string]any{
+					"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+					"params": map[string]any{"name": "create_install_command", "arguments": body},
+				}
+			}
+			event, recorder := registryRouteStoreTestEvent(http.MethodPost, target, "owner-1", "tenant-1", body)
+			event.Request.Header.Set("Content-Type", "application/json")
+			ctx := middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementWrite)
+			if test.origin != nil {
+				ctx = test.origin(ctx)
+			}
+			event.Request = event.Request.WithContext(ctx)
+			if test.mcp {
+				setMCPTestHeaders(event.Request)
+				gate, err := NewAgentActionGate(store, store, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inventory := inventoryHandlers{app: &inventoryApplication{policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true})}, version: "test", agentActions: gate}
+				if err := newInventoryMCPHandler(inventory, router.LeafHandler)(event); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				handler, _, found := router.LeafHandler(http.MethodPost, target)
+				if !found {
+					t.Fatal("the install command route is not registered")
+				}
+				if err := handler(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			minted, err := store.ListPairingTokensByOwner(t.Context(), "tenant-1", "owner-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := recorder.Body.String()
+			if recorder.Code != http.StatusOK || strings.Contains(answer, `"isError":true`) || !strings.Contains(answer, "https://homelab.example") {
+				t.Fatalf("status %d: %s", recorder.Code, answer)
+			}
+			if test.command {
+				if !strings.Contains(answer, "kpt1.") || strings.Contains(answer, `"guidance"`) || len(minted) != 1 {
+					t.Fatalf("the person's own call must receive the command, %d minted", len(minted))
+				}
+				return
+			}
+			if strings.Contains(answer, "kpt1.") || strings.Contains(answer, `"linux"`) || len(minted) != 0 || !strings.Contains(answer, test.want) {
+				t.Fatalf("an agent received a command or no route for the person, %d minted", len(minted))
 			}
 		})
 	}
@@ -2011,15 +2102,32 @@ func TestHostActionUndo(t *testing.T) {
 	idle, _ := act("nginx.service", "start")
 	nothing("start of a running unit", hostUndoReasonNoChange, "active", idle)
 
-	// Seeded: the RIL request contract admits no "@" in a reference, so a
-	// template instance does not get this far through the dispatcher today.
-	instance := *host.cards[stopped]
-	instance.ID, instance.Template.Inputs = "card-instance", []rilaction.Input{primitives.Input(primitives.InputHostUnitRef, "app@1.service")}
-	host.cards[instance.ID] = &instance
-	reads := host.reads
-	refused("template instance", hostUndoReasonInstance, instance.ID)
-	if host.reads != reads {
-		t.Error("the refused template instance reached the server")
+	// A template instance and an escaped name run and undo like any other unit.
+	// An earlier Guard cannot read their reference: that is said by name, before
+	// a card or a command exists.
+	host.states["app@1.service"], host.states[`mnt-data\x2dhome.service`] = "active", "active"
+	sent, known := len(host.sent), len(host.cards)
+	if code, answer := post(h.hostSystemdAction, "owner-1", "server-1", "", map[string]any{"unit": "app@1.service", "action": "stop"}); code != http.StatusConflict ||
+		answer["reason_code"] != hostOpsReasonCapabilityMissing || answer["capability"] != stackkitcommand.HostUnitNamesCapability ||
+		!strings.Contains(fmt.Sprint(answer["message"]), "Update the Guard") || len(host.sent) != sent || len(host.cards) != known {
+		t.Errorf("an earlier Guard: %d %v, sent %v", code, answer, host.sent[sent:])
+	}
+	heartbeat(stackkitcommand.HostInspectCapability, stackkitcommand.HostUnitJournalCapability, stackkitcommand.HostUnitNamesCapability)
+	for _, unit := range []string{"app@1.service", `mnt-data\x2dhome.service`} {
+		stop, _ := act(unit, "stop")
+		if host.states[unit] != "inactive" || strings.ContainsAny(strings.TrimPrefix(host.cards[stop].Template.Inputs[0].OpaqueRef, primitives.HostUnitPrefix), `@:\`) {
+			t.Errorf("stop of %s left %s under %v", unit, host.states[unit], host.cards[stop].Template.Inputs)
+		}
+		if completed(undo(stop)); host.states[unit] != "active" || host.sent[len(host.sent)-1] != "start-host-unit "+unit {
+			t.Errorf("undo of the stop of %s sent %v", unit, host.sent)
+		}
+		refused("an instance undone twice", hostUndoReasonAlreadyUndone, stop)
+	}
+	sent = len(host.sent)
+	for _, unit := range []string{"sshd@1.service", "docker@x.service", "getty@tty1.service", "wg-quick@wg0.service", `docker\x2dx.service`} {
+		if code, answer := post(h.hostSystemdAction, "owner-1", "server-1", "", map[string]any{"unit": unit, "action": "stop"}); code < 400 || len(host.sent) != sent {
+			t.Errorf("protected %s: %d %v", unit, code, answer)
+		}
 	}
 
 	// Stopped, started and stopped again on purpose: the state is the one the
@@ -2055,7 +2163,7 @@ func TestHostActionUndo(t *testing.T) {
 	refused("another machine", hostUndoReasonServerReplaced, last)
 	host.cards[last].Template.Target.RuntimeInstanceRef = "agent-1"
 	host.readErr = context.DeadlineExceeded
-	sent := len(host.sent)
+	sent = len(host.sent)
 	if code, answer := undo(last); code != http.StatusServiceUnavailable || answer["reason_code"] != hostOpsReasonNotConnected || !strings.Contains(fmt.Sprint(answer["message"]), "nothing was changed") || len(host.sent) != sent {
 		t.Errorf("unreadable state: %d %v", code, answer)
 	}
@@ -2698,6 +2806,113 @@ func TestServerRestorePointCreateRunsTheGovernedBackupCard(t *testing.T) {
 	}
 }
 
+// restoreDrillFake answers as the restore checker does and records what it was
+// asked to start.
+type restoreDrillFake struct {
+	status  backupjobs.RestoreCheckStatus
+	blocker string
+	err     error
+	asked   []backupjobs.RestoreCheckRequest
+}
+
+func (f *restoreDrillFake) Status(_ context.Context, tenantID, ownerID, stackID, serverID string) (backupjobs.RestoreCheckStatus, error) {
+	if tenantID != "tenant-1" || ownerID != "owner-1" || stackID != "stack-home" || serverID != "home" {
+		return backupjobs.RestoreCheckStatus{}, fmt.Errorf("asked about %s %s %s %s", tenantID, ownerID, stackID, serverID)
+	}
+	return f.status, f.err
+}
+
+func (f *restoreDrillFake) StartNow(_ context.Context, req backupjobs.RestoreCheckRequest) (backupjobs.RestoreCheckRun, string, error) {
+	f.asked = append(f.asked, req)
+	if f.blocker != "" || f.err != nil {
+		return backupjobs.RestoreCheckRun{}, f.blocker, f.err
+	}
+	return backupjobs.RestoreCheckRun{JobID: req.JobID, State: backupjobs.RestoreCheckRunQueued}, "", nil
+}
+
+// A restore drill on request is the drill Homelab repeats by itself, bound to
+// the server of the path and its owner. The record names who asked.
+func TestServerRestoreDrillStartsTheScheduledDrillOfThatServer(t *testing.T) {
+	fx, drills := newRestorePointFixture(t), &restoreDrillFake{}
+	fx.h.restoreDrills = &ServerRestoreDrillRouteConfig{Drills: drills, ActionCards: fx.h.restorePoints.ActionCards}
+	run := func(owner, server, key string) (int, string) {
+		t.Helper()
+		return fx.call(t, fx.h.restoreDrillRun, http.MethodPost, "/api/v1/servers/"+server+"/restore-drill", owner, server, key)
+	}
+	read := func(owner string) (int, string) {
+		t.Helper()
+		return fx.call(t, fx.h.restoreDrillRead, http.MethodGet, "/api/v1/servers/home/restore-drill", owner, "home", "")
+	}
+	refused := func(name string, code int, body string, status int, reason string, asked int) {
+		t.Helper()
+		if code != status || !strings.Contains(body, reason) || len(drills.asked) != asked {
+			t.Fatalf("%s: want %d %s after %d requests, got %d %s after %d", name, status, reason, asked, code, body, len(drills.asked))
+		}
+	}
+	code, body := run("owner-1", "home", "")
+	refused("no Idempotency-Key", code, body, http.StatusBadRequest, "", 0)
+	code, body = run("owner-2", "home", "key-1")
+	refused("another person's server", code, body, http.StatusNotFound, "", 0)
+	code, body = read("owner-2")
+	refused("another person's drills", code, body, http.StatusNotFound, "", 0)
+	fx.denied = true
+	code, body = run("owner-1", "home", "key-1")
+	refused("without the right to operate", code, body, http.StatusForbidden, "", 0)
+	fx.denied = false
+	fx.cards.active = "card-of-an-update"
+	code, body = run("owner-1", "home", "key-1")
+	refused("another change of the stack", code, body, http.StatusConflict, `"reason_code":"service_action_active"`, 0)
+	fx.cards.active = ""
+
+	for _, key := range []string{"key-1", "key-1", "key-2"} {
+		code, body = run("owner-1", "home", key)
+		if last := drills.asked[len(drills.asked)-1]; code != http.StatusAccepted || !strings.Contains(body, `"job_id":"`+last.JobID+`"`) ||
+			last.TenantID != "tenant-1" || last.OwnerID != "owner-1" || last.StackID != "stack-home" || last.ServerID != "home" || last.RequestedBy != "person:owner-1" {
+			t.Fatalf("run a drill: %d %s for %+v", code, body, last)
+		}
+	}
+	if code, body = run("owner-1", "home-2", "key-1"); code != http.StatusAccepted {
+		t.Fatalf("a drill of another server: %d %s", code, body)
+	}
+	if ids := drills.asked; ids[0].JobID != ids[1].JobID || ids[0].JobID == ids[2].JobID || ids[0].JobID == ids[3].JobID {
+		t.Fatalf("one key and server is one drill: %+v", ids)
+	}
+
+	// The record tells an agent and a tool key from the owner in person.
+	for want, claims := range map[string]middleware.StepUpClaims{
+		"agent_instance:agent-7": {PrincipalType: middleware.PrincipalTypeAgent, AgentID: "agent-7"},
+		"delegated:owner-1":      {PrincipalType: middleware.PrincipalTypeUser},
+	} {
+		if got := restoreDrillRequester(middleware.WithVerifiedStepUp(t.Context(), claims), "owner-1"); got != want {
+			t.Errorf("requested by %s, want %s", got, want)
+		}
+	}
+
+	drills.blocker = backupjobs.RestoreCheckProven
+	code, body = run("owner-1", "home", "key-3")
+	refused("a backup that is proven already", code, body, http.StatusConflict, `"reason_code":"backup_already_proven"`, 5)
+	drills.blocker, drills.err = "", errors.New("no node")
+	code, body = run("owner-1", "home", "key-3")
+	refused("a drill that could not be started", code, body, http.StatusServiceUnavailable, `"reason_code":"restore_drill_not_started"`, 6)
+	code, body = read("owner-1")
+	refused("a schedule that cannot be read", code, body, http.StatusServiceUnavailable, "", 6)
+
+	drills.err, drills.status = nil, backupjobs.RestoreCheckStatus{Blocker: jobs.RestoreCheckServerBusy, ProvenAt: &fx.now,
+		Last: &backupjobs.RestoreCheckRun{JobID: "job-1", State: jobs.RestoreCheckFailed, Code: jobs.RestoreCheckBackupUnreadable, EndedAt: &fx.now}}
+	if code, body = read("owner-1"); code != http.StatusOK || !strings.Contains(body, `"run":{"available":false,"reason_code":"server_busy"}`) ||
+		!strings.Contains(body, `"proven_at":"2026-12-24T12:00:00Z"`) || !strings.Contains(body, `"status":"failed","reason_code":"backup_unreadable"`) {
+		t.Fatalf("read the drills: %d %s", code, body)
+	}
+
+	// An installation without the drill says so and starts nothing.
+	fx.h.restoreDrills = &ServerRestoreDrillRouteConfig{}
+	code, body = run("owner-1", "home", "key-4")
+	refused("a Homelab without the drill", code, body, http.StatusServiceUnavailable, `"reason_code":"restore_drill_unavailable"`, 6)
+	if code, body = read("owner-1"); code != http.StatusOK || !strings.Contains(body, `"run":{"available":false,"reason_code":"restore_drill_unavailable"}`) {
+		t.Fatalf("read without the drill: %d %s", code, body)
+	}
+}
+
 // The maintenance impact shows the newest restore point and its age beside
 // the impact. An unknown restore point is shown as unknown and does not
 // refuse the read.
@@ -2739,4 +2954,122 @@ func TestServerMaintenanceImpactShowsTheNewestRestorePoint(t *testing.T) {
 	if string(first["snapshot_digest"]) != string(second["snapshot_digest"]) {
 		t.Errorf("the impact digest moved with the restore point: %s %s", first["snapshot_digest"], second["snapshot_digest"])
 	}
+}
+
+// An agent starts an OS update only with a restore point that is at most a day
+// old; an unknown backup state refuses it too. The plan, the reboot and the
+// person's own update need none, and the impact shows the same rule.
+func TestAgentOSUpdateNeedsARecentRestorePoint(t *testing.T) {
+	fx := newRestorePointFixture(t)
+	fx.h.maintenance = newServerMaintenanceHandlers(&ServerMaintenanceRouteConfig{Jobs: fx.store, Services: fx.store, Entitlements: journalEntitlement{granted: true},
+		Dispatcher:        struct{ servermaintenance.Dispatcher }{},
+		AgentCapabilities: func(controlplane.ServerRuntime) []string { return []string{servermaintenance.AgentCapability} }})
+	for _, id := range []string{"home", "cloud"} {
+		server, err := fx.store.GetServerRuntime(t.Context(), "tenant-1", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.InventoryRevision = 1
+		if _, err := fx.store.UpsertServerRuntime(t.Context(), *server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	digest, keys := "sha256:"+strings.Repeat("d", 64), 0
+	act := func(agent bool, server, action string) (int, string) {
+		t.Helper()
+		body := map[string]any{"action": action, "expected_inventory_revision": 1}
+		if action == controlplane.ServerMaintenanceActionUpdate {
+			body["expected_plan_digest"] = digest
+		}
+		if action != controlplane.ServerMaintenanceActionPlan {
+			body["expected_impact_digest"] = digest
+		}
+		event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/servers/"+server+"/actions", "owner-1", "tenant-1", body)
+		if agent {
+			event.Request = event.Request.WithContext(preenrollment.MarkAgentCall(event.Request.Context()))
+		}
+		event.Request.SetPathValue("serverId", server)
+		keys++
+		event.Request.Header.Set("Idempotency-Key", fmt.Sprint("maintenance-", keys))
+		if err := fx.h.maintenanceAction(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+			t.Fatal(err)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	// want checks the agent's update and the impact. "" is an update that passes
+	// the restore point: the next rule answers, because no plan exists here.
+	want := func(name, server, reason string) {
+		t.Helper()
+		code, body := act(true, server, "os_update")
+		expected := reason
+		if expected == "" {
+			expected = maintenanceReasonPlanStale
+		}
+		if code != http.StatusConflict || !strings.Contains(body, `"reason_code":"`+expected+`"`) {
+			t.Errorf("%s: want 409 %s, got %d %s", name, expected, code, body)
+		}
+		if reason != "" && (!strings.Contains(body, "create_server_restore_point") || !strings.Contains(body, `"max_age_seconds":86400`)) {
+			t.Errorf("%s: the refusal names no next step: %s", name, body)
+		}
+		code, body = fx.call(t, fx.h.maintenanceImpact, http.MethodGet, "/api/v1/servers/"+server+"/maintenance-impact?action=os_update", "owner-1", server, "")
+		var envelope struct {
+			Data struct {
+				AgentRestorePoint *agentRestorePointRequirement `json:"agent_restore_point"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(body), &envelope); err != nil || code != http.StatusOK {
+			t.Fatalf("%s: impact %d %s %v", name, code, body, err)
+		}
+		if shown := envelope.Data.AgentRestorePoint; shown == nil || shown.Met != (reason == "") || shown.ReasonCode != reason || shown.MaxAgeSeconds != 86400 {
+			t.Errorf("%s: the impact shows another rule: %s", name, body)
+		}
+	}
+	backup := func(server string, report guardposture.BackupReport, age time.Duration) {
+		t.Helper()
+		if age > 0 {
+			taken := fx.now.Add(-age)
+			report.LastSnapshotAt = &taken
+		}
+		fx.report(t, "guard-"+server, report)
+	}
+	recorded := guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded"}
+
+	want("never reported", "home", maintenanceReasonRestorePoint)
+	want("never reported, nightly backup", "cloud", maintenanceReasonNightlyBackup)
+	if code, body := act(false, "home", "os_update"); code != http.StatusConflict || !strings.Contains(body, maintenanceReasonPlanStale) {
+		t.Errorf("a person's own update asks for a restore point: %d %s", code, body)
+	}
+	if code, body := act(true, "home", "reboot"); !strings.Contains(body, maintenanceReasonBootIDUnknown) {
+		t.Errorf("an agent's reboot asks for a restore point: %d %s", code, body)
+	}
+	if code, body := act(true, "home", "os_update_plan"); code != http.StatusAccepted {
+		t.Errorf("an agent's plan asks for a restore point: %d %s", code, body)
+	}
+
+	backup("home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "unverified"}, 0)
+	want("no snapshot recorded", "home", maintenanceReasonRestorePoint)
+	// The posture policy still calls 30 hours fresh; the update does not.
+	backup("home", recorded, 30*time.Hour)
+	want("older than a day", "home", maintenanceReasonRestorePoint)
+	backup("home", recorded, 24*time.Hour+time.Second)
+	want("a second over a day", "home", maintenanceReasonRestorePoint)
+	backup("home", recorded, 24*time.Hour)
+	want("a day", "home", "")
+	backup("cloud", recorded, 2*time.Hour)
+	want("a recent nightly backup", "cloud", "")
+	backup("cloud", recorded, 26*time.Hour)
+	want("a missed nightly backup", "cloud", maintenanceReasonNightlyBackup)
+
+	notReady := recorded
+	notReady.Ready = false
+	backup("home", notReady, time.Hour)
+	want("a repository that is not ready", "home", maintenanceReasonRestorePoint)
+	backup("home", recorded, time.Hour)
+	want("recent again", "home", "")
+	readable := fx.h.restorePoints.Posture
+	fx.h.restorePoints.Posture = restorePointUnreadable{readable}
+	want("an unreadable backup state", "home", maintenanceReasonRestorePoint)
+	fx.h.restorePoints.Posture = readable
+	fx.h.restorePoints = nil
+	want("a Homelab without restore points", "home", maintenanceReasonRestorePoint)
 }

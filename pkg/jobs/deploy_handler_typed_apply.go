@@ -1553,7 +1553,8 @@ var stackKitCurrentSpecHashPattern = regexp.MustCompile(`current spec hash: (sha
 // last check failed, leaves the homelab not running; the next one may carry a
 // changed setup, and StackKits replaces a document only by its current hash.
 // The node names that hash. It counts only when this homelab saved exactly
-// that document: a setup somebody else wrote stays, and the refusal with it.
+// that document, or the node's own copy proves to be a saved setup bound to
+// the home's address: a setup somebody else wrote stays, and the refusal with it.
 func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, result *agentpb.StackKitResult, commandID string, refused error) (*agentpb.StackKitResult, string, error) {
 	if lifecycle.SavedSpec == nil || request.ExpectedSpecHash != "" || request.modern != nil ||
 		request.privilegedRouteSettlement || request.AddressPrefix != "" || request.BoundSpecPath != "" {
@@ -1568,6 +1569,11 @@ func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, 
 		return result, commandID, fmt.Errorf("%w; the saved setups of this homelab cannot be read: %w", refused, err)
 	}
 	if saved == nil {
+		if saved, err = savedSetupAtNodeAddress(ctx, lifecycle, sender, jobID, request, release, current[1]); err != nil {
+			return result, commandID, fmt.Errorf("%w; the setup on the server cannot be compared with the saved ones: %w", refused, err)
+		}
+	}
+	if saved == nil {
 		return result, commandID, refused
 	}
 	if request.CandidateSpecJSON, err = withSignInKeyOf(saved, request.CandidateSpecJSON); err != nil {
@@ -1575,6 +1581,51 @@ func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, 
 	}
 	request.ExpectedSpecHash = current[1]
 	return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-saved-setup", request, release, nil)
+}
+
+// savedSetupAtNodeAddress reads the document the node holds and returns it when
+// it is a setup this homelab saved, bound to the address the candidate names
+// too. A read-only PLAN reports the document; it has to be the one whose hash
+// refused the INIT. Nil means the document is not known here.
+func savedSetupAtNodeAddress(ctx context.Context, lifecycle StackKitLifecycleConfig, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, specHash string) ([]byte, error) {
+	if lifecycle.SavedSetupAtAddress == nil {
+		return nil, nil
+	}
+	inspect := request
+	inspect.Operation = StackKitLifecyclePlan
+	// The node's own Inventory: the rollout's belongs to the replacement.
+	inspect.InventoryJSON = nil
+	inspect, err := NormalizeStackKitLifecycleRequest(inspect)
+	if err != nil {
+		return nil, err
+	}
+	result, _, err := dispatchTypedStackKitOperation(ctx, sender, jobID+"-saved-setup", inspect, release, nil)
+	if err != nil {
+		return nil, err
+	}
+	_, planned, err := typedStackKitPlanBinding(result, true)
+	if err != nil {
+		return nil, err
+	}
+	held, err := stackkitcommand.CommittedBaselineSpec(result)
+	if err != nil || len(held) == 0 || planned != specHash {
+		return nil, err
+	}
+	var node, candidate map[string]any
+	if err := json.Unmarshal(held, &node); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(request.CandidateSpecJSON, &candidate); err != nil {
+		return nil, err
+	}
+	if !specv2.SameDomain(candidate, node) {
+		return nil, nil
+	}
+	known, err := lifecycle.SavedSetupAtAddress(ctx, request, held)
+	if err != nil || !known {
+		return nil, err
+	}
+	return held, nil
 }
 
 // bindRoutingAdditionalDomainsIntent enables current-intent PLAN inspection

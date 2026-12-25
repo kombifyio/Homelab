@@ -73,6 +73,14 @@ export function placeUseCasesHref(serverId?: string | null): string {
 }
 
 /**
+ * The creation wizard with the server the person just connected chosen on
+ * its Server step (`?target=server:<id>`), instead of a new server.
+ */
+export function connectedServerCreationHref(serverId: string): string {
+  return `/stacks/new?target=${encodeURIComponent(`server:${serverId.trim()}`)}`;
+}
+
+/**
  * Why a launcher opens the creation wizard. Each intent has one target; the
  * processes behind them are listed in `homelab/docs/CREATION-MODE-MAP.md`.
  *

@@ -300,7 +300,7 @@ func (o *Orchestrator) prepareRolloutRetry(
 		if req.CurrentSpecHash != "" {
 			return nil, opts, "", fmt.Errorf("%w: a privileged route settlement takes no current spec hash", ErrRolloutRetryInvalid)
 		}
-		intent, intentErr := privilegedRouteSettlementIntent(stack.config, *req, serverID)
+		intent, intentErr := privilegedRouteSettlementIntent(stack.status, stack.config, *req, serverID)
 		if intentErr != nil {
 			return nil, opts, "", intentErr
 		}

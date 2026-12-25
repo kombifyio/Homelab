@@ -1417,15 +1417,21 @@ export async function confirmCloudServerAtHome(
   );
 }
 
+export interface DeployStackSettlementRequest {
+  candidate_spec: Record<string, unknown>;
+  owner_approved: boolean;
+}
+
 export async function deployStack(
   stackId: string,
   idempotencyKey?: string,
+  settlement?: DeployStackSettlementRequest,
 ): Promise<StackJobAcceptedResponse> {
   const encoded = encodeURIComponent(stackId);
   return apiRequest<StackJobAcceptedResponse>(
     "POST",
     `/api/v1/stacks/${encoded}/deploy`,
-    undefined,
+    settlement ? JSON.stringify(settlement) : undefined,
     undefined,
     idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
   );
@@ -1501,6 +1507,8 @@ export type ServerDisposition = "kept" | "deleted";
 export interface DestroyStackOptions {
   /** Every offline server of the stack, by id, after the API asked for it. */
   confirmServerIds?: string[];
+  /** Also give up the kombify.me address a detached homelab would keep. */
+  releaseAddress?: boolean;
   /**
    * What the dialog told the owner happens to the servers. The backend refuses
    * with `server_disposition_changed` when it handles them the other way.
@@ -1521,7 +1529,10 @@ export async function destroyStack(
   const confirm = options?.confirmServerIds ?? [];
   const body: Record<string, unknown> = {};
   if (confirm.length > 0)
-    body.offline_removal = { confirm_server_ids: confirm };
+    body.offline_removal = {
+      confirm_server_ids: confirm,
+      ...(options?.releaseAddress ? { release_address: true } : {}),
+    };
   if (options?.serverDisposition)
     body.server_disposition = options.serverDisposition;
   return apiRequest<StackJobAcceptedResponse>(
@@ -1553,6 +1564,8 @@ export function serverDispositionFromDestroyError(
 export interface OfflineStackServer {
   id: string;
   name: string;
+  /** The owner detached it; what runs on it goes on. */
+  disconnected?: boolean;
 }
 
 // offlineServersFromDestroyError returns the servers a refused destroy asks the
@@ -1588,9 +1601,18 @@ function destroyRefusalServers(
   if (!Array.isArray(servers)) return [];
   return servers.flatMap((server): OfflineStackServer[] => {
     if (typeof server !== "object" || server === null) return [];
-    const { id, name } = server as { id?: unknown; name?: unknown };
+    const { id, name, disconnected } = server as Record<
+      string,
+      unknown
+    >;
     if (typeof id !== "string" || id === "") return [];
-    return [{ id, name: typeof name === "string" && name !== "" ? name : id }];
+    return [
+      {
+        id,
+        name: typeof name === "string" && name !== "" ? name : id,
+        disconnected: disconnected === true,
+      },
+    ];
   });
 }
 
@@ -1687,6 +1709,27 @@ export function modernTeardownFromResult(
       },
     ];
   });
+}
+
+// homeAddressKeptFromResult reports a finished deletion that only removed the
+// entry of a homelab on a detached server, which keeps its own kombify.me
+// address.
+export function homeAddressKeptFromResult(result: unknown): boolean {
+  return (
+    (result as { home_address_kept?: unknown } | null)?.home_address_kept ===
+    true
+  );
+}
+
+// keptAddressFromDestroyError reports, for a refused destroy, whether the
+// homelab keeps its own kombify.me address and whether it can be given up here.
+export function keptAddressFromDestroyError(details: unknown): {
+  kept: boolean;
+  releasable: boolean;
+} {
+  const { keeps_address: kept, can_release_address: releasable } = (details ??
+    {}) as Record<string, unknown>;
+  return { kept: kept === true, releasable: releasable === true };
 }
 
 export async function getStackOperations(

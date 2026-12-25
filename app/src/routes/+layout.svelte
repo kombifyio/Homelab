@@ -558,7 +558,9 @@
     <!-- Self-Hosted Mode: Full Sidebar Layout -->
     <div
       data-kx="app"
-      class="flex h-screen flex-col overflow-hidden min-[48rem]:flex-row"
+      class="flex h-screen flex-col overflow-hidden min-[48rem]:flex-row {inShell
+        ? 'client-actions-frame client-actions-beside'
+        : ''}"
     >
       <!-- Mobile top bar: the menu button and the product mark live in a bar
            of their own, so the page content starts below it instead of
@@ -633,7 +635,7 @@
       {#if sidebarOpen}
         <button
           type="button"
-          class="min-[48rem]:hidden fixed inset-x-0 top-14 bottom-0 z-30 bg-black/65 backdrop-blur-[1px]"
+          class="client-actions-scrim min-[48rem]:hidden fixed inset-x-0 top-14 bottom-0 z-30 bg-black/65 backdrop-blur-[1px]"
           onclick={() => closeSidebar(true)}
           aria-label={tr("ui.layout.closeMenu")}
         ></button>
@@ -666,7 +668,7 @@
       </div>
 
       <!-- Main content -->
-      <div class="relative flex flex-1 min-h-0 min-w-0 flex-col">
+      <div class="client-actions-pane relative flex flex-1 min-h-0 min-w-0 flex-col">
         <main
           id={CONTENT_PANE_ID}
           tabindex="-1"
@@ -675,7 +677,7 @@
         >
           <SessionRenewalPrompt />
           {@render introduction()}
-          <div class="launcher-clear-end flex-1 min-w-0 {inShell ? 'client-actions-clear' : ''} {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
+          <div class="launcher-clear-end flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
             {@render children()}
           </div>
           {#if !$isSaaSEmbedded && footerInFlow}
@@ -706,7 +708,9 @@
     <div
       data-kx="app"
       data-navigation-owner="host"
-      class="flex h-screen flex-col overflow-hidden"
+      class="flex h-screen flex-col overflow-hidden {inShell
+        ? 'client-actions-frame'
+        : ''}"
     >
       <main
         id={CONTENT_PANE_ID}
@@ -723,7 +727,12 @@
     <!-- SaaS Embedded Mode: Inline Tab Navigation. The tabs keep the tool's
          sections and the Full App action; `main` is the one scroll container,
          with the same definite-height chain as the other shells. -->
-    <div data-kx="app" class="flex h-screen flex-col overflow-hidden">
+    <div
+      data-kx="app"
+      class="flex h-screen flex-col overflow-hidden {inShell
+        ? 'client-actions-frame'
+        : ''}"
+    >
       <!-- Inline Tab Navigation Header -->
       <div class="shrink-0" data-onboarding-anchor="homelab-nav">
         <InlineTabNav apiVersion={productIdentity} />
@@ -744,14 +753,14 @@
     </div>
   {:else}
     <!-- Fallback: Simple layout without navigation -->
-    <div data-kx="app" class="min-h-screen">
+    <div data-kx="app" class="min-h-screen {inShell ? 'client-actions-frame' : ''}">
       <SessionRenewalPrompt />
       {@render children()}
     </div>
   {/if}
 {:else}
   <!-- Unauthenticated Layout (Login/Register pages) -->
-  <div data-kx="app" class="min-h-screen">
+  <div data-kx="app" class="min-h-screen {inShell ? 'client-actions-frame' : ''}">
     {@render children()}
   </div>
 {/if}
@@ -759,8 +768,9 @@
 {#if inShell}
   <!-- Small actions at the window's top edge, never a notice above the page. The check stays first and
        in place in every state (idle, an update waiting, after a check); only a restart disables it.
-       The page starts below them (`client-actions-clear`). -->
-  <div class="fixed end-3 top-1 z-50 flex items-center gap-2 max-[48rem]:top-17">
+       Every shell reserves the strip they sit in (`client-actions-frame`), so no header or page
+       control ever lies under them, at any width or direction. -->
+  <div class="fixed end-3 top-1 z-50 flex items-center gap-2">
     <Button
       variant="ghost"
       size="sm"
@@ -876,14 +886,26 @@
     }
   }
 
-  /* The Windows client's actions lie at the window's top edge, over this pane: a page's own
-     controls start below them. With the page's own top space this is one row of buttons. */
-  .client-actions-clear {
-    padding-block-start: 1.5rem;
+  /* The Windows client's actions lie at the window's top edge. Every shell frame reserves the
+     strip they occupy (top 0.25rem + a small button's 2rem row, plus a gap), so the buttons sit
+     over reserved frame space — never over a rail head, top bar or page control, LTR or RTL,
+     phone or desktop. The phone drawer's fixed offset moves down with its header. */
+  .client-actions-frame {
+    padding-block-start: 2.75rem;
   }
-  @media (min-width: 64rem) {
-    .client-actions-clear {
-      padding-block-start: 0.5rem;
+  /* Beside a sidebar only the content pane gives way; the sidebar keeps its full height. */
+  @media (min-width: 48rem) {
+    .client-actions-beside {
+      padding-block-start: 0;
+    }
+    .client-actions-beside .client-actions-pane {
+      padding-block-start: 2.75rem;
+    }
+  }
+  @media (max-width: 47.99rem) {
+    .client-actions-frame :global(#app-navigation),
+    .client-actions-frame :global(.client-actions-scrim) {
+      top: calc(3.5rem + 2.75rem);
     }
   }
 

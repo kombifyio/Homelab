@@ -580,7 +580,13 @@ export function buildNodeViews(
       addedAt: canonical.created_at,
     };
   });
-  return oldestFirst([...live, ...registryOnly]);
+  const nodes = [...live, ...registryOnly];
+  // "Additional server" says that there is another one. The only server of a
+  // home is simply its server, whatever role it was registered with.
+  const [only] = nodes;
+  if (only && nodes.length === 1 && only.role === serverRoleName("worker"))
+    only.role = serverRoleName("");
+  return oldestFirst(nodes);
 }
 
 export interface NodeGroup<T> {

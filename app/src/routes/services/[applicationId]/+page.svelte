@@ -67,6 +67,7 @@
     catalogLinks,
     containerTerminalTarget,
   } from "#lib/services/application-access.js";
+  import { applicationEntryUrl } from "#lib/dashboard/homelab-model.js";
   import {
     openServiceUrl,
     recommendationText,
@@ -387,8 +388,13 @@
           application.components[0])
       : undefined,
   );
-  const openUrl = $derived(
+  const baseOpenUrl = $derived(
     application ? serviceOpenUrl(application.access) : undefined,
+  );
+  const openUrl = $derived(
+    application
+      ? applicationEntryUrl(application.components, baseOpenUrl)
+      : undefined,
   );
   const effectiveCatalog = $derived(
     application?.catalog ?? application?.components[0]?.catalog,
@@ -400,7 +406,7 @@
   const connectGuide = $derived(
     application
       ? buildConnectDevicesConfig({
-          url: openUrl,
+          url: baseOpenUrl,
           catalog: effectiveCatalog,
           members: application.components,
           applicationKey: application.application_key,
@@ -533,12 +539,15 @@
   );
 
   function componentActions(component: CanonicalService) {
-    const url = serviceOpenUrl({
-      open_url:
-        typeof component.access.url === "string"
-          ? component.access.url
-          : undefined,
-    });
+    const url = applicationEntryUrl(
+      [component],
+      serviceOpenUrl({
+        open_url:
+          typeof component.access.url === "string"
+            ? component.access.url
+            : undefined,
+      }),
+    );
     return componentCardActions(component, tracker, {
       onAction: (action) => void requestComponentAction(component, action),
       onAdopt: () => (adoption = { service: component, release: false }),
@@ -722,13 +731,14 @@
 
   const accessUrls = $derived(
     (application?.components ?? []).flatMap((component) => {
-      const url = serviceOpenUrl({
+      const base = serviceOpenUrl({
         open_url:
           typeof component.access.url === "string"
             ? component.access.url
             : undefined,
       });
-      return url ? [{ component, url }] : [];
+      const url = applicationEntryUrl([component], base);
+      return url ? [{ component, displayUrl: base ?? url, url }] : [];
     }),
   );
 </script>
@@ -1112,7 +1122,7 @@
             <div class="mt-3 flex flex-wrap items-center gap-3">
               {#if application.access.address || openUrl}
                 <span class="min-w-0 flex-1 truncate font-mono text-sm"
-                  >{openUrl ?? application.access.address}</span
+                  >{baseOpenUrl ?? application.access.address}</span
                 >
                 {#if openUrl}
                   <Button
@@ -1153,7 +1163,7 @@
                     <span class="font-medium">{entry.component.name}</span>
                     <span
                       class="min-w-0 flex-1 truncate font-mono text-muted-foreground"
-                      >{entry.url}</span
+                      >{entry.displayUrl}</span
                     >
                     <Button
                       variant="ghost"

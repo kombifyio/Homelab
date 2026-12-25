@@ -340,7 +340,7 @@ func (h wizardRunHandlers) finishWizardFound(e *httpx.Event, run *wizardRunState
 	for key, value := range data {
 		response[key] = value
 	}
-	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(response, outcome.ownerSpecAccess))
+	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(e.Request.Context(), response, outcome.ownerSpecAccess))
 }
 
 // projectFoundSpec seeds, projects, and CLI-validates the new deployment's

@@ -264,13 +264,10 @@ func (o *Orchestrator) projectHomeTakeover(tenantID string, job jobs.JobSnapshot
 
 // projectAppliedPlan records what a completed lifecycle job proved about the
 // home: the plan the node has applied by now, which governed actions name, and
-// for a home the owner installed themselves that it runs again. A home Homelab
-// installed leaves the error state with its next deployment; one that is never
-// deployed has only its lifecycle operations. A Modern Homelab has one plan per
-// server, so its rollout alone records it.
+// that the home runs again after an earlier operation failed. A Modern Homelab
+// has one plan per server, so its rollout alone records it.
 func (o *Orchestrator) projectAppliedPlan(tenantID string, job jobs.JobSnapshot) {
-	if job.Type != jobs.JobTypeStackKitLifecycle || job.State != jobs.JobStateCompleted || !boolResult(job.Result["success"]) ||
-		isHomeTakeover(job) || !jobs.ProvesHomeRuns(job.Payload) {
+	if !provesHomeRuns(job) {
 		return
 	}
 	store := o.effectiveStackStore()
@@ -297,7 +294,7 @@ func (o *Orchestrator) projectAppliedPlan(tenantID string, job jobs.JobSnapshot)
 		}
 		update.RuntimeSummary[jobs.AppliedPlanHashResultField] = plan
 	}
-	if record, taken := nodehome.StackTakeover(current.Config); taken && record.State == nodehome.TakeoverJoined && current.Status == persistentStateError {
+	if current.Status == persistentStateError && o.homeHasItsSetup(tenantID, current, job) {
 		update.Status, changed = persistentStateRunning, true
 	}
 	if !changed {
@@ -305,6 +302,76 @@ func (o *Orchestrator) projectAppliedPlan(tenantID string, job jobs.JobSnapshot)
 	}
 	if _, err := store.UpdateStackRuntime(o.ctx, tenantID, job.TargetID, update); err != nil {
 		o.log.Warn("applied_plan_not_projected", "stack_id", job.TargetID, "job_id", job.ID, "error", err)
+	}
+}
+
+// provesHomeRuns reports a completed operation, other than a rollout or a
+// takeover, that ended only once StackKits checked the whole home on its server.
+func provesHomeRuns(job jobs.JobSnapshot) bool {
+	if job.State != jobs.JobStateCompleted || !boolResult(job.Result["success"]) || isHomeTakeover(job) {
+		return false
+	}
+	switch job.Type {
+	case jobs.JobTypeStackKitLifecycle:
+		request := job.Payload
+		if stringResult(request["operation"]) == "" {
+			// The job history of a stack leaves the payload out, but for its target.
+			request = job.Result
+		}
+		return jobs.ProvesHomeRuns(request)
+	case jobs.JobTypeDriftResolve:
+		// Its payload names no operation; the result does.
+		return jobs.ProvesHomeRuns(job.Result)
+	default:
+		return false
+	}
+}
+
+// homeHasItsSetup reports whether a home that a job proved to run may leave the
+// error state. It may not while the newest change of its setup did not reach the
+// server: the saved setup is ahead of it then, and only the error state lets the
+// owner roll it out again. A home the owner installed themselves is never
+// deployed from here and has only its lifecycle operations.
+func (o *Orchestrator) homeHasItsSetup(tenantID string, stack *controlplane.Stack, proof jobs.JobSnapshot) bool {
+	if record, taken := nodehome.StackTakeover(stack.Config); taken && record.State == nodehome.TakeoverJoined {
+		return true
+	}
+	if changesSetup(string(proof.Type), proof.Payload, proof.Result) {
+		return true
+	}
+	if o.jobStore == nil {
+		return true
+	}
+	history, err := o.jobStore.ListJobsByStack(o.ctx, tenantID, stack.ID, teardownApplyJobScanLimit)
+	if err != nil {
+		o.log.Warn("home_status_not_projected", "stack_id", stack.ID, "job_id", proof.ID, "error", err)
+		return false
+	}
+	var newest *controlplane.Job
+	for i := range history {
+		job := &history[i]
+		if job.ID != proof.ID && changesSetup(job.Type, nil, job.Result) && (newest == nil || job.CreatedAt.After(newest.CreatedAt)) {
+			newest = job
+		}
+	}
+	return newest == nil || strings.EqualFold(strings.TrimSpace(newest.State), string(jobs.JobStateCompleted))
+}
+
+// changesSetup reports a job that brings a saved setup to the server. The
+// operation is recorded when the job is queued, so it also names a change that
+// ended before it had a result; the extension receipt does so for older jobs.
+func changesSetup(jobType string, payload, result map[string]any) bool {
+	switch jobs.JobType(jobType) {
+	case jobs.JobTypeProvision, jobs.JobTypeDeploy:
+		return true
+	case jobs.JobTypeStackKitLifecycle:
+		if boolResult(payload["dry_run"]) || boolResult(result["dry_run"]) {
+			return false
+		}
+		return firstNonEmptyString(stringResult(payload["operation"]), stringResult(result["operation"])) == jobs.StackKitLifecycleAdvancedChangeSet ||
+			result[jobs.WizardExtendReceiptKey] != nil
+	default:
+		return false
 	}
 }
 
@@ -357,16 +424,10 @@ func (o *Orchestrator) AppliedPlanHash(ctx context.Context, stack *controlplane.
 // "" when it proved none. A failed Modern rollout proves none: its Cloud server
 // can still run the plan before.
 func appliedPlanOf(job jobs.JobSnapshot) string {
-	request := job.Payload
-	if stringResult(request["operation"]) == "" {
-		// The job history of a stack leaves the payload out, but for its target.
-		request = job.Result
-	}
 	switch {
 	case job.State != jobs.JobStateCompleted:
 		return ""
-	case job.Type == jobs.JobTypeDeploy, completedHomeTakeover(job):
-	case job.Type == jobs.JobTypeStackKitLifecycle && boolResult(job.Result["success"]) && jobs.ProvesHomeRuns(request):
+	case job.Type == jobs.JobTypeDeploy, completedHomeTakeover(job), provesHomeRuns(job):
 	default:
 		return ""
 	}

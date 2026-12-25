@@ -25,6 +25,7 @@ const (
 type destroyStackRequest struct {
 	OfflineRemoval *struct {
 		ConfirmServerIDs []string `json:"confirm_server_ids"`
+		ReleaseAddress   bool     `json:"release_address"`
 	} `json:"offline_removal"`
 	// ServerDisposition is what the person was told happens to the servers:
 	// "kept" or "deleted". Absent, nothing is checked.
@@ -82,7 +83,9 @@ func readDestroyStackRequest(request *http.Request) (destroyStackInput, error) {
 			return input, errors.New("offline_removal.confirm_server_ids holds an id that is too long")
 		}
 	}
-	input.offlineRemoval = &orchestrator.OfflineRemovalRequest{ConfirmServerIDs: body.OfflineRemoval.ConfirmServerIDs}
+	input.offlineRemoval = &orchestrator.OfflineRemovalRequest{
+		ConfirmServerIDs: body.OfflineRemoval.ConfirmServerIDs, ReleaseAddress: body.OfflineRemoval.ReleaseAddress,
+	}
 	return input, nil
 }
 
@@ -116,6 +119,9 @@ func offlineRemovalRefusal(e *httpx.Event, err error) (bool, error) {
 	details := map[string]any{"reason_code": refusal.Code, "retryable": false}
 	if len(refusal.Servers) > 0 {
 		details["servers"] = refusal.Servers
+	}
+	if refusal.KeepsAddress {
+		details["keeps_address"], details["can_release_address"] = true, refusal.CanReleaseAddress
 	}
 	status, code := http.StatusConflict, ksapi.ErrCodeConflict
 	switch refusal.Code {

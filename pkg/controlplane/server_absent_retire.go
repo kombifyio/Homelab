@@ -75,6 +75,14 @@ func OwnerServerCustodyEnded(server ServerRuntime) bool {
 		server.DesiredState == string(serverregistry.DesiredAbsent) && server.DecommissionedAt != nil
 }
 
+// OwnerDisconnectedServer reports a server its owner detached: the machine and
+// what runs on it were left alone, so its home may still be running. A server
+// that is only silent, one the owner confirmed gone and one whose Guard access
+// was revoked are not; a Guard cannot write any of this (prepareGuardServerEvent).
+func OwnerDisconnectedServer(server ServerRuntime) bool {
+	return OwnerServerCustodyEnded(server) && server.LifecycleReasonCode == selfOwnedServerDetachCompleted
+}
+
 // RetireAbsentOwnerServer atomically revokes the exact Guard custody (worker
 // credential, host-key identity, reach, and the gRPC enrollment when one
 // exists) of a server the owner confirmed gone and advances it to the terminal

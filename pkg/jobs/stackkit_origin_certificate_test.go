@@ -31,6 +31,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/logger"
@@ -747,5 +748,147 @@ func TestDeploySpecHasUnresolvedInstallZonePreviewChecksAllInputs(t *testing.T) 
 	}
 	if deploySpecHasUnresolvedInstallZonePreview(persister, cleanKomb, cleanPayload) {
 		t.Fatal("fully resolved disk + payload inputs were still rejected")
+	}
+}
+
+// teardownInventory answers only what a removal asks of the port authority.
+type teardownInventory struct {
+	portinventory.LifecycleAuthority
+}
+
+func (teardownInventory) ReleaseTeardownSnapshot(context.Context, portinventory.TeardownSnapshot) error {
+	return nil
+}
+
+func sealedTeardownSnapshot(t *testing.T, serverIDs ...string) portinventory.TeardownSnapshot {
+	t.Helper()
+	snapshot := portinventory.TeardownSnapshot{
+		APIVersion: portinventory.TeardownSnapshotAPIVersion, TenantID: "tenant", OwnerSubjectID: "owner", KitDeploymentID: "stack",
+		Generations: []portinventory.TeardownGeneration{},
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for _, serverID := range serverIDs {
+		snapshot.Generations = append(snapshot.Generations, portinventory.TeardownGeneration{
+			GenerationRef: portinventory.GenerationRef{
+				ServerRef: portinventory.ServerRef{TenantID: "tenant", ServerID: serverID, ServerGeneration: 1},
+				StackID:   "stack", ResolvedPlanHash: digest,
+			},
+			ClaimSetDigest: digest, NodeRefs: []string{"home"},
+		})
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.SnapshotDigest = fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+	return snapshot
+}
+
+// Removing a home gives its own kombify.me address up, which cannot be taken
+// back. Only the entry of a home its owner detached goes without it: there the
+// home keeps running.
+func TestRemovalKeepsTheAddressOnlyOfAHomeItsOwnerDetached(t *testing.T) {
+	t.Setenv("KOMBIFY_ME_API_KEY", "")
+	server := func(id string, disconnected bool) OfflineRemovalServerEvidence {
+		return OfflineRemovalServerEvidence{ServerID: id, AgentID: "agent-" + id, OwnerDisconnected: disconnected}
+	}
+	for name, tc := range map[string]struct {
+		claims   []string
+		evidence []OfflineRemovalServerEvidence
+		giveUp   bool // the owner says the detached server no longer exists
+		none     bool // the home has no address of its own
+		kept     bool
+	}{
+		"detached":                         {claims: []string{"home"}, evidence: []OfflineRemovalServerEvidence{server("home", true)}, kept: true},
+		"detached, given up":               {claims: []string{"home"}, evidence: []OfflineRemovalServerEvidence{server("home", true)}, giveUp: true},
+		"detached without an address":      {claims: []string{"home"}, evidence: []OfflineRemovalServerEvidence{server("home", true)}, none: true},
+		"confirmed gone":                   {claims: []string{"home"}, evidence: []OfflineRemovalServerEvidence{server("home", false)}},
+		"one of two home servers detached": {claims: []string{"home", "second"}, evidence: []OfflineRemovalServerEvidence{server("home", true), server("second", false)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence, err := NewOfflineRemovalEvidence("stack", "tenant", "owner", time.Now(), tc.evidence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			released, retired, recorded := 0, 0, 0
+			q := NewQueue(1, nil)
+			job := &Job{
+				ID: "job", Type: JobTypeDestroy, TargetID: "stack",
+				Payload: map[string]interface{}{tenantIDField: "tenant", "owner_id": "owner", ManagedRuntimeDecommissionRequiredField: false},
+				Result: map[string]interface{}{
+					PortTeardownSnapshotResultField:   sealedTeardownSnapshot(t, tc.claims...),
+					OfflineRemovalEvidenceResultField: evidence,
+				},
+			}
+			handler := DestroyHandler(&ProvisionConfig{
+				WorkDir: t.TempDir(), PortInventory: teardownInventory{},
+				AddressRelease: func(context.Context, string, string, string) error { released++; return nil },
+				AddressKeep:    func(context.Context, string, string, string) (bool, error) { recorded++; return !tc.none, nil },
+				OfflineServerRetirer: func(context.Context, OfflineServerRetireRequest) (OfflineServerRetireResult, error) {
+					retired++
+					return OfflineServerRetireResult{}, nil
+				},
+			})
+			if tc.giveUp {
+				job.Payload[ReleaseAddressPayloadField] = true
+			}
+			if err := handler(t.Context(), job, q); err != nil {
+				t.Fatalf("removal failed: %v", err)
+			}
+			if keptField := job.Snapshot().Result[HomeAddressKeptResultField] == true; keptField != tc.kept || (released == 0) != (tc.kept || tc.none) || (recorded == 1) != (tc.kept || tc.none) || retired != len(tc.evidence) {
+				t.Fatalf("kept=%v released=%d retired=%d, want kept=%v", keptField, released, retired, tc.kept)
+			}
+		})
+	}
+
+	// A Modern Homelab's cloud server holds no port claims: detaching only that
+	// one is no reason to keep the address of the home that is removed.
+	cloudOnly := OfflineRemovalEvidence{Servers: []OfflineRemovalServerEvidence{server("cloud", true)}}
+	if cloudOnly.HomeDisconnected(sealedTeardownSnapshot(t, "home")) || cloudOnly.HomeDisconnected(sealedTeardownSnapshot(t)) {
+		t.Fatal("a detached cloud server counted as a detached home")
+	}
+
+	// Evidence that does not belong to this removal gives nothing up.
+	released := false
+	foreign, err := NewOfflineRemovalEvidence("other-stack", "tenant", "owner", time.Now(), []OfflineRemovalServerEvidence{server("home", true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &Job{
+		ID: "job", Type: JobTypeDestroy, TargetID: "stack",
+		Payload: map[string]interface{}{tenantIDField: "tenant", "owner_id": "owner", ManagedRuntimeDecommissionRequiredField: false},
+		Result: map[string]interface{}{
+			PortTeardownSnapshotResultField: sealedTeardownSnapshot(t, "home"), OfflineRemovalEvidenceResultField: foreign,
+		},
+	}
+	err = DestroyHandler(&ProvisionConfig{
+		WorkDir: t.TempDir(), PortInventory: teardownInventory{},
+		AddressRelease: func(context.Context, string, string, string) error { released = true; return nil },
+	})(t.Context(), job, NewQueue(1, nil))
+	if err == nil || released {
+		t.Fatalf("unreadable evidence: err=%v released=%v", err, released)
+	}
+}
+
+// A home that was taken over again from a server its owner had detached holds
+// its address only on that server: Homelab's enrollment stayed with the record
+// removed before. In kombify Cloud only such a home is asked for its address.
+func TestRemovalOfATakenOverHomeLetsItsServerGiveTheAddressBack(t *testing.T) {
+	t.Setenv("KOMBIFY_ME_INSTALL_ZONES", "true")
+	t.Setenv("KOMBIFY_ME_API_KEY", "test-key")
+	for name, takenOver := range map[string]bool{"taken over": true, "set up here": false} {
+		t.Run(name, func(t *testing.T) {
+			sender := &fakeHomeAddressSender{answer: stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressNone}}
+			job := &Job{ID: "job", Type: JobTypeDestroy, TargetID: "stack", Result: map[string]interface{}{}}
+			if takenOver {
+				job.Result[TakenOverHomeResultField] = true
+			}
+			err := withdrawHomeAddresses(t.Context(), &ProvisionConfig{StackKitCommander: sender}, job,
+				[]LocalStackKitTeardownServerAuthority{{ServerID: "home", AgentID: "agent"}}, "tenant", releaseWithAdvancedCatalog(t))
+			asked := slices.Equal(sender.lastOps, []agentpb.StackKitOperation{agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW})
+			if err != nil || asked != takenOver || !asked && sender.calls != 0 {
+				t.Fatalf("operations = %v, %v; want asked=%v", sender.lastOps, err, takenOver)
+			}
+		})
 	}
 }

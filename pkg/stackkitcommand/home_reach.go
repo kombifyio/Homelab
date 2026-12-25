@@ -66,15 +66,18 @@ const (
 	HomeReachReasonNotPossible  = "setup_not_possible"
 	HomeReachReasonTooLong      = "took_too_long"
 	HomeReachReasonChangeFailed = "change_failed"
-	// HomeReachReasonServerBusy: the server's own work, usually its backup, held
-	// the lock the step needs. The same step goes on when that is done.
+	// HomeReachReasonServerBusy: the server's own work held the lock the step
+	// needs. The same step goes on when that is done.
 	HomeReachReasonServerBusy = "server_busy"
+	// HomeReachReasonLocalBackup: a local backup snapshot held the lifecycle
+	// lock the step needs. The same step goes on when the backup finishes.
+	HomeReachReasonLocalBackup = "local_backup_running"
 )
 
 var homeReachReasons = map[string]bool{
 	HomeReachReasonSignInDown: true, HomeReachReasonOtherServer: true, HomeReachReasonOlderSignIn: true,
 	HomeReachReasonFullLocal: true, HomeReachReasonNotPossible: true, HomeReachReasonTooLong: true,
-	HomeReachReasonChangeFailed: true, HomeReachReasonServerBusy: true,
+	HomeReachReasonChangeFailed: true, HomeReachReasonServerBusy: true, HomeReachReasonLocalBackup: true,
 }
 
 // HomeReachWaysInReason reports a reason that comes from kombify Me, which only
@@ -173,6 +176,8 @@ func HomeReachFailure(step, message, domain string) (state, reason string) {
 		state = HomeReachStateNotChanged
 	}
 	switch {
+	case says("local backup is running"):
+		reason = HomeReachReasonLocalBackup
 	case says("output lock busy"):
 		reason = HomeReachReasonServerBusy
 	case says("pocket id does not run", "pocket id does not answer", "pocket id answers, but no container"):

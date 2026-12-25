@@ -92,6 +92,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	config.CommitRollbackTarget = o.commitRollbackTarget
 	config.CommitSpecCanonical = o.commitSpecCanonical
 	config.SavedSpec = o.savedSpec
+	config.SavedSetupAtAddress = o.savedSetupAtAddress
 	config.PrivilegedRouteSettlements = o
 	config.RelocatedPlacements = o
 	config.AdmitHomeTakeover = o.admitHomeTakeover
@@ -360,13 +361,18 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 		preparedID = normalized.DurableJobID
 	}
 	job := &jobs.Job{
-		ID:          preparedID,
-		Type:        jobs.JobTypeStackKitLifecycle,
-		TargetType:  targetTypeStack,
-		TargetID:    stack.id,
-		TargetName:  stack.name,
-		Payload:     jobs.StackKitLifecyclePayload(normalized),
-		Result:      map[string]interface{}{"service_action_receipt": jobs.StackKitServiceActionReceipt(normalized)},
+		ID:         preparedID,
+		Type:       jobs.JobTypeStackKitLifecycle,
+		TargetType: targetTypeStack,
+		TargetID:   stack.id,
+		TargetName: stack.name,
+		Payload:    jobs.StackKitLifecyclePayload(normalized),
+		// The job history of a stack carries no payload. A job that ends before
+		// it has a result of its own still names what it was.
+		Result: map[string]interface{}{
+			"service_action_receipt": jobs.StackKitServiceActionReceipt(normalized),
+			"operation":              normalized.Operation, "dry_run": normalized.DryRun,
+		},
 		MaxAttempts: 1,
 	}
 	if normalized.Operation == jobs.StackKitLifecycleHomeReach {

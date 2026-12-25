@@ -24,6 +24,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/meenrollment"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/nodehandoff"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/originca"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -465,6 +466,7 @@ func (o *Orchestrator) provisionConfig(actions jobs.RuntimeActions) *jobs.Provis
 		OwnHomeAddress:               o.ownHomeAddress,
 		PendingHomeAddress:           o,
 		AddressRelease:               o.ReleaseAddress,
+		AddressKeep:                  o.keepAddress,
 		OriginCertificates:           o.cfg.OriginCertificates,
 		NoWorkspaceDestroyReconciler: o.reconcileNoWorkspaceDestroy,
 		OfflineServerRetirer:         o.retireOfflineServer,
@@ -2117,6 +2119,9 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 		// from the servers it still finds.
 		destroyResult[jobs.OwnHomeAddressResultField] = address
 	}
+	if _, takenOver := nodehome.StackTakeover(stack.config); takenOver {
+		destroyResult[jobs.TakenOverHomeResultField] = true
+	}
 	// Cancel process-local work first, then retire every durable pending offer
 	// for this exact tenant/stack. Running work deliberately keeps its execution
 	// lease: that claim remains the cross-replica barrier until its handler exits
@@ -2164,6 +2169,9 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 	}
 	if opts.OfflineRemoval != nil {
 		job.Payload[jobs.OfflineRemovalConfirmPayloadField] = append([]string(nil), opts.OfflineRemoval.ConfirmServerIDs...)
+		if opts.OfflineRemoval.ReleaseAddress {
+			job.Payload[jobs.ReleaseAddressPayloadField] = true
+		}
 	}
 	if len(destroyResult) > 0 {
 		job.Result = destroyResult

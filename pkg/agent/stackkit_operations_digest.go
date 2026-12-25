@@ -39,7 +39,7 @@ func (executor *StackKitExecutor) WithOperationsPath(path string) *StackKitExecu
 // digest from the workspace Inventory and keep the plan.
 const lastFixedOperationsDigestRelease = "v0.70.14"
 
-var errStaleOperationsDigest = errors.New("the server's StackKits command is too old for this update, because the Homelab Guard on the server was updated since the last one; nothing was changed. Homelab installs a newer command with a later StackKits release; start the update again then")
+var errStaleOperationsDigest = errors.New(stackkitcommand.StaleOperationsDigestRefusalMessage)
 
 // stackKitReadsCurrentOperationsDigest reports whether the release accepts a
 // workspace Inventory whose operations executable is newer than the plan.

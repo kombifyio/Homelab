@@ -71,12 +71,14 @@ func isPrivilegedRouteSettlementSourceRef(sourceJobID string) bool {
 }
 
 // privilegedRouteSettlementIntent binds a settlement without a failed deploy
-// job to the node document the stack's last applied rollout recorded: the
-// rollout first plans that document, continues only when the node refuses it
-// for exactly this owner decision, and INIT then replaces that same file. A
-// settlement never writes a document of its own beside the node's intent.
-func privilegedRouteSettlementIntent(config map[string]any, req RolloutRetryRequest, serverID string) (map[string]any, error) {
-	binding, applied := appliedSingleNodeStackSpec(config)
+// job to the node document the stack's last applied rollout recorded (or, for
+// an older running single-node home set up before rollout bindings were saved,
+// its single stack-spec.yaml): the rollout first plans that document, continues
+// only when the node refuses it for exactly this owner decision, and INIT then
+// replaces that same file. A settlement never writes a document of its own
+// beside the node's intent.
+func privilegedRouteSettlementIntent(status string, config map[string]any, req RolloutRetryRequest, serverID string) (map[string]any, error) {
+	binding, applied := settlementSingleNodeStackSpec(status, config)
 	if !applied {
 		return nil, fmt.Errorf("%w: a privileged route settlement needs the stack's applied single node StackSpec", ErrRolloutRetryInvalid)
 	}
@@ -95,6 +97,77 @@ func privilegedRouteSettlementIntent(config map[string]any, req RolloutRetryRequ
 func HasAppliedStackSpec(config map[string]any) bool {
 	_, ok := appliedSingleNodeStackSpec(config)
 	return ok
+}
+
+// CanSettlePrivilegedRoutes reports whether a stack can run an in-place
+// privileged-route settlement through retry-rollout: either it records an
+// applied single-node StackSpec, or it is an older running single-node home
+// (basement-kit or cloud-kit) set up before rollout bindings were recorded.
+// Stacks that recorded a bound-spec or split-prefix binding stay excluded.
+func CanSettlePrivilegedRoutes(status string, config map[string]any) bool {
+	_, ok := settlementSingleNodeStackSpec(status, config)
+	return ok
+}
+
+func settlementSingleNodeStackSpec(status string, config map[string]any) (jobs.StackKitRolloutBinding, bool) {
+	if binding, ok := appliedSingleNodeStackSpec(config); ok {
+		return binding, true
+	}
+	// If a rollout binding was recorded and rejected above (e.g. bound-spec /
+	// split-prefix), never fall back to a default single-node spec.
+	if _, recorded := jobs.DecodeStackKitRolloutBinding(config[jobs.StackKitRolloutBindingResultField]); recorded {
+		return jobs.StackKitRolloutBinding{}, false
+	}
+	// An older running home has no rollout binding until its first settlement
+	// completes. Once submitted, the rollout transitions the stack to
+	// provisioning and (if a transient error occurs) error; keep it eligible
+	// only when its PendingSettlement was explicitly recorded for that older
+	// running home, so a never-applied stack with a failed-source-job retry is
+	// never diverted onto a synthetic stack-spec.yaml binding.
+	pending, pendingErr := controlplane.PendingSettlementOf(config)
+	hasLegacyPending := pendingErr == nil && pending != nil && pending.LegacyRunningHome
+	if strings.TrimSpace(status) != persistentStateRunning && !hasLegacyPending {
+		return jobs.StackKitRolloutBinding{}, false
+	}
+	committed, _ := providerIdentityMap(config["stack_spec_v2"])
+	kit, _ := committed["kit"].(map[string]any)
+	slug := jobs.NormalizeStackKitRef(strings.TrimSpace(stringFromAny(kit["slug"])))
+	if slug != "basement-kit" && slug != "cloud-kit" {
+		return jobs.StackKitRolloutBinding{}, false
+	}
+	if hasLegacySplitPrefixBinding(config, committed) {
+		return jobs.StackKitRolloutBinding{}, false
+	}
+	return jobs.StackKitRolloutBinding{StackKit: slug, SpecPath: "stack-spec.yaml"}, true
+}
+
+func hasLegacySplitPrefixBinding(config map[string]any, committed map[string]any) bool {
+	if netMap, ok := providerIdentityMap(committed["network"]); ok {
+		if domMap, ok := providerIdentityMap(netMap["domain"]); ok {
+			base := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(stringFromAny(domMap["base"]))), ".")
+			if base == "kombify.me" || strings.HasSuffix(base, ".kombify.me") {
+				return true
+			}
+		}
+	}
+	if meta, ok := providerIdentityMap(committed["metadata"]); ok {
+		if strings.EqualFold(strings.TrimSpace(stringFromAny(meta["address_mode"])), "kombify-me") ||
+			strings.EqualFold(strings.TrimSpace(stringFromAny(meta["requested_address_mode"])), "kombify-me") ||
+			strings.TrimSpace(stringFromAny(meta["kombify_me_address_prefix"])) != "" {
+			return true
+		}
+	}
+	if strings.TrimSpace(stringFromAny(config["kombify_me_address_prefix"])) != "" ||
+		strings.TrimSpace(stringFromAny(config["bound_spec_path"])) != "" {
+		return true
+	}
+	if userCfg, ok := providerIdentityMap(config["user_config"]); ok {
+		if strings.TrimSpace(stringFromAny(userCfg["kombify_me_address_prefix"])) != "" ||
+			strings.TrimSpace(stringFromAny(userCfg["bound_spec_path"])) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func appliedSingleNodeStackSpec(config map[string]any) (jobs.StackKitRolloutBinding, bool) {
@@ -253,9 +326,12 @@ func (o *Orchestrator) submitPrivilegedRouteSettlement(ctx context.Context, stac
 	if err != nil {
 		return err
 	}
+	legacyRunningHome := !HasAppliedStackSpec(current.Config) &&
+		(CanSettlePrivilegedRoutes(current.Status, current.Config) || (pending != nil && pending.LegacyRunningHome))
 	record := &controlplane.PendingSettlement{
 		JobID: opts.rolloutRetryNewID, Candidate: opts.rolloutRetryCandidate,
 		LeaseID: opts.RequiredLeaseID, ServerID: firstNonEmptyString(opts.RequiredServerID, opts.rolloutRetryHomeServer),
+		LegacyRunningHome: legacyRunningHome,
 	}
 	if pending != nil {
 		if pending.JobID == record.JobID {

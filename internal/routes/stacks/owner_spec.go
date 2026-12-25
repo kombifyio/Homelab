@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/kombifyio/homelab/internal/routes/trust"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	tsauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -370,23 +371,37 @@ func ownerSpecBootstrapTokenSecret() []byte {
 	return ownerSpecProcessSecret
 }
 
-func ownerSpecResponseFields(access ownerSpecBootstrapAccess) map[string]any {
+// ownerSpecAgentGuidance replaces the bootstrap token in the answer to an
+// agent. The rollout job holds the token (jobs.OwnerSpecBootstrap), so there is
+// nothing for the person to fetch.
+const ownerSpecAgentGuidance = "The bootstrap token is not part of this answer. Homelab passes it to the rollout itself. " +
+	"Follow the job. No page shows the token and nobody has to enter it."
+
+// ownerSpecResponseFields is what an answer says about the owner-spec access.
+// The token reads the owner's bootstrap identity and recovery hash, so an agent
+// gets the guidance instead (trust.CredentialWithheld).
+func ownerSpecResponseFields(ctx context.Context, access ownerSpecBootstrapAccess) map[string]any {
 	if access.Token == "" {
 		return nil
 	}
-	return map[string]any{
-		"bootstrap_token":            access.Token,
+	fields := map[string]any{
 		"bootstrap_token_expires_at": access.ExpiresAt.UTC().Format(time.RFC3339),
 		"owner_spec_endpoint":        access.Endpoint,
 		"owner_spec_scopes":          []string{ownerSpecReadScope},
 	}
+	if trust.CredentialWithheld(ctx) {
+		fields[agentGuidanceField] = ownerSpecAgentGuidance
+	} else {
+		fields["bootstrap_token"] = access.Token
+	}
+	return fields
 }
 
-func addOwnerSpecResponseFields(response map[string]any, access ownerSpecBootstrapAccess) map[string]any {
+func addOwnerSpecResponseFields(ctx context.Context, response map[string]any, access ownerSpecBootstrapAccess) map[string]any {
 	if response == nil {
 		response = map[string]any{}
 	}
-	for key, value := range ownerSpecResponseFields(access) {
+	for key, value := range ownerSpecResponseFields(ctx, access) {
 		response[key] = value
 	}
 	return response

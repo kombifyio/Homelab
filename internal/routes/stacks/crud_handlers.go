@@ -2,6 +2,7 @@
 package stacks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -813,6 +814,29 @@ func readStackLifecycleIdempotencyKey(request *http.Request) (string, error) {
 	return orchestrator.ValidateProvisionIdempotencyKey(values[0])
 }
 
+type deployStackRequest struct {
+	CandidateSpec map[string]any `json:"candidate_spec,omitempty"`
+	OwnerApproved bool           `json:"owner_approved,omitempty"`
+}
+
+func readOptionalDeployStackRequest(body io.ReadCloser) (deployStackRequest, error) {
+	if body == nil {
+		return deployStackRequest{}, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, 1<<20))
+	if err != nil {
+		return deployStackRequest{}, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return deployStackRequest{}, nil
+	}
+	var req deployStackRequest
+	if err := decodeStrictJSONBody(bytes.NewReader(raw), &req); err != nil {
+		return deployStackRequest{}, err
+	}
+	return req, nil
+}
+
 func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 	if h.stackStore == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
@@ -825,6 +849,17 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 	stack, findErr := h.findOwnedStoreStack(e, stackID)
 	if findErr != nil {
 		return findErr
+	}
+	deployReq, bodyErr := readOptionalDeployStackRequest(e.Request.Body)
+	if bodyErr != nil {
+		return httpx.BadRequest(e, "Invalid deploy request body", map[string]any{
+			"reason_code": "invalid_deploy_body", "retryable": false,
+		})
+	}
+	if deployReq.OwnerApproved && len(deployReq.CandidateSpec) == 0 {
+		return httpx.BadRequest(e, "candidate_spec is required when owner_approved is set", map[string]any{
+			"reason_code": "invalid_deploy_body", "retryable": false,
+		})
 	}
 	idempotencyKey, idempotencyErr := readStackLifecycleIdempotencyKey(e.Request)
 	if idempotencyErr != nil {
@@ -871,6 +906,13 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 		return deployOrchestratorUnavailable(e, stackID)
 	}
 	if !isIdempotencyReplay {
+		if len(deployReq.CandidateSpec) > 0 {
+			var settleErr error
+			stack, settleErr = h.admitNotAppliedDeploySettlement(e, stack, deployReq.CandidateSpec, deployReq.OwnerApproved)
+			if settleErr != nil {
+				return settleErr
+			}
+		}
 		pending, migrateErr := controlplane.PendingSettlementOf(stack.Config)
 		// While the owner's choice waits there is nothing to migrate: the
 		// orchestrator refuses the deploy, or starts it with the choice when the
@@ -952,7 +994,7 @@ func (h crudRouteHandlers) deployStartError(e *httpx.Event, stackID string, depl
 // deployAccepted mirrors jobAccepted but also surfaces the freshly minted
 // owner-spec bootstrap access on the deploy response for observability.
 func deployAccepted(e *httpx.Event, jobID string, access ownerSpecBootstrapAccess) error {
-	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(map[string]any{
+	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(e.Request.Context(), map[string]any{
 		"success": true,
 		"message": "Deployment started",
 		"job_id":  jobID,
@@ -1123,7 +1165,7 @@ func (h crudRouteHandlers) startCreateStackWithOrchestrator(e *httpx.Event, disp
 	if autoDeploy {
 		message = "Stack created; managed runtime preparation started. Rollout waits for fresh Guard verification."
 	}
-	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(map[string]any{
+	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(e.Request.Context(), map[string]any{
 		"kit_deployment_id": dispatch.stackID,
 		"server_id":         dispatch.serverID,
 		"job_id":            jobID,
@@ -1208,7 +1250,7 @@ func (h crudRouteHandlers) startCreateStackQueued(e *httpx.Event, dispatch creat
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to create job", nil)
 	}
-	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(map[string]any{
+	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(e.Request.Context(), map[string]any{
 		"kit_deployment_id": dispatch.stackID,
 		"server_id":         dispatch.serverID,
 		"job_id":            jobID,

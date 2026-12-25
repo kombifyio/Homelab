@@ -1753,6 +1753,7 @@
         {tr("guard.detach.confirmTitle", { name: serverName })}
       </p>
       <p class="mt-1">{tr("guard.detach.confirmBody")}</p>
+      <p class="mt-1">{tr("guard.detach.ownAddress")}</p>
       <p class="mt-1 text-muted-foreground">{tr("guard.detach.reverse")}</p>
       {#if detachError}
         <p class="mt-2 text-destructive" role="alert">{detachError}</p>

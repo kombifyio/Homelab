@@ -40,6 +40,7 @@
     home_not_running: "serverHome.reach.reason.signIn",
     sign_in_not_ready: "serverHome.reach.reason.signIn",
     server_busy: "serverHome.reach.reason.busy",
+    local_backup_running: "serverHome.reach.reason.localBackup",
     server_no_answer: "serverHome.reach.reason.silent",
     has_other_server: "serverHome.reach.reason.notPossible",
     older_sign_in: "serverHome.reach.reason.notPossible",
