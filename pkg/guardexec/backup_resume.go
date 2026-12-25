@@ -81,6 +81,10 @@ type BackupInterruption struct {
 	// Change is the last change of the whole home StackKits recorded; nil
 	// without one.
 	Change *StackKitChange `json:"change,omitempty"`
+	// Releases are the application release operations that are not closed,
+	// oldest first; ReleasesUnread says why they could not be read.
+	Releases       []ApplicationRelease `json:"releases,omitempty"`
+	ReleasesUnread string               `json:"releases_unread,omitempty"`
 }
 
 // StackKitChange is a StackKits lifecycle change: an update or a repair that
@@ -247,6 +251,9 @@ func (o *Observer) InterruptedBackups(ctx context.Context, operationID string) (
 	if result.Change, err = readStackKitChange(records.home); err != nil {
 		return result, err
 	}
+	if result.Releases, err = openReleases(ctx, records.home); err != nil {
+		result.ReleasesUnread = err.Error()
+	}
 	if operationID == "" {
 		return result, nil
 	}
@@ -272,11 +279,15 @@ func (o *Observer) InterruptedBackups(ctx context.Context, operationID string) (
 // and reads the server again. It runs nothing for a backup that holds nothing.
 // Only the CLI knows that the interrupted copy has ended, and a copy that ran
 // while the applications wrote must not count; so the executor starts containers
-// itself only after an update, whose snapshot nothing continues.
+// itself only after an update, whose snapshot nothing continues. An interrupted
+// application release is taken back the same way (returnRelease).
 func (o *Observer) ResumeBackup(ctx context.Context, operationID string) (BackupInterruption, error) {
 	workspace := agentpkg.HostSecurityWorkspace()
 	if workspace == "" {
 		return BackupInterruption{}, nil
+	}
+	if stackkitcommand.ValidApplicationReleaseOperationID(operationID) {
+		return o.returnRelease(ctx, workspace, operationID)
 	}
 	records, err := readBackupRecords(ctx, workspace)
 	if err != nil {

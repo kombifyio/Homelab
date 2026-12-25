@@ -66,6 +66,12 @@ func sealContentDeterministic(enc *auth.SecretEncryptor, data []byte) ([]byte, e
 	return []byte(sealed), nil
 }
 
+// OpenContent opens one stored custody file for the person it belongs to. The
+// caller has verified them and removes access secrets before anything leaves.
+func OpenContent(stored []byte) ([]byte, error) {
+	return openContent(custodyEncryptor(), stored)
+}
+
 // openContent authenticates stored custody content before returning file bytes.
 // A row still in plaintext is refused before decryption, so no reader ever
 // returns unsealed bytes.

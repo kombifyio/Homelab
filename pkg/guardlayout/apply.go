@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/privatefs"
@@ -206,7 +207,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 	if err := prepareExecutorDirectories(&opts); err != nil {
 		return result, err
 	}
-	if err := writeFile(opts.path(ExecutorEnvFile), ExecutorEnvText(params), 0o600, false); err != nil {
+	if err := writeExecutorEnv(ctx, &opts, ExecutorEnvText(params)); err != nil {
 		return result, err
 	}
 	for name, text := range map[string]string{ExecutorSocketUnit: ExecutorSocketText(params), ExecutorUnit: ExecutorUnitText(params), RILKeysUnit: RILKeysUnitText(params), RILKeysTimer: RILKeysTimerText()} {
@@ -1097,6 +1098,28 @@ func ConvergeRILKeysUnit(ctx context.Context, opts Options) error {
 		return err
 	}
 	return opts.Runner.Run(ctx, "systemctl", "daemon-reload")
+}
+
+// writeExecutorEnv writes the executor's environment. The root service of
+// install.sh sees /etc/homelab read-only, so a Guard that moves itself out of
+// that service lets systemd place the file from outside its sandbox.
+func writeExecutorEnv(ctx context.Context, opts *Options, text string) error {
+	target := opts.path(ExecutorEnvFile)
+	err := writeFile(target, text, 0o600, false)
+	if !errors.Is(err, syscall.EROFS) {
+		return err
+	}
+	staged := filepath.Join(opts.path(ExecutorStateDir), "executor.env.staged")
+	if err := writeFile(staged, text, 0o600, true); err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(staged) }()
+	if err := opts.Runner.Run(ctx, "systemd-run", "--wait", "--collect", "--quiet", "--service-type=oneshot",
+		"--description=kombify Guard executor environment", "--",
+		"install", "-m", "0600", staged, target); err != nil {
+		return fmt.Errorf("write %s from outside the service sandbox: %w", ExecutorEnvFile, err)
+	}
+	return nil
 }
 
 // writeFile writes text atomically. Without overwrite an existing file is kept,

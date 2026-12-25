@@ -138,17 +138,45 @@ export async function clearGatewayAuth(): Promise<void> {
   client = null;
   clientInFlight = null;
   clientEpoch++;
-  loginRedirectStarted = false;
-  tokenInFlight = null;
-  stepUpRefusal = null;
-  planRenewal = null;
-  shellToken = null;
+  forgetTokenAnswers();
   if (!active) return;
   try {
     await active.logout({ openUrl: false });
   } catch {
     // Cache may already be empty or the SDK may not have a session.
   }
+}
+
+/** What this page remembers about the tokens of the account it belonged to. */
+function forgetTokenAnswers(): void {
+  loginRedirectStarted = false;
+  tokenInFlight = null;
+  stepUpRefusal = null;
+  planRenewal = null;
+  shellToken = null;
+}
+
+/**
+ * Drops the gateway tokens unless they are `account`'s. The Auth0 cache is
+ * shared by all tabs: when another tab has signed in as `account`, it holds
+ * that tab's new tokens, and clearing them would sign the other tab out.
+ */
+export async function keepGatewayAuthOnlyFor(account: {
+  subject: string;
+  orgId?: string | null;
+}): Promise<void> {
+  // The cache can hold the earlier account's tokens before anything here used
+  // them, so it is looked at also when this page has no client yet.
+  const holder = await getClient().catch(() => null);
+  const held = await holder?.getUser().catch(() => undefined);
+  if (
+    held?.sub === account.subject &&
+    (!held.org_id || !account.orgId || held.org_id === account.orgId)
+  ) {
+    forgetTokenAnswers();
+    return;
+  }
+  await clearGatewayAuth();
 }
 
 /**

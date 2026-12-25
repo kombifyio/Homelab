@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/middleware"
 )
 
 // WorkloadRelocationInput names existing deployments only. Paths, node
@@ -316,6 +317,8 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 		outcome, _ := job.Result["workload_relocation"].(map[string]any)
 		return map[string]any{"job_id": id, "state": job.State, "engine": jobs.RelocationEngineNative, "workload_relocation": outcome, "source_retained": true, "resolved": false}, nil
 	}
+	// Reading a move, closing it and taking it back are part of no plan.
+	ctx = middleware.WithStepWithoutPlan(ctx)
 	for _, side := range []struct {
 		node   jobs.WorkloadRelocationNode
 		source bool

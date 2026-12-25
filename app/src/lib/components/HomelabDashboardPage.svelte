@@ -1,7 +1,7 @@
 <script lang="ts">
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
-  import { tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
-  import { onMount } from "svelte";
+  import { formatPercent, tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
+  import { onDestroy, onMount } from "svelte";
   import type { ServiceDetailTab } from "@kombiverselabs/ui/service";
   import { createAppQuickActions } from "#lib/services/app-quick-actions.svelte.js";
   import {
@@ -87,6 +87,8 @@
   import {
     loadDevices,
     loadPeople,
+    PEOPLE_REREAD_MS,
+    PEOPLE_REREADS,
     type DeviceEntry,
     type PersonEntry,
     type SectionState,
@@ -769,9 +771,17 @@
     return null;
   }
 
+  // Reads overlap: a load, the timer and an action can each have one on its
+  // way. An answer is shown only while nothing asked for later is shown yet.
+  let operationsReadsStarted = 0;
+  let operationsReadShown = 0;
+  let inventoryReadsStarted = 0;
+  let inventoryReadShown = 0;
+
   async function loadOperationsContext(
     currentDeployments: StackDashboardItem[],
   ) {
+    const read = ++operationsReadsStarted;
     if (currentDeployments.length === 0) {
       operations = null;
       operationsFromCache = false;
@@ -807,6 +817,12 @@
         payload: await getStackOperations(deployment.id),
       })),
     );
+    if (
+      read < operationsReadShown ||
+      operationsDeploymentKey !== nextDeploymentKey
+    ) {
+      return;
+    }
     for (const result of results) {
       if (result.status === "fulfilled") {
         operationsByDeployment.set(
@@ -832,6 +848,7 @@
         tr("ui.homelabDashboardPage.operationsDataIsNotAvailable");
       return;
     }
+    operationsReadShown = read;
     operations = aggregateOperations(snapshots);
     operationsFromCache = false;
     writeSectionCache(CACHE_OPERATIONS, {
@@ -848,18 +865,33 @@
         : null;
   }
 
-  async function loadCanonicalInventoryContext() {
+  /** Servers and services need nothing from another read: they can start first. */
+  function readCanonicalInventory() {
+    return {
+      read: ++inventoryReadsStarted,
+      results: Promise.allSettled([
+        listCanonicalServers(),
+        listCanonicalServices(),
+      ]),
+    };
+  }
+
+  async function loadCanonicalInventoryContext(
+    started?: ReturnType<typeof readCanonicalInventory> | null,
+  ) {
     if (deployments.length === 0) {
+      // No read that is already on its way may fill the empty homelab.
+      inventoryReadShown = inventoryReadsStarted + 1;
       canonicalServers = [];
       canonicalServices = [];
       canonicalInventoryUnavailable = false;
       canonicalInventoryResolved = false;
       return;
     }
-    const [serverResult, serviceResult] = await Promise.allSettled([
-      listCanonicalServers(),
-      listCanonicalServices(),
-    ]);
+    const { read, results } = started ?? readCanonicalInventory();
+    const [serverResult, serviceResult] = await results;
+    if (read < inventoryReadShown) return;
+    inventoryReadShown = read;
     canonicalInventoryUnavailable =
       serverResult.status === "rejected" || serviceResult.status === "rejected";
     canonicalInventoryResolved = !canonicalInventoryUnavailable;
@@ -1360,6 +1392,32 @@
         timeoutMs,
         "active wizard run",
       );
+      // Only a homelab known to have no deployment has no inventory to show.
+      const inventory =
+        deployments.length > 0 || !homelabResolved
+          ? readCanonicalInventory()
+          : null;
+      // What needs the homelab starts with its last known deployments, or
+      // with its answer, and again only when the answer names others.
+      let sections: Promise<unknown> | null = null;
+      let sectionsFor = "";
+      const startSections = () => {
+        const key = JSON.stringify([
+          deployments.map((deployment) => deployment.id).sort(),
+          homelab?.homelab?.identity_authority?.kit_deployment_id ?? "",
+        ]);
+        if (sections && sectionsFor === key) return sections;
+        sectionsFor = key;
+        if (deployments.length > 0) void loadPeopleAndDevices();
+        sections = Promise.all([
+          loadOperationsContext(deployments).finally(() => {
+            operationsResolved = true;
+          }),
+          loadCanonicalInventoryContext(inventory),
+        ]);
+        return sections;
+      };
+      if (homelabResolved && deployments.length > 0) void startSections();
 
       // Publish each section the moment ITS request settles, so a fast list
       // is on screen while a slow one is still travelling. The awaited
@@ -1372,6 +1430,7 @@
             normalizeStackDashboardItem,
           );
           writeSectionCache(CACHE_HOMELAB, value);
+          void startSections();
         },
         () => {},
       );
@@ -1429,14 +1488,8 @@
       activeWizardRun =
         activeRunRes.status === "fulfilled" ? activeRunRes.value : null;
 
-      // Two independent reads, both behind the homelab.
-      await Promise.all([
-        loadOperationsContext(deployments).finally(() => {
-          operationsResolved = true;
-        }),
-        loadCanonicalInventoryContext(),
-      ]);
-      if (deployments.length > 0) void loadPeopleAndDevices();
+      // Without a homelab answer the last known deployments are still read.
+      await startSections();
     } catch (err) {
       if (isCancelledRequestError(err)) return;
       const parsed = parseApiError(err);
@@ -2199,6 +2252,38 @@
       : null,
   );
 
+  let peopleTimer: ReturnType<typeof setTimeout> | undefined;
+  let peopleRereads = 0;
+  let peopleRead = 0;
+  onDestroy(() => {
+    peopleRead += 1;
+    clearTimeout(peopleTimer);
+  });
+
+  /** People come from the home server; its newer answer is collected behind. */
+  async function loadDashboardPeople(ids: string[], ownerName: string) {
+    clearTimeout(peopleTimer);
+    const read = ++peopleRead;
+    const people = await loadPeople(
+      ids,
+      ownerName,
+      homelab?.homelab?.identity_authority,
+    );
+    if (read !== peopleRead) return;
+    peopleState = people;
+    if (
+      people.state === "ready" &&
+      people.refreshNeeded &&
+      peopleRereads < PEOPLE_REREADS
+    ) {
+      peopleRereads += 1;
+      peopleTimer = setTimeout(
+        () => void loadDashboardPeople(ids, ownerName),
+        PEOPLE_REREAD_MS,
+      );
+    }
+  }
+
   /**
    * People and devices load beside the fleet, never in front of it: each
    * source settles into its own honest state.
@@ -2213,12 +2298,10 @@
       peopleState = { state: "loading" };
       devicesState = { state: "loading" };
     }
-    const [people, devices] = await Promise.all([
-      loadPeople(ids, ownerName, homelab?.homelab?.identity_authority),
-      loadDevices(ownerName),
-    ]);
-    peopleState = people;
-    devicesState = devices;
+    peopleRereads = 0;
+    void loadDashboardPeople(ids, ownerName);
+    const devices = await loadDevices(ownerName);
+    if (key === peopleLoadKey) devicesState = devices;
   }
 
   // Service detail sheet, deep-linked as `?service=<id>` like the Services
@@ -2343,7 +2426,7 @@
             ),
           })}
         </span>
-        <span>{operations?.currentJob?.progress ?? 0}%</span>
+        <span>{formatPercent(operations?.currentJob?.progress ?? 0)}</span>
       </div>
     </section>
   {/snippet}

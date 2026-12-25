@@ -185,6 +185,9 @@ type WizardIntent struct {
 	// (RequiresInstallZone). It is never client input: the wire shape omits
 	// it, and the projection takes it only where no own domain was given.
 	InstallZone string `json:"-"`
+	// PlatformHeldZone marks an InstallZone whose tunnel does not end on the
+	// person's server: nothing there can answer away from home.
+	PlatformHeldZone bool `json:"-"`
 }
 
 // RequiresInstallZone reports whether a found run needs a kombify.me install

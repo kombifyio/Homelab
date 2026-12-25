@@ -87,7 +87,7 @@ func (h serverRuntimeHandlers) maintenanceJob(e *httpx.Event) error {
 	}
 	ctx := e.Request.Context()
 	if !m.entitlements.SignedGrant(ctx, ServerMaintenanceEntitlement) {
-		return writeServerMaintenanceDenial(e, http.StatusForbidden, maintenanceReasonEntitlement, nil)
+		return tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	server, err := h.store.GetServerRuntime(ctx, tenantID, serverID)
 	if errors.Is(err, controlplane.ErrNotFound) || (err == nil && !serverRuntimeOwnedBy(*server, ownerID)) {

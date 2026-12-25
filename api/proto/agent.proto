@@ -432,6 +432,30 @@ enum StackKitOperation {
   // show` and `journalctl` with fixed argv and redacts every message on the
   // node. Journal text is written by the unit: it is untrusted content.
   STACKKIT_OPERATION_HOST_UNIT_JOURNAL = 103;
+  // The home's own kombify.me address (agent capability
+  // stackkit.home-address.v1), for a homelab without a kombify account. Each
+  // runs one fixed `stackkit reach` argv in the node's own workspace, which
+  // the node names. The registration key never leaves that server: the answer
+  // is homelab.home-address/v1 with a state, a closed reason, the address and
+  // the e-mail address the confirmation went to.
+  //
+  // REQUEST registers the home for owner_email under the name stack_name and
+  // sends the confirmation mail; again it sends the mail again, and with
+  // another owner_email it withdraws the first request. STATUS reads whether
+  // the mail was confirmed and never sends one. OPEN makes the home reachable
+  // from the internet at that address: the Guard refuses it until the sign-in
+  // in front of the applications answers on the listener that would become
+  // public. WITHDRAW closes the way in and gives the address back.
+  STACKKIT_OPERATION_HOME_ADDRESS_REQUEST = 104;
+  STACKKIT_OPERATION_HOME_ADDRESS_STATUS = 105;
+  STACKKIT_OPERATION_HOME_ADDRESS_OPEN = 106;
+  STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW = 107;
+  // `stackkit backup restore abandon <restore_operation_id>` (agent capability
+  // stackkit.backup-restore-abandon.v1): close one unfinished restore operation,
+  // which otherwise keeps StackKits from taking any new backup. It changes no
+  // data and no running application. Homelab names only operations of its own
+  // restore tests, never one a person started. Owner approval required.
+  STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON = 108;
 }
 
 enum StackKitDriftMode {
@@ -735,7 +759,7 @@ message StackKitCommand {
   // The CLI resolves the repository snapshot and fixed staging path from this
   // anchor; callers cannot supply a raw repository id or destination path.
   string snapshot_anchor_id = 30;
-  // INIT only: the stack Owner's signed-in account email. StackKits requires a
+  // INIT and HOME_ADDRESS_REQUEST only: the stack Owner's account email. StackKits requires a
   // real email for --owner-source=local on a fresh node (the PocketID owner);
   // a node that already holds Owner custody keeps its established identity.
   string owner_email = 31;
@@ -986,6 +1010,15 @@ message StackKitCommand {
   string application_component_ref = 122;
   // HOST_UNIT_JOURNAL only: look-back window, 1 to 10080 minutes, 0 = default.
   int32 host_journal_since_minutes = 123;
+  // HOME_ADDRESS_WITHDRAW only: the home itself is being removed. Without it
+  // the Guard keeps the address of a home that is set up with it.
+  bool home_removal = 124;
+  // HOME_ADDRESS_REQUEST only: the language of the confirmation mail, one of
+  // the seven kombify languages, or empty for English.
+  string mail_language = 125;
+  // BACKUP_RESTORE_ABANDON only: the exact restore operation to close, named as
+  // StackKits names the one of a restore test (-restore, -restore-2 and so on).
+  string restore_operation_id = 126;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.

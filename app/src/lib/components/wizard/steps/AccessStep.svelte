@@ -19,6 +19,8 @@
     vpnQuestions?: BundleChoiceDefinition[];
     /** Access on the go works with a domain of the person's own only. */
     ownDomainRequired?: boolean;
+    /** The home registers its kombify.me address itself, confirmed by mail. */
+    confirmsByMail?: boolean;
     onAccessModeSelect: (value: AccessModeValue) => void;
     onDomainBaseChange?: (value: string) => void;
   }
@@ -26,6 +28,7 @@
   let {
     config,
     ownDomainRequired = false,
+    confirmsByMail = false,
     onAccessModeSelect,
     onDomainBaseChange,
   }: Props = $props();
@@ -65,6 +68,13 @@
         domainBase?: string;
       }
     ).domainBase ?? "",
+  );
+  const byMail = $derived(
+    confirmsByMail &&
+      !managedCloud &&
+      !ownDomain &&
+      config.network.accessMode === "anywhere" &&
+      !domainBase.trim(),
   );
   let addressMode = $state<"automatic" | "custom">("automatic");
 
@@ -212,6 +222,15 @@
         />
       </label>
     </section>
+  {:else if byMail}
+    <section
+      class="own-domain"
+      aria-labelledby="access-by-mail-title"
+      data-testid="access-by-mail"
+    >
+      <h3 id="access-by-mail-title">{tr("wizard.access.byMail.title")}</h3>
+      <p>{tr("wizard.access.byMail.body")}</p>
+    </section>
   {:else}
   <section class="route-summary" aria-labelledby="access-route-title">
     <div class="route-visual">
@@ -300,7 +319,11 @@
                 />
                 <span
                   ><strong>{tr("wizard.access.address.automatic")}</strong
-                  ><small>{tr("wizard.access.address.automaticBody")}</small
+                  ><small>{tr(
+                      confirmsByMail && !managedCloud
+                        ? "wizard.access.address.automaticMailBody"
+                        : "wizard.access.address.automaticBody",
+                    )}</small
                   ></span
                 >
               </label>

@@ -256,7 +256,7 @@ export function trParts(key: MessageKey, params?: MessageParams): string[] {
  */
 export function stateLabel(value: string | null | undefined): string {
   const raw = value || "unknown";
-  const key = `state.${raw}`;
+  const key = `state.${raw.replace(/-/g, "_")}`;
   void catalogVersion;
   return isMessageKey(key) ? t(key, currentLocale) : raw.replace(/[-_]/g, " ");
 }
@@ -295,6 +295,17 @@ export function formatNumber(
     options,
     () => new Intl.NumberFormat(currentLocale, options),
   ).format(value);
+}
+
+/** Format a share given in percent (`41.5` is 41.5 %) in the active locale. */
+export function formatPercent(
+  percent: number,
+  maximumFractionDigits = 0,
+): string {
+  return formatNumber(percent / 100, {
+    style: "percent",
+    maximumFractionDigits,
+  });
 }
 
 // Re-export types and utilities

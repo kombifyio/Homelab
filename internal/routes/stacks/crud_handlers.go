@@ -105,6 +105,9 @@ type normalizedCreateStackRequest struct {
 	StackSpecV2        map[string]interface{}
 	ProviderPackage    string
 	ProviderReplayOnly bool
+	// HomeAddressEmail is set by the wizard run alone, from the answer of the
+	// home's own server: who confirmed its kombify.me address.
+	HomeAddressEmail string
 }
 
 // createStackDispatch bundles the persisted-stack inputs the create flow hands

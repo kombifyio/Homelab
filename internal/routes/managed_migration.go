@@ -303,6 +303,9 @@ func (h *serviceRuntimeHandlers) planManagedMigration(e *httpx.Event) error {
 	if !req.Execute {
 		return httpx.Success(e, http.StatusOK, plan)
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil {
+		return refusal
+	}
 
 	if h.managedPoolExecutor == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Managed App shared pool executor is unavailable", map[string]any{

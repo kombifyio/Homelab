@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tr } from "#lib/i18n.svelte.js";
+  import { tr, formatDateTime } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
   import { createGuardReinstallCommand } from "#lib/api/tunnel.js";
 
@@ -67,7 +67,7 @@
       data-testid="guard-reinstall-command">{command}</pre>
     {#if expiresAt}
       <p class="mt-2 text-xs text-muted-foreground">
-        {tr("guard.reinstall.expires", { at: new Date(expiresAt).toLocaleTimeString() })}
+        {tr("guard.reinstall.expires", { at: formatDateTime(expiresAt, { timeStyle: "short" }) })}
       </p>
     {/if}
     <Button

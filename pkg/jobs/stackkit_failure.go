@@ -92,7 +92,7 @@ func storedPlanNeedsRollout(reasonCode string) bool {
 // failed job leaves the deployment as it was.
 func StackKitRefusedBeforeChange(reasonCode string) bool {
 	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped ||
-		reasonCode == StackKitReasonRestartPlanChanged ||
+		reasonCode == StackKitReasonRestartPlanChanged || reasonCode == stackKitReasonRuntimeConvergencePending ||
 		reasonCode == StackKitReasonTargetCLINotInstalled || reasonCode == StackKitReasonUpdatesOnHold ||
 		reasonCode == StackKitReasonUpgradeSourceTooOld || reasonCode == StackKitReasonUpgradeServiceStopped || storedPlanNeedsRollout(reasonCode)
 }
@@ -126,6 +126,9 @@ func (e *StackKitLifecycleFailedError) Error() string {
 	if e.Failure.ReasonCode == StackKitReasonUpgradeKitUnsupported {
 		return "StackKits refused the upgrade: the StackKit's upgrade policy does not support an in-place upgrade (" +
 			StackKitReasonUpgradeKitUnsupported + ")"
+	}
+	if e.Failure.ReasonCode == stackKitReasonRuntimeConvergencePending {
+		return fmt.Sprintf("StackKits %s did not start because the server is still getting ready; nothing was changed; try again in a few minutes (%s)", e.Operation, e.Failure.ReasonCode)
 	}
 	if e.Failure.ReasonCode == StackKitReasonUpgradeSourceTooOld {
 		return ErrUpgradeSourceTooOld.Error() + " (" + StackKitReasonUpgradeSourceTooOld + ")"
@@ -208,6 +211,9 @@ func (e stackKitFailureEnvelope) serviceDenial() (stackKitFailureEnvelope, bool)
 // typedStackKitFailureFromResult reads the actionable detail of a command
 // that Guard and the transport have already matched to the pending operation.
 func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKitFailure {
+	if stackKitRuntimeConvergencePending(result) {
+		return typedStackKitFailure{ReasonCode: stackKitReasonRuntimeConvergencePending, Retryable: true}
+	}
 	if result == nil || result.Success || len(result.CommandResultJson) == 0 {
 		return typedStackKitFailure{}
 	}

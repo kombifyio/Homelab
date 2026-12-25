@@ -100,6 +100,11 @@ func applicationReleases() appreleases.Status {
 	return reader.Status()
 }
 
+// ApplicationChange is what the feed states about one finished update.
+func ApplicationChange(image, from, to string) appreleases.Change {
+	return applicationReleases().Change(image, from, to)
+}
+
 // applyApplicationReleases adds the feed facts to a managed service's version.
 // A pending StackKits release stays the update (`stackkit_upgrade`); the
 // application facts then only add advisories, the security fix and, when no

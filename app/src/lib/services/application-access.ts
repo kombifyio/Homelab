@@ -193,7 +193,6 @@ export function buildConnectDevicesConfig(options: {
       id: "vaultwarden-server",
       label: tr("ui.connectDevices.clientServerUrl"),
       description: tr("ui.connectDevices.vaultwardenHint"),
-      value: base,
     });
   } else if (catalogIds.has("home-assistant")) {
     clientHints.push({

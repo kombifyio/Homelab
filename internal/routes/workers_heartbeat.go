@@ -113,7 +113,7 @@ func (h workerRouteHandlers) heartbeatWithRuntimeAgent(e *httpx.Event, id string
 	}
 	if req.RuntimeConvergence != nil {
 		convergence := runtimeconvergence.Map(*req.RuntimeConvergence)
-		worker.Resources = mergeAnyMaps(worker.Resources, map[string]any{"runtime_convergence": convergence})
+		worker.Resources = mergeAnyMaps(worker.Resources, installedStackKitsResources(worker.Resources, *req.RuntimeConvergence))
 		worker.Capabilities = mergeAnyMaps(worker.Capabilities, map[string]any{"runtime_convergence": convergence})
 	}
 	worker.Capabilities = mergeAnyMaps(worker.Capabilities, map[string]any{"guard_operations": guardOperationsProjection(req.GuardJournal)})

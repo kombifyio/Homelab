@@ -1,6 +1,7 @@
 <script lang="ts">
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr, trParts, formatDateTime, stateLabel } from "#lib/i18n.svelte.js";
+  import { serverRoleName } from "#lib/dashboard/homelab-model.js";
   import { page } from "$app/state";
   import { untrack } from "svelte";
   import { goto } from "$app/navigation";
@@ -26,6 +27,7 @@
   } from "#lib/api/registry.js";
   import GuardBindingRepair from "#lib/components/guard/GuardBindingRepair.svelte";
   import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
+  import { formatMetric } from "#lib/server-card-adapter.js";
 
   import {
     decommissionMonthlyRuntime,
@@ -36,7 +38,6 @@
     startMonthlyRuntime,
     stopMonthlyRuntime,
     type MonthlyRuntimeStatus,
-    type StackMetricValue,
     type StackServerAddress,
     type StackServerDetailsPayload,
     type StackServerEndpoint,
@@ -51,6 +52,7 @@
   } from "#lib/server-details-snapshot.js";
   import {
     openServiceUrl,
+    serviceCardLabels,
     serviceCardMeta,
     serviceCardName,
     serviceCardPlacement,
@@ -74,6 +76,8 @@
     serverHistoryHref,
   } from "#lib/server-links.js";
   import ServerAccessActions from "#lib/components/server-access/ServerAccessActions.svelte";
+  import ServerAgentCommands from "#lib/components/server-access/ServerAgentCommands.svelte";
+  import ServerAgentActionsSetting from "#lib/components/server-access/ServerAgentActionsSetting.svelte";
   import ServerTerminalAccessSetting from "#lib/components/server-access/ServerTerminalAccessSetting.svelte";
   import { terminalFactsShown } from "#lib/components/server-access/terminal-facts.js";
   import { features } from "#lib/stores/features.js";
@@ -521,18 +525,6 @@
     }
   }
 
-  function formatMetric(metric: StackMetricValue | undefined): string {
-    if (!metric || metric.value === undefined || metric.status !== "ok") {
-      return stateLabel("unknown");
-    }
-    // One decimal, as on the server card: the agent reports the raw reading.
-    const value =
-      typeof metric.value === "number"
-        ? Number(metric.value.toFixed(1))
-        : metric.value;
-    return `${value}${metric.unit || ""}`;
-  }
-
   function formatStatus(status: string): string {
     return stateLabel(status);
   }
@@ -549,7 +541,7 @@
 
   function serverOSLabel(): string {
     const server = details?.server;
-    if (!server) return "os unknown/arch unknown";
+    if (!server) return `${tr("ui.serverCard.osUnknown")}/${tr("ui.serverCard.archUnknown")}`;
     const os = server.os?.trim() || tr("ui.serverCard.osUnknown");
     const version = server.os_version?.trim();
     const osWithVersion =
@@ -566,7 +558,7 @@
       addresses.unshift({
         address: primary,
         scope: "primary",
-        provenance: details?.server.health.source || "server inventory",
+        provenance: details?.server.health.source ?? "",
       });
     }
     return addresses;
@@ -582,19 +574,19 @@
 
   function stackKitVariant(): string {
     const stackkit = details?.server.stackkit;
-    if (!stackkit) return "not reported";
+    if (!stackkit) return tr("ui.time.notReported");
 
     return (
       [
         stackkit.version,
-        stackkit.mode,
+        stackkit.mode ? stateLabel(stackkit.mode) : "",
         stackkit.context,
         stackkit.paas,
         stackkit.compute_tier,
       ]
         .map((part) => part?.trim())
         .filter(Boolean)
-        .join(" · ") || "variant not reported"
+        .join(" · ") || tr("ui.time.notReported")
     );
   }
 
@@ -730,7 +722,7 @@
   aria-busy={loading || refreshing}
 >
   <LinkButton variant="ghost" class="mb-6" href={backHref()}>
-    <ArrowLeft class="h-4 w-4" />
+    <ArrowLeft class="h-4 w-4 rtl:rotate-180" />
     {tr("ui.stacksIdServersServerId.backToOperations")}
   </LinkButton>
 
@@ -788,13 +780,13 @@
                     <span
                       data-kx="tag"
                       class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
-                      >{details.server.role}</span
+                      >{serverRoleName(details.server.role)}</span
                     >
                     <span
                       data-kx="tag"
                       class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
                     >
-                      {details.server.assignment}
+                      {stateLabel(details.server.assignment)}
                     </span>
                     <GuardBadge
                       {settingsRefused}
@@ -980,14 +972,17 @@
                     <div class="rounded-lg bg-muted/40 p-3">
                       <dt class="text-muted-foreground">{tr("ui.stacksCreatingCreationLease.host")}</dt>
                       <dd class="mt-1 break-all font-mono text-foreground">
-                        {access.host || "pending"}
+                        {access.host || stateLabel("pending")}
                       </dd>
                     </div>
                     <div class="rounded-lg bg-muted/40 p-3">
                       <dt class="text-muted-foreground">SSH</dt>
                       <dd class="mt-1 font-mono text-foreground">
-                        {access.user || "user pending"}@{access.host ||
-                          "host pending"}:{access.port}
+                        {#if access.user && access.host}
+                          {access.user}@{access.host}:{access.port}
+                        {:else}
+                          {stateLabel("pending")}
+                        {/if}
                       </dd>
                     </div>
                   </dl>
@@ -1016,7 +1011,9 @@
                   <div class="rounded-lg bg-muted/40 p-3">
                     <dt class="text-muted-foreground">{tr("ui.stacksIdServersServerId.lastSeen")}</dt>
                     <dd class="mt-1 text-foreground">
-                      {details.server.last_seen || stateLabel("unknown")}
+                      {details.server.last_seen
+                        ? formatDateTime(details.server.last_seen)
+                        : stateLabel("unknown")}
                     </dd>
                   </div>
                   <div class="rounded-lg bg-muted/40 p-3">
@@ -1030,7 +1027,7 @@
                     <dd class="mt-1 text-foreground">
                       {details.server.capabilities.ram_mb
                         ? `${details.server.capabilities.ram_mb} MB`
-                        : "unknown"}
+                        : stateLabel("unknown")}
                     </dd>
                   </div>
                   <div class="rounded-lg bg-muted/40 p-3">
@@ -1124,11 +1121,11 @@
                             data-kx="tag"
                             class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
                           >
-                            {address.scope || "address"}
+                            {address.scope ? stateLabel(address.scope) : tr("network.address")}
                           </span>
                         </div>
                         <p class="mt-1 text-xs text-muted-foreground">
-                          {address.provenance || "source not reported"}
+                          {address.provenance ? stateLabel(address.provenance) : tr("ui.time.notReported")}
                         </p>
                       </div>
                     {/each}
@@ -1199,8 +1196,9 @@
                           </p>
                         {/if}
                         <p class="mt-2 text-xs text-muted-foreground">
-                          {endpoint.visibility || "visibility unknown"} · {endpoint.provenance ||
-                            endpoint.source}
+                          {stateLabel(endpoint.visibility)} · {stateLabel(
+                            endpoint.provenance || endpoint.source,
+                          )}
                         </p>
                       </div>
                     {/each}
@@ -1262,6 +1260,7 @@
                         placement={serviceCardPlacement(service)}
                         status={serviceCardStatus(service)}
                         showGrip={false}
+                        labels={serviceCardLabels()}
                         onOpen={service.url
                           ? () => openServiceUrl(service)
                           : undefined}
@@ -1325,7 +1324,7 @@
                 />
               {:else}
                 <div class="overflow-x-auto rounded-lg border border-border">
-                  <table class="w-full min-w-[760px] text-left text-sm">
+                  <table class="w-full min-w-[760px] text-start text-sm">
                     <thead
                       class="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground"
                     >
@@ -1465,6 +1464,14 @@
                 <TerminalSquare class="h-5 w-5 text-primary" />
                 <h2 class="text-lg font-semibold text-foreground">{tr("ui.stacksIdServersServerId.logs")}</h2>
               </div>
+              {#if stackId && serverId}
+                <ServerAgentCommands
+                  serverId={canonicalServer?.id ||
+                    details.server.server_id ||
+                    serverId}
+                  {stackId}
+                />
+              {/if}
               {#if runtimeLogsError}
                 <p class="mb-3 text-sm text-warning">{runtimeLogsError}</p>
               {/if}
@@ -1542,10 +1549,18 @@
               </div>
 
               {#if serverId}
-                <ServerTerminalAccessSetting
-                  {serverId}
-                  factsShown={terminalSettingShown}
-                />
+                <div>
+                  <ServerTerminalAccessSetting
+                    {serverId}
+                    factsShown={terminalSettingShown}
+                  />
+                  <!-- The switch is stored on the canonical server; the route can carry the agent's worker id. -->
+                  <ServerAgentActionsSetting
+                    serverId={canonicalServer?.id ||
+                      details.server.server_id ||
+                      serverId}
+                  />
+                </div>
               {/if}
 
               {#if isManagedRuntimeCleanupStarted && managedLeaseId()}

@@ -32,6 +32,11 @@ import type {
   ServiceVersionInfo,
 } from "../api/services";
 import { confirmInApp } from "../dialogs/in-app-dialog";
+import { homeChangeStopped } from "../support/plan";
+import { homeChangesRefused } from "../stores/features";
+import { getCanonicalServer } from "../api/registry";
+import { getStackKitsUpdate } from "../api/guard";
+import { get } from "svelte/store";
 import { isMessageKey, tr } from "../i18n.svelte";
 import {
   advisorySeverityLabel,
@@ -155,6 +160,27 @@ export function actionLabel(action: string): string {
   return isMessageKey(key) ? tr(key) : action;
 }
 
+/**
+ * Whether an update of the home is stopped for want of a plan, after saying so.
+ * One that brings a security fix for this server needs none; when that cannot be
+ * read, the server decides.
+ */
+async function homeUpdateStopped(
+  component: Pick<CanonicalService, "server_id"> | undefined,
+  title: string,
+): Promise<boolean> {
+  if (get(homeChangesRefused) === "plan_required") {
+    try {
+      const server = await getCanonicalServer(component?.server_id ?? "");
+      const update = await getStackKitsUpdate(server.worker_id ?? "");
+      if (update.without_plan) return false;
+    } catch {
+      return false;
+    }
+  }
+  return homeChangeStopped(title);
+}
+
 async function confirmApplicationAction(
   application: Pick<
     ServiceApplication,
@@ -241,6 +267,8 @@ export async function confirmApplicationUpdate(
     version.security_fix?.version === offer.version
       ? version.security_fix
       : undefined;
+  // The version that fixes a known vulnerability needs no plan.
+  if (!fix && (await homeChangeStopped(title))) return null;
   const advisory = fix
     ? version.advisories?.find(
         (entry) =>
@@ -332,6 +360,17 @@ export async function runApplicationAction(
       ? runApplicationVersionUpdate(tracker, application, offer)
       : null;
   }
+  const title = tr("ui.services.actionTitle", {
+    action: actionLabel(action),
+    name: application.display_name,
+  });
+  if (
+    action === "update"
+      ? await homeUpdateStopped(targets[0], title)
+      : await homeChangeStopped(title)
+  ) {
+    return null;
+  }
   if (!(await confirmApplicationAction(application, action, targets.length))) {
     return null;
   }
@@ -398,11 +437,19 @@ export async function runComponentAction(
   }
   if (action !== "logs") {
     const label = actionLabel(action);
+    const title = tr("ui.services.actionTitle", {
+      action: label,
+      name: component.name,
+    });
+    if (action === "update" && (await homeUpdateStopped(component, title)))
+      return null;
+    if (
+      (action === "start" || action === "stop" || action === "restart") &&
+      (await homeChangeStopped(title))
+    )
+      return null;
     const approved = await confirmInApp({
-      title: tr("ui.services.actionTitle", {
-        action: label,
-        name: component.name,
-      }),
+      title,
       message: tr("ui.services.confirmGoverned", {
         action: label.toLowerCase(),
         name: component.name,

@@ -219,7 +219,7 @@
                 <span data-kx="tag" class="text-xs font-mono px-1.5 py-0.5"
                   >{getCredentialTypeIcon(cred.kind)}</span
                 >
-                <div class="flex-1 text-left">
+                <div class="flex-1 text-start">
                   <p class="text-foreground text-sm">{cred.name}</p>
                   <p class="text-xs text-muted-foreground">
                     {cred.kind.replace("_", " ")}

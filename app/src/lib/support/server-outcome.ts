@@ -19,12 +19,18 @@ import {
   readIncidentEnvelope,
   type IncidentEnvelope,
 } from "#lib/support/incident-envelope.js";
+import { readsServerText } from "#lib/support/server-text.js";
 import { getTroubleshootingForError } from "#lib/wizard/provider-errors.js";
 import type { StackLatestFailure } from "#lib/api/stacks.js";
 
 import { tr } from "#lib/i18n.svelte.js";
 export type ServerOutcomeStatus =
-  "available" | "disabled" | "blocked" | "pending" | "degraded" | "failed";
+  | "available"
+  | "disabled"
+  | "blocked"
+  | "pending"
+  | "degraded"
+  | "failed";
 
 export type GuidanceStepKind =
   | "note"
@@ -233,7 +239,10 @@ export function resolveGuidance(outcome: ServerOutcome): UserGuidance {
   const troubleshooting = getTroubleshootingForError(key);
   return {
     title: troubleshooting.message,
-    body: outcome.remediation ?? troubleshooting.details,
+    // The server's remediation is an English sentence.
+    body:
+      (readsServerText() ? outcome.remediation : undefined) ??
+      troubleshooting.details,
     nextSteps: troubleshooting.steps.map((step, index) => ({
       id: `fallback-${index}`,
       label: step,

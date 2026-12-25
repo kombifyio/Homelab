@@ -35,7 +35,12 @@
     retryLabel?: string;
     retrying?: boolean;
     /** A way out on another page; on a phone it stands below the text. */
-    action?: { href: string; label: string } | null;
+    action?: {
+      href: string;
+      label: string;
+      /** Opens beside this page, which keeps what was entered. */
+      beside?: boolean;
+    } | null;
     /** Seconds until the page tries again on its own; null hides the line. */
     retryInSeconds?: number | null;
     testId?: string;
@@ -144,6 +149,8 @@
     {#if action}
       <a
         href={action.href}
+        target={action.beside ? "_blank" : undefined}
+        rel={action.beside ? "noopener" : undefined}
         data-kx="control"
         class="inline-flex shrink-0 items-center rounded-lg px-3 py-1.5 text-sm text-foreground max-sm:ms-7"
       >

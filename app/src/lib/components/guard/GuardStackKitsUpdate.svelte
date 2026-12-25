@@ -3,6 +3,8 @@
   import { ExternalLink, ShieldAlert } from "@lucide/svelte";
   import Button from "#lib/components/ui/Button.svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     getStackKitsUpdate,
@@ -17,8 +19,8 @@
 
   // Homelab manages StackKits updates (D-2026-11-02-03): it proposes the
   // pending release with highlights for this server's use cases and starts it
-  // by the owner's setting. The Guard runs the governed upgrade, verifies it
-  // and rolls it back when it fails.
+  // by the owner's setting. The Guard runs the governed upgrade and verifies
+  // it; after a failed one only what the server proved is said.
 
   interface Props {
     workerId: string;
@@ -41,9 +43,12 @@
   let error = $state<string | null>(null);
   let savingBehavior = $state(false);
   let approving = $state(false);
-  let job = $state<{ id: string; state: string; progress: number } | null>(
-    null,
-  );
+  let job = $state<{
+    id: string;
+    state: string;
+    progress: number;
+    reason?: string;
+  } | null>(null);
   let stopTracking: (() => void) | null = null;
 
   const proposal = $derived(view?.proposal);
@@ -57,13 +62,30 @@
   );
   const lastUpgrade = $derived(view?.last_upgrade);
   const running = $derived(job !== null && !TERMINAL.includes(job.state));
-  // A job that ended before the Guard recorded an outcome never ran on the
-  // server: nothing changed there.
-  const notRun = $derived(
+  // Homelab refuses with these codes before the server is asked to change
+  // anything. Any other end without a recorded outcome leaves it open: after a
+  // timeout or a lost connection the update may still be running.
+  const REFUSED_BEFORE_CHANGE = [
+    "service_stopped_by_owner",
+    "stackkits_target_cli_not_installed",
+    "stackkits_upgrade_service_stopped",
+    "stackkits_upgrade_source_too_old",
+    "stackkits_updates_on_hold",
+    "upgrade_kit_unsupported",
+  ];
+  const unrecorded = $derived(
     job !== null &&
       TERMINAL.includes(job.state) &&
       job.state !== "completed" &&
       lastUpgrade?.job_id !== job.id,
+  );
+  const notRun = $derived(
+    unrecorded && REFUSED_BEFORE_CHANGE.includes(job?.reason ?? ""),
+  );
+  // The home reached that release after all, for example on the server itself.
+  const outdatedFailure = $derived(
+    lastUpgrade?.outcome === "failed" &&
+      view?.installed === lastUpgrade.version,
   );
   const upgraded = $derived(
     lastUpgrade?.outcome === "succeeded" &&
@@ -72,9 +94,32 @@
   const canApprove = $derived(
     Boolean(proposal && stackId && agentId) && !running && !approving,
   );
+  // An update that brings a security fix for this server needs no plan.
+  const updateRefused = $derived(
+    $homeChangesRefused === "owner_decides" ||
+      ($homeChangesRefused === "plan_required" &&
+        !view?.without_plan),
+  );
   const changelogUrl = $derived(
     proposal?.changelog_url || view?.changelog_url || "",
   );
+
+  // Only what the server proved: a return is named only when it confirmed it.
+  function failedText(
+    upgrade: NonNullable<StackKitsUpdateView["last_upgrade"]>,
+    installed: string | undefined,
+  ): string {
+    const version = upgrade.version;
+    if (installed && upgrade.home === "returned_with_data")
+      return tr("guard.updates.returnedWithData", { version, installed });
+    if (installed && upgrade.home === "returned")
+      return tr("guard.updates.returned", { version, installed });
+    if (installed && upgrade.home === "unchanged")
+      return tr("guard.updates.notRun", { installed });
+    if (upgrade.home === "unfinished")
+      return tr("guard.updates.unfinished", { version });
+    return tr("guard.updates.failed", { version });
+  }
 
   async function load() {
     try {
@@ -110,7 +155,12 @@
       try {
         const detail = await getJob(id);
         if (closed) return;
-        job = { id, state: detail.state, progress: detail.progress ?? 0 };
+        job = {
+          id,
+          state: detail.state,
+          progress: detail.progress ?? 0,
+          reason: detail.reason_code,
+        };
         if (TERMINAL.includes(detail.state)) {
           close();
           await load();
@@ -314,8 +364,9 @@
               type="button"
               role="radio"
               aria-checked={view.behavior === behavior}
-              disabled={savingBehavior}
-              class="rounded px-3 py-1.5 text-xs font-medium transition-colors {view.behavior ===
+              disabled={savingBehavior ||
+                (behavior === "automatic" && Boolean($homeChangesRefused))}
+              class="rounded px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 {view.behavior ===
               behavior
                 ? 'bg-primary text-primary-foreground'
                 : 'text-muted-foreground hover:text-foreground'}"
@@ -327,6 +378,10 @@
           {/each}
         </div>
       </div>
+      <HomeChangeNote
+        class="mt-2 text-xs"
+        planText={tr("guard.updates.automaticNeedsPlan")}
+      />
 
       {#if view.behavior === "automatic"}
         <div
@@ -354,7 +409,7 @@
               id="guard-updates-apps-switch"
               testId="guard-updates-apps-switch"
               checked={Boolean(appWindow)}
-              disabled={savingBehavior}
+              disabled={savingBehavior || Boolean($homeChangesRefused)}
               onchange={switchApps}
               onText={tr("switch.on")}
               offText={tr("switch.off")}
@@ -367,7 +422,7 @@
                   type="time"
                   required
                   value={appWindow[edge]}
-                  disabled={savingBehavior}
+                  disabled={savingBehavior || Boolean($homeChangesRefused)}
                   aria-label={tr(`guard.updates.apps.${edge}`)}
                   class="rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
                   data-testid="guard-updates-apps-{edge}"
@@ -543,6 +598,8 @@
               <p class="text-xs text-muted-foreground">
                 {tr(`guard.updates.started.${started.trigger}`)}
               </p>
+            {:else if !upgraded && updateRefused}
+              <HomeChangeNote class="text-xs" />
             {:else if !upgraded}
               <div class="flex items-center gap-3">
                 <p
@@ -581,29 +638,31 @@
         </p>
       {/if}
 
-      {#if notRun && !running}
+      {#if unrecorded && !running}
         <p
           class="mt-2 text-xs text-destructive"
           role="status"
           data-testid="guard-updates-not-run"
         >
-          {tr("guard.updates.notRun", { installed: view.installed ?? "" })}
+          {notRun
+            ? tr("guard.updates.notRun", { installed: view.installed ?? "" })
+            : tr("guard.updates.failed", {
+                version: view.available ?? proposal?.available ?? "",
+              })}
         </p>
       {/if}
 
-      {#if lastUpgrade && !running}
+      {#if lastUpgrade && !running && !unrecorded && !outdatedFailure}
         <p
-          class="mt-2 text-xs {lastUpgrade.outcome === 'failed'
+          class="mt-2 text-xs {lastUpgrade.outcome === 'failed' &&
+          !(lastUpgrade.home ?? '').startsWith('returned')
             ? 'text-destructive'
             : 'text-foreground'}"
           data-testid="guard-updates-outcome"
           data-outcome={lastUpgrade.outcome}
         >
           {#if lastUpgrade.outcome === "failed"}
-            {tr("guard.updates.failed", {
-              version: lastUpgrade.version,
-              installed: view.installed ?? "",
-            })}
+            {failedText(lastUpgrade, view.installed)}
           {:else if view.installed !== lastUpgrade.version}
             {tr("guard.updates.succeeded", { version: lastUpgrade.version })}
           {/if}

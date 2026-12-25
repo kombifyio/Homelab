@@ -386,7 +386,7 @@
     <button
       type="button"
       onclick={() => toggle(gs)}
-      class="w-full flex items-start gap-3 p-4 text-left hover:bg-muted/30 transition-colors"
+      class="w-full flex items-start gap-3 p-4 text-start hover:bg-muted/30 transition-colors"
       aria-expanded={open}
       aria-controls={`group-${gs.group.id}-details`}
     >

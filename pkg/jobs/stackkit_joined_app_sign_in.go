@@ -182,7 +182,7 @@ func missingCapability(err error) bool {
 func (s *joinedAppSignIn) run(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release) error {
 	joined := joinedNodeOf(base)
 	tenant, owner := base.TenantID, base.OwnerID
-	if !stackkitcommand.ReleaseAtLeast(addressedStackKitVersion(ctx, tenant, joined.AgentID, release), stackkitcommand.MinJoinedAppSignInRelease) {
+	if !stackkitcommand.ReleaseAtLeast(AddressedStackKitVersion(ctx, tenant, joined.AgentID, release), stackkitcommand.MinJoinedAppSignInRelease) {
 		return nil
 	}
 	raw, err := joinedAppStep(ctx, sender, jobID+"-app-site", joined, tenant, owner, stackkitcommand.HandoffIdentityZoneSite, nil, release)
@@ -299,23 +299,11 @@ func (s *joinedAppSignIn) resolveAuthorityRelease(ctx context.Context, tenant, a
 	if err != nil || release == nil {
 		return stackkitrelease.Release{}, s.refuse(JoinedAppSignInAuthorityUnreachable, fmt.Errorf("no admitted StackKits release for the homelab's Authority: %w", err))
 	}
-	if version := addressedStackKitVersion(ctx, tenant, agentID, *release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinJoinedAppSignInRelease) {
+	if version := AddressedStackKitVersion(ctx, tenant, agentID, *release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinJoinedAppSignInRelease) {
 		s.recordUnchanged(JoinedAppSignInNeedsStackKitsUpdate, parsed)
 		return stackkitrelease.Release{}, s.refuse(JoinedAppSignInNeedsStackKitsUpdate, fmt.Errorf("the homelab's Authority needs StackKits %s or newer to register applications of a joined server; it runs %s", stackkitcommand.MinJoinedAppSignInRelease, version))
 	}
 	return *release, nil
-}
-
-// addressedStackKitVersion is the version a command to the agent's node runs
-// on: a node that withholds the target release keeps its installed CLI
-// (AddressNodeStackKitRelease).
-func addressedStackKitVersion(ctx context.Context, tenant, agentID string, release stackkitrelease.Release) string {
-	target := release.Receipt().Version
-	node, ok := ReadNodeStackKitRelease(ctx, tenant, agentID)
-	if ok && stackKitReleaseTag(node.UpdateAvailable) == stackKitReleaseTag(target) {
-		return stackKitReleaseTag(node.Installed.Version)
-	}
-	return target
 }
 
 // register waits for the Owner's approval at the Authority. The answer holds

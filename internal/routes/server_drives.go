@@ -8,7 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -24,7 +28,7 @@ import (
 // Connected drives of one server. A second backup copy on a drive the owner
 // plugged in is part of every homelab's baseline, so these routes ask the owner
 // in person only for server ownership: no plan, tier or entitlement is
-// consulted (authorizeOwnerServerBackup).
+// consulted (authorizeOwnerServerWithoutPlan).
 
 // Whether the drives of a server can be used at all.
 const (
@@ -115,6 +119,39 @@ type serverDrivesResponse struct {
 	Copy     *serverDriveCopyView `json:"copy,omitempty"`
 	// Photos is empty on releases that do not report them.
 	Photos []serverDrivePhotoView `json:"photos,omitempty"`
+	// ObservedAt is when the server reported this state; Refreshing tells that
+	// it is being asked again, so another read brings a newer one.
+	ObservedAt string `json:"observed_at,omitempty"`
+	Refreshing bool   `json:"refreshing,omitempty"`
+}
+
+// The server runs two commands to report its drives, which took 29 s at the
+// median. A page gets the last known state with its age at once while the
+// server is asked again; only a server that never reported is waited for. The
+// state is held in memory and is never the authority for a change: every
+// change asks the server itself first.
+const (
+	// serverDrivesFreshFor is long enough for the read that collects a refresh.
+	serverDrivesFreshFor      = 10 * time.Second
+	serverDrivesServeStaleFor = 24 * time.Hour
+	serverDrivesReadBudget    = 2 * jobs.DriveReadCommandTimeout
+)
+
+type serverDriveState struct {
+	list   stackkitcommand.DriveList
+	status stackkitcommand.DriveStatus
+}
+
+func newServerDriveReads() *readcoalesce.Group[serverDriveState] {
+	return readcoalesce.New[serverDriveState](readcoalesce.Options{
+		FreshFor: serverDrivesFreshFor, FailedFor: serverDrivesFreshFor,
+		ServeStaleFor: serverDrivesServeStaleFor, Budget: serverDrivesReadBudget,
+		Retention: serverDrivesFreshFor + serverDrivesServeStaleFor,
+	})
+}
+
+func serverDriveReadKey(server controlplane.ServerRuntime, ownerID string) string {
+	return strings.Join([]string{server.TenantID, ownerID, server.ID, strings.TrimSpace(server.WorkerID)}, "\x00")
 }
 
 type serverDriveActionRequest struct {
@@ -136,6 +173,12 @@ type serverDriveActionResponse struct {
 }
 
 func (h serverRuntimeHandlers) driveSupport(ctx context.Context, server controlplane.ServerRuntime) (string, error) {
+	return h.agentCommandSupport(ctx, server, h.drives.Workers, stackkitcommand.DrivesCapability)
+}
+
+// agentCommandSupport reports whether a typed command of this capability can
+// reach the server now.
+func (h serverRuntimeHandlers) agentCommandSupport(ctx context.Context, server controlplane.ServerRuntime, workers controlplane.WorkerStore, capability string) (string, error) {
 	lease := strings.TrimSpace(server.LeaseID)
 	if stringFromAnyMap(server.Metadata, "server_node_role") == "substrate" || demoguard.IsProtectedLease(lease) ||
 		(lease != "" && managedPowerProvider(server.ProviderRef)) {
@@ -146,7 +189,7 @@ func (h serverRuntimeHandlers) driveSupport(ctx context.Context, server controlp
 		server.LastHeartbeatAt == nil || h.now().UTC().Sub(server.LastHeartbeatAt.UTC()) > runtimehealth.FreshHeartbeatWindow {
 		return driveSupportOffline, nil
 	}
-	worker, err := h.drives.Workers.GetWorker(ctx, server.TenantID, strings.TrimSpace(server.WorkerID))
+	worker, err := workers.GetWorker(ctx, server.TenantID, strings.TrimSpace(server.WorkerID))
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return driveSupportOffline, nil
 	}
@@ -154,12 +197,12 @@ func (h serverRuntimeHandlers) driveSupport(ctx context.Context, server controlp
 		return "", err
 	}
 	capabilities := serverCapabilitiesFromWorker(*worker)
-	// The drives belong to the home on the server. One the owner has not let
-	// join is not kombify's to change.
+	// Drives and address belong to the home on the server. One the owner has
+	// not let join is not kombify's to change.
 	if home, _ := h.homeOf(ctx, server, capabilities, h.stackReader(ctx, server.TenantID)); home != nil && home.State != serverHomeJoined {
 		return driveSupportNotApplicable, nil
 	}
-	if !containsString(capabilities.stackKitCapabilities, stackkitcommand.DrivesCapability) {
+	if !containsString(capabilities.stackKitCapabilities, capability) {
 		return driveSupportUpdateRequired, nil
 	}
 	return driveSupportAvailable, nil
@@ -180,19 +223,36 @@ func (h serverRuntimeHandlers) serverDrives(e *httpx.Event) error {
 	if support != driveSupportAvailable {
 		return httpx.Success(e, http.StatusOK, response)
 	}
-	_ = httpx.ExtendWriteDeadline(e.Response, 3*jobs.DriveReadCommandTimeout)
-	var list stackkitcommand.DriveList
-	var status stackkitcommand.DriveStatus
-	if err := h.readDrives(ctx, *server, agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST, &list); err != nil {
+	_ = httpx.ExtendWriteDeadline(e.Response, serverDrivesReadBudget+jobs.DriveReadCommandTimeout)
+	ownerID, _, _ := authenticatedUser(e)
+	current, err := h.driveReads.DoTimed(ctx, serverDriveReadKey(*server, ownerID), func(ctx context.Context) (serverDriveState, error) {
+		return h.readDriveState(ctx, *server)
+	})
+	if err != nil {
 		return writeDriveError(e, err)
 	}
-	if err := h.readDrives(ctx, *server, agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS, &status); err != nil {
-		return writeDriveError(e, err)
-	}
-	response.Drives = serverDriveViews(list)
-	response.Copy = serverDriveCopy(status)
-	response.Photos = serverDrivePhotos(status.Photos)
+	response.Drives = serverDriveViews(current.Value.list)
+	response.Copy = serverDriveCopy(current.Value.status)
+	response.Photos = serverDrivePhotos(current.Value.status.Photos)
+	response.ObservedAt = current.At.UTC().Format(time.RFC3339)
+	response.Refreshing = current.Refreshing
 	return httpx.Success(e, http.StatusOK, response)
+}
+
+// readDriveState asks the server for its drives and the state of the copy. Both
+// commands are handed over together, so the second does not wait for the answer
+// of the first to travel back.
+func (h serverRuntimeHandlers) readDriveState(ctx context.Context, server controlplane.ServerRuntime) (serverDriveState, error) {
+	var state serverDriveState
+	group, ctx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		return h.readDrives(ctx, server, agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST, &state.list)
+	})
+	group.Go(func() error {
+		return h.readDrives(ctx, server, agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS, &state.status)
+	})
+	err := group.Wait()
+	return state, err
 }
 
 func (h serverRuntimeHandlers) readDrives(ctx context.Context, server controlplane.ServerRuntime, operation agentpb.StackKitOperation, into any) error {
@@ -215,7 +275,7 @@ func (h serverRuntimeHandlers) serverDriveAction(e *httpx.Event) error {
 	}
 	ownerID, _, _ := authenticatedUser(e)
 	ctx := e.Request.Context()
-	if err := authorizeOwnerServerBackup(ctx, h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
+	if err = authorizeOwnerServerWithoutPlan(ctx, h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
 	var request serverDriveActionRequest
@@ -260,6 +320,8 @@ func (h serverRuntimeHandlers) serverDriveAction(e *httpx.Event) error {
 		}
 	}
 	data, err := h.drives.Dispatcher.Run(ctx, driveTarget(*server), command)
+	// A command that failed or ran out of time may still have changed the drive.
+	h.driveReads.Forget(serverDriveReadKey(*server, ownerID))
 	if err != nil {
 		return writeDriveError(e, err)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -305,7 +306,11 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 		ConfigureApplicationOperationAuthorization(func(context.Context, string, string, string) error)
 	}); ok {
 		configurable.ConfigureApplicationOperationAuthorization(func(ctx context.Context, tenantID, ownerID, serverID string) error {
-			return authorizeOwnerServerOperate(ctx, cfg.Policy, cfg.Servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, serverID)
+			scope := inventoryScope{tenantID: tenantID, ownerID: ownerID}
+			if middleware.JobWithoutPlan(ctx) {
+				return authorizeOwnerServerWithoutPlan(ctx, cfg.Policy, cfg.Servers, scope, serverID)
+			}
+			return authorizeOwnerServerOperate(ctx, cfg.Policy, cfg.Servers, scope, serverID)
 		})
 	}
 	if configurable, ok := cfg.Orchestrator.(interface {
@@ -314,6 +319,13 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 		inventory := &inventoryApplication{policy: cfg.Policy}
 		configurable.ConfigureUseCaseInspectionAuthorization(func(ctx context.Context, tenantID, ownerID, serverID string) error {
 			_, err := inventory.authorize(ctx, inventoryScope{tenantID: tenantID, ownerID: ownerID}, InventoryActionRead, controlplane.InventoryReadTargetServer, serverID)
+			if errors.Is(err, ErrInventoryAccessDenied) {
+				// The settings belong to a change of the homelab: its owner
+				// without a plan reads that, not a bare denial.
+				if operate := authorizeOwnerServerOperate(ctx, cfg.Policy, cfg.Servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, serverID); errors.Is(operate, ErrInventoryPlanRequired) {
+					return operate
+				}
+			}
 			return err
 		})
 	}
@@ -682,11 +694,8 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 	useCard := serviceActionUsesCard(request.Action)
 	var lifecycleRequest jobs.StackKitLifecycleRequest
 	if useCard {
-		// An adopted application's power action operates the owner's server.
-		if adoptedApplication(service) && request.Action != serviceActionUpdate && request.Action != serviceActionBackup {
-			if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, service.ServerID); err != nil {
-				return writeInventoryHTTPError(e, err)
-			}
+		if err := h.authorizeServiceAction(e, tenantID, ownerID, service, request.Action); err != nil {
+			return err
 		}
 		if keyErr := h.refuseKeyHeldByServiceActionJob(e, tenantID, ownerID, idempotencyKey); keyErr != nil {
 			return keyErr
@@ -745,6 +754,46 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 	lifecycleRequest.AgentID = target.server.WorkerID
 	lifecycleRequest.StackKit = target.stackKit
 	return h.enqueueServiceAction(e, tenantID, stack.ID, service, request.Action, lifecycleRequest)
+}
+
+// authorizeServiceAction is the plan gate of one governed service action. A
+// backup is part of no plan, and neither is an update of the home that brings a
+// security fix for this server.
+func (h *serviceRuntimeHandlers) authorizeServiceAction(e *httpx.Event, tenantID, ownerID string, service *controlplane.ServiceRuntime, action string) error {
+	ctx := e.Request.Context()
+	switch {
+	case action == serviceActionBackup:
+		return nil
+	case action != serviceActionUpdate && adoptedApplication(service):
+		// An adopted application's power action operates the owner's server.
+		if err := authorizeOwnerServerOperate(ctx, h.policy, h.servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, service.ServerID); err != nil {
+			return writeInventoryHTTPError(e, err)
+		}
+		return nil
+	}
+	refusal := tenantguard.RequireChangePlan(ctx, tenantID, ownerID)
+	if refusal != nil && action == serviceActionUpdate {
+		if updates, ok := h.orch.(homeUpdatesWithoutPlan); ok && homeUpdateWithoutPlan(ctx, updates, h.servers, tenantID, ownerID, service.ServerID) {
+			return nil
+		}
+	}
+	return refusal
+}
+
+// homeUpdatesWithoutPlan knows whether a server's pending StackKits release is a
+// security update of the home, which needs no plan.
+type homeUpdatesWithoutPlan interface {
+	StackKitsUpdateWithoutPlan(ctx context.Context, tenantID, ownerID, workerID, targetRelease string) bool
+}
+
+func homeUpdateWithoutPlan(ctx context.Context, updates homeUpdatesWithoutPlan, servers interface {
+	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
+}, tenantID, ownerID, serverID string) bool {
+	if updates == nil || servers == nil {
+		return false
+	}
+	server, err := servers.GetServerRuntime(ctx, tenantID, strings.TrimSpace(serverID))
+	return err == nil && server != nil && updates.StackKitsUpdateWithoutPlan(ctx, tenantID, ownerID, strings.TrimSpace(server.WorkerID), "")
 }
 
 // replayServiceAction answers a retry from the stored job receipt. The job id
@@ -1584,7 +1633,7 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 		Role:                   stringFromAnyMap(service.Metadata, "role"),
 		Lifecycle:              stringFromAnyMap(service.Metadata, "lifecycle"),
 		OperationalImpact:      stringFromAnyMap(service.Metadata, "operational_impact"),
-		InternalAddress:        boundedInternalServiceAddress(stringFromAnyMap(service.Metadata, "internal_address")),
+		InternalAddress:        personServiceAddress(stringFromAnyMap(service.Metadata, "internal_address")),
 		RuntimeIdentity:        stringMapFromAny(service.Metadata["runtime_identity"]),
 		Adoption:               adoption,
 		OwnApplication:         ownApplication,

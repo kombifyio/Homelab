@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/agent/httpguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -17,6 +18,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/layout"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/unifier"
@@ -328,9 +330,18 @@ func (h wizardRunHandlers) finishWizardJoinExistingServer(e *httpx.Event, run *w
 		return writeWizardExistingServerError(e, err)
 	}
 	if run.joinRequests == nil {
-		requests, err := h.crud.orch.PrepareWizardExtend(ctx, run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, run.joinBaseSpec, projection.Spec)
+		prepareCtx := ctx
+		if persisted {
+			// The server is already part of the home; finishing its join is
+			// part of no plan.
+			prepareCtx = middleware.WithStepWithoutPlan(ctx)
+		}
+		requests, err := h.crud.orch.PrepareWizardExtend(prepareCtx, run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, run.joinBaseSpec, projection.Spec)
 		if err != nil {
 			h.recordWizardRunFailure(ctx, run, outcome, "join_change_set_unavailable")
+			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+				return refusal
+			}
 			return wizardExtendUnavailable(e, err.Error())
 		}
 		// The prepared change sets are recorded before the first dispatch, so
@@ -345,6 +356,9 @@ func (h wizardRunHandlers) finishWizardJoinExistingServer(e *httpx.Event, run *w
 		jobID, err := h.crud.orch.EnqueueStackKitLifecycle(ctx, request)
 		if err != nil {
 			h.recordWizardRunFailure(ctx, run, outcome, "join_change_set_dispatch_failed")
+			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+				return refusal
+			}
 			return wizardExtendUnavailable(e, "The joined server's change could not be dispatched; retry with the same Idempotency-Key")
 		}
 		jobIDs = append(jobIDs, jobID)

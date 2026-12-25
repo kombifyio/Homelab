@@ -18,6 +18,7 @@ import (
 	commonauthlocal "github.com/kombifyio/homelab/internal/gocommon/authlocal"
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
+	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
 	"github.com/kombifyio/homelab/internal/appupdateauthority"
 	"github.com/kombifyio/homelab/internal/breakglass"
@@ -173,6 +174,9 @@ func coreHealthDependencies(cfg *config.Config, grpcSrv *grpcserver.Server, data
 		DB:             database,
 		BackupOwner:    scheduledBackupOwner(cfg),
 	}
+	if hostedServiceIdentityMissing(cfg) {
+		deps.ServiceIdentity = &routes.ServiceIdentityStatus{State: "unavailable", MissingSetting: servicecall.EnvEd25519PrivateKey}
+	}
 	// Production may deliberately disable the separate gRPC listener when the
 	// supported HTTPS Guard transport is in use. Only a listener that was
 	// actually configured and started is a critical readiness dependency.
@@ -232,6 +236,7 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 		deps.orch.ConfigureCustomerRegistryIssuer(deps.guardReach.IssueCustomerRegistryGrant)
 	}
 	deps.orch.ConfigureHomeRestore(homeRestoreAuthority(deps.homeRestore))
+	deps.orch.ConfigureAddressEnrollment(addressEnrollment(deps))
 	deps.orch.ConfigureStackKitCommander(stackKitCommander)
 	notificationOutbox := applicationNotices(deps)
 	stackroutes.RegisterRuntimeRoutesWithModeAndFeatures(router, runtimeAuthStore(deps), deps.orch, cfg.DeploymentMode, deps.featureSvc, managedLeases, notificationOutbox)
@@ -330,6 +335,7 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	routes.RegisterNotificationsRoutes(router)
 	registerHouseholdRoutes(router, deps)
 	registerDataSubjectRoute(router, deps)
+	registerAccountExportRoute(router, deps)
 	if deps.v2 != nil && deps.v2.db != nil {
 		registerProviderIncidentRoutes(router, deps.v2.db.DB)
 	}
@@ -530,8 +536,26 @@ func hostOperationsRouteConfig(deps routeDeps, workers controlplane.WorkerStore,
 	}
 }
 
+// restorePointRouteConfig wires the restore point of a server. A part that is
+// missing leaves the read on unknown and the operation refused.
+func restorePointRouteConfig(deps routeDeps, stacks controlplane.StackStore, actionCards *routes.ServiceActionCards) *routes.ServerRestorePointRouteConfig {
+	cfg := &routes.ServerRestorePointRouteConfig{ActionCards: actionCards, Stacks: stacks}
+	if deps.guardPosture != nil {
+		cfg.Posture = deps.guardPosture
+	}
+	return cfg
+}
+
 // driveRouteConfig wires the connected-drive routes. Without a typed command
 // channel it returns nil and the routes stay unregistered.
+func homeAddressRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stacks routes.DriveStackReader) *routes.ServerHomeAddressRouteConfig {
+	dispatcher := jobs.NewHomeAddressDispatcher(deps.orch.StackKitCommander())
+	if dispatcher == nil || workers == nil {
+		return nil
+	}
+	return &routes.ServerHomeAddressRouteConfig{Steps: dispatcher, Workers: workers, Stacks: stacks}
+}
+
 func driveRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stacks routes.DriveStackReader, jobStore jobs.MediaFolderJobs) *routes.ServerDriveRouteConfig {
 	dispatcher := jobs.NewDriveOperationsDispatcher(deps.orch.StackKitCommander())
 	if dispatcher == nil || workers == nil {
@@ -725,6 +749,10 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		// commander the routes are not registered.
 		HostOperations: hostOperationsRouteConfig(deps, workerStore, stackStores.Stacks, actionCards),
 		Drives:         driveRouteConfig(deps, workerStore, stackStores.Stacks, stackStores.Jobs),
+		// The newest restore point is read from the Guard posture; making one
+		// is the governed run-backup card of the managed service actions.
+		RestorePoints: restorePointRouteConfig(deps, stackStores.Stacks, actionCards),
+		HomeAddress:   homeAddressRouteConfig(deps, workerStore, stackStores.Stacks),
 		// The dispatcher runs `stackkit host` on agents that advertise
 		// stackkit.host-maintenance.v1; without a commander it is nil and
 		// maintenance stays inert.
@@ -832,6 +860,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 			return runtime.ReadCreateProtectionForOffering(ctx, tenant, provider, region, offeringID)
 		},
 		Posture:           serverPosture(deps),
+		HomesHavePlans:    deps.v2 != nil && deps.v2.saasMode,
 		Alerts:            monitorAlertEngine(deps),
 		Domains:           monitorDomains(deps),
 		DriveHealth:       monitorDriveHealth(deps),
@@ -1180,7 +1209,7 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	if w := deps.rilSignalWorker; w != nil {
 		w.Recover = routes.ManagedServiceRecovery{Store: inventory, Cards: cards, Outbox: w.Outbox, Authorize: authorizeRecovery}.Recover
 	}
-	routes.RegisterGovernedActionRoutes(router, routes.GovernedActionRouteConfig{Authority: authority, Workflow: launcher, Policy: inventoryPolicy, Servers: ledger, DecisionAuthority: bootMaintenanceOriginGateway(deps.log), Background: deps.v2.systemContext})
+	routes.RegisterGovernedActionRoutes(router, routes.GovernedActionRouteConfig{Authority: authority, Workflow: launcher, Policy: inventoryPolicy, Servers: ledger, HomeUpdates: deps.orch, DecisionAuthority: bootMaintenanceOriginGateway(deps.log), Background: deps.v2.systemContext})
 	routes.RegisterRILGatewayCardRoute(router, authority)
 	routes.RegisterRILHostIdentityRoute(router, deps.v2.db.DB)
 	routes.RegisterWorkflowAuditRoutes(router, deps.workflowEngine, authority)
@@ -1256,6 +1285,8 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 	if featureSvc != nil {
 		cfg.Features = featureSvc
 	}
+	addresses := addressEnrollment(deps)
+	cfg.KombifyMeAddresses = addresses != nil
 	// Without HOMELAB_STACKKIT_SPEC_TEMPLATES the source is nil; leave the
 	// interface unset so the wizard answers its precise "templates unavailable".
 	if seeds := specv2.NewTemplateSeedSourceFromEnv(); seeds != nil {
@@ -1297,6 +1328,7 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 		ExistingServers: routes.NewWizardExistingServers(routes.StackOperationsRouteStores{
 			Stacks: stores.Stacks, Servers: stores.Servers, Workers: workerControlPlaneStore(deps.v2),
 		}),
+		HomeAddress:        routes.NewWizardHomeAddress(stores.Servers, jobs.NewHomeAddressDispatcher(deps.orch.StackKitCommander())),
 		MultiNodeJoin:      multiNodeJoin,
 		GuestProvisioner:   wizardCustomerGuestProvisioner(deps, managedLeases),
 		NotificationOutbox: notificationOutbox,
@@ -1309,6 +1341,9 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 		KombifyWallet: deps.wallet,
 		LayoutAdvice:  layoutAdvice,
 		LANBridge:     func() (string, string) { return serverBridge(deps) },
+	}
+	if addresses != nil {
+		wizardRunConfig.AddressEnrollment = addresses
 	}
 	stackroutes.RegisterWizardRunRoutes(router, wizardRunConfig)
 	// The durable remote_enrollment job type runs through the queue; the

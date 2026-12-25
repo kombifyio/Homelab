@@ -151,7 +151,7 @@
                 aria-describedby={BUILDER_GOALS[choice.idea] === null
                   ? `builder-note-${choice.idea}`
                   : undefined}
-                class="ml-2 rounded border p-2"
+                class="ms-2 rounded border p-2"
               >
                 {#each BUILDER_PLACEMENTS as placement}
                   <option value={placement}

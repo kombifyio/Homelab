@@ -75,7 +75,7 @@
           class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
           >{custodyReasonLabel(lease.reason)}</span
         >
-        <div class="ml-auto flex items-center gap-2">
+        <div class="ms-auto flex items-center gap-2">
           {#if custodyAllows(lease, "decommission")}
             <Button
               variant="destructive"

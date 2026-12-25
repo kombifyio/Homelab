@@ -108,6 +108,46 @@ const messages = {
     loadFailed: "No se pudieron cargar las operaciones del servidor.",
     retry: "Reintentar",
   },
+  fr: {
+    title: "Opérations StackKit",
+    unavailable:
+      "Aucune action StackKit n’est actuellement autorisée pour ce serveur.",
+    advanced_change_set: "Appliquer un ensemble de modifications",
+    advanced_change_setDescription:
+      "Planifier et appliquer le StackSpec proposé avec Advanced Mode.",
+    rollback: "Revenir en arrière",
+    rollbackDescription:
+      "Revenir à un instantané ou à un ensemble de modifications enregistré.",
+    restore_drill: "Tester la restauration",
+    restore_drillDescription:
+      "Vérifier la récupération sur ce nœud sans activer de restauration.",
+    backup_run: "Lancer une sauvegarde",
+    backup_runDescription:
+      "Demander au nœud de sauvegarder le plan actuellement appliqué.",
+    backup_configure: "Configurer les sauvegardes du nœud",
+    backup_configureDescription:
+      "Configurer le dépôt de sauvegarde géré par le nœud pour son plan actuel.",
+    candidate: "StackSpec proposé (JSON)",
+    target: "Empreinte de l’instantané ou des modifications",
+    anchor: "Empreinte d’ancrage de l’instantané (facultatif)",
+    confirm: "Confirmer et lancer",
+    cancel: "Annuler",
+    approval:
+      "Cette opération sera lancée sur ce serveur. Vérifiez les modifications et la cible de récupération avant de confirmer.",
+    invalid:
+      "Saisissez un objet StackSpec JSON ou une empreinte sha256 exacte pour l’opération choisie.",
+    accepted:
+      "Demande acceptée. L’exécution et la vérification sont en attente.",
+    running: "Démarrage…",
+    observe: "Actualiser le résultat",
+    recorded: "Le nœud a signalé une exécution réussie.",
+    unverified:
+      "Tâche terminée ; aucune preuve de réussite correspondante du nœud n’est disponible.",
+    scopeMismatch:
+      "La tâche n’appartient pas au stack et au nœud sélectionnés.",
+    loadFailed: "Impossible de charger les opérations du serveur.",
+    retry: "Recharger",
+  },
   hi: {
     title: "StackKit कार्रवाइयाँ",
     unavailable: "इस सर्वर के लिए कोई StackKit कार्रवाई स्वीकृत नहीं है।",
@@ -117,8 +157,7 @@ const messages = {
     rollback: "वापस लौटाएँ",
     rollbackDescription: "दर्ज स्नैपशॉट या बदलाव सेट पर लौटें।",
     restore_drill: "पुनर्स्थापन अभ्यास चलाएँ",
-    restore_drillDescription:
-      "पुनर्स्थापन सक्रिय किए बिना इस नोड पर रिकवरी जाँचें।",
+    restore_drillDescription: "पुनर्स्थापन सक्रिय किए बिना इस नोड पर रिकवरी जाँचें।",
     backup_run: "बैकअप चलाएँ",
     backup_runDescription: "नोड से वर्तमान लागू योजना का बैकअप लेने को कहें।",
     backup_configure: "नोड बैकअप कॉन्फ़िगर करें",

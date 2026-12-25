@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
@@ -33,6 +35,9 @@ type ReadOnlyRun struct {
 	Dir     string
 	Args    []string
 	Timeout time.Duration
+	// Undoes marks the one run that brings an application back: a stopping
+	// Guard waits for it as for an application update.
+	Undoes bool
 }
 
 // ReadOnlyResult is the bounded, redacted outcome of a ReadOnlyRun.
@@ -62,6 +67,11 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	timeout := run.Timeout
 	if timeout <= 0 {
 		timeout = time.Minute
+	}
+	if run.Undoes {
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer stop()
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -101,6 +111,9 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	stdout := newBoundedStackKitBuffer(MaxReadOnlyOutputBytes)
 	stderr := newBoundedStackKitBuffer(64 << 10)
 	process := newStackKitProcess(runCtx, release.BinaryPath(), run.Args...)
+	if run.Undoes {
+		configureTerminatingStackKitProcess(process, applicationUpdateRollbackGrace)
+	}
 	process.Dir = dir
 	process.Env = stackKitChildEnvironment(os.Environ())
 	process.Stdout = stdout

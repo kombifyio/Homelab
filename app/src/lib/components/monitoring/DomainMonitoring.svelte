@@ -3,6 +3,7 @@
   import {
     isMessageKey,
     tr,
+    trn,
     formatDateTime,
     formatNumber,
   } from "#lib/i18n.svelte.js";
@@ -114,10 +115,10 @@
   function timeRemaining(fact: ExpiryEvidence): string {
     const seconds = remaining(fact);
     if (seconds === undefined) return tr("domains.unknown");
-    const days = formatNumber(Math.abs(seconds) / 86400, {
-      maximumFractionDigits: 1,
+    const days = Math.round((Math.abs(seconds) / 86400) * 10) / 10;
+    return trn(seconds <= 0 ? "domains.expired" : "domains.remaining", days, {
+      count: formatNumber(days),
     });
-    return tr(seconds <= 0 ? "domains.expired" : "domains.remaining", { days });
   }
 
   function driftLabel(fact: DriftEvidence): string {

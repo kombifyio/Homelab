@@ -8,7 +8,7 @@
    */
   import { onMount } from "svelte";
   import { EntityActionMenu } from "@kombiverselabs/ui/entity";
-  import { UseCaseCardCompact } from "@kombiverselabs/ui/usecase";
+  import { UseCaseCardCompact, useCaseLabels } from "@kombiverselabs/ui/usecase";
   import { EmptyState } from "@kombiverselabs/ui/states";
   import { Button as LinkButton } from "@kombiverselabs/ui/primitives";
   import { Plus, SlidersHorizontal, Trash2 } from "@lucide/svelte";
@@ -25,7 +25,7 @@
   } from "#lib/server-links.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { getLocale, tr } from "#lib/i18n.svelte.js";
 
   type InstalledUseCase = {
     stackId: string;
@@ -175,6 +175,7 @@
           data-use-case-id={entry.useCase.id}
           name={entry.useCase.name}
           layout="row"
+          labels={useCaseLabels(getLocale())}
           art={entry.useCase.id}
           dark={$resolvedAppearance === "dark"}
           planState="included"

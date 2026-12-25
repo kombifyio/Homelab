@@ -8,7 +8,7 @@
   import { confirmInApp } from "#lib/dialogs/in-app-dialog.js";
   import { ownTabHref } from "#lib/embedded-navigation.js";
   import {
-    getHomelabIdentity,
+    getCurrentHomelabIdentity,
     writeHomelabRecoverySet,
     type HomelabOwnerActivation,
   } from "#lib/api/homelabIdentity.js";
@@ -132,7 +132,7 @@
       return;
     }
     if (!askRecovery && !askFormerKey) return;
-    const status = await getHomelabIdentity(stack).catch(() => null);
+    const status = await getCurrentHomelabIdentity(stack).catch(() => null);
     if (current === request) owner = status?.owner ?? null;
   }
 

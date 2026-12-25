@@ -322,6 +322,7 @@ func safeJobCorrelationContext(input map[string]interface{}) map[string]interfac
 		"reason_code": true, "runtime_action_id": true, "request_id": true,
 		"runtime_phase": true, "verification_status": true, stackKitField: true,
 		"waited_ms": true, "waited_pretty": true, sshUserField: true, healthTargetField: true,
+		applyFailureField: true,
 	}
 	result := map[string]interface{}{}
 	for key, value := range input {

@@ -161,6 +161,12 @@ func plaintextSecretEntry(key string, value any) bool {
 	if !ok || strings.TrimSpace(text) == "" || strings.HasPrefix(text, encryptedValuePrefix) {
 		return false
 	}
+	return NamesPlaintextSecret(key)
+}
+
+// NamesPlaintextSecret reports a key whose value is secret material itself, not
+// metadata about it such as its expiry, reference or digest.
+func NamesPlaintextSecret(key string) bool {
 	normalized := normalizedStorageKey(key)
 	sensitive := false
 	for _, marker := range []string{"token", "password", "secret", "passphrase", "privatekey", "apikey", "accesskey", "authorization", "credential"} {

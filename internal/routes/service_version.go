@@ -75,6 +75,13 @@ func (v *serviceVersion) installedApplication() (string, string) {
 	return v.Current, v.Source
 }
 
+// fixesVulnerability reports that a version is the one the verified feed names
+// as the fix of a known vulnerability of the installed application. Every owner
+// installs it, with or without a plan.
+func (v *serviceVersion) fixesVulnerability(version string) bool {
+	return v != nil && v.SecurityFix != nil && version != "" && v.SecurityFix.Version == version
+}
+
 // serviceVersionFor derives the version fact of one service row.
 //
 // Managed components report their measured image version. The access manifest's

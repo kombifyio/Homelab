@@ -180,6 +180,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
       accessQuestions: frame.accessQuestions,
       vpnQuestions: frame.vpnQuestions,
       ownDomainRequired: !frame.managedAddressAvailable,
+      confirmsByMail: frame.context.auth.lane !== "saas",
       onAccessModeSelect: frame.setAccessMode,
       onDomainBaseChange: (domain: string) => {
         frame.config.network.domainBase = domain;

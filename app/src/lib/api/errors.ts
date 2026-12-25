@@ -3,7 +3,8 @@ import {
   type ServerOutcome,
 } from "#lib/support/server-outcome.js";
 
-import { tr } from "#lib/i18n.svelte.js";
+import { tr, type MessageKey } from "#lib/i18n.svelte.js";
+import type { HomeChangesRefusal } from "./features";
 export interface ParsedApiError {
   status: number;
   code?: string;
@@ -70,13 +71,19 @@ export function parseApiError(err: unknown): ParsedApiError {
     typeof (err as { retryable?: unknown }).retryable === "boolean"
       ? (err as { retryable: boolean }).retryable
       : undefined;
+  const outcome = normalizeServerOutcome(details) ?? undefined;
+  // The two refusals a person meets for their account are said in their own
+  // language wherever an error is shown.
+  const refused = homeChangeRefusalOf({ status, outcome });
   return {
     status,
     code,
-    message: messageFromUnknown(err),
+    message: refused
+      ? tr(HOME_CHANGE_TEXT[refused])
+      : messageFromUnknown(err),
     details,
     retryable,
-    outcome: normalizeServerOutcome(details) ?? undefined,
+    outcome,
     fieldErrors: {},
     isValidationError: status === 400 || status === 422,
     isAuthError: status === 401,
@@ -91,7 +98,9 @@ export function parseApiError(err: unknown): ParsedApiError {
  * guidance when the backend sent one, otherwise the error message.
  */
 export function denialMessage(parsed: ParsedApiError): string {
-  return parsed.outcome?.userGuidance?.body || parsed.message;
+  return homeChangeRefusalOf(parsed)
+    ? parsed.message
+    : parsed.outcome?.userGuidance?.body || parsed.message;
 }
 
 /**
@@ -99,7 +108,9 @@ export function denialMessage(parsed: ParsedApiError): string {
  * (`entitlement_required` / `missing_entitlement`). Its next step is a plan,
  * not a retry.
  */
-export function isPlanDenial(parsed: ParsedApiError): boolean {
+export function isPlanDenial(
+  parsed: Pick<ParsedApiError, "status" | "outcome">,
+): boolean {
   const outcome = parsed.outcome;
   return (
     parsed.status === 403 &&
@@ -107,6 +118,35 @@ export function isPlanDenial(parsed: ParsedApiError): boolean {
       outcome?.reasonCode === "entitlement_required" ||
       outcome?.reasonCode === "missing_entitlement")
   );
+}
+
+/** What a person reads about each reason, wherever it surfaces. */
+export const HOME_CHANGE_TEXT = {
+  plan_required: "maintenance.planNeeded",
+  owner_decides: "homeChanges.ownerDecides",
+} as const satisfies Record<HomeChangesRefusal, MessageKey>;
+
+/**
+ * The one mapping for a page or dialog with failure texts of its own: the plan
+ * or owner words of a refused change of a running homelab, null for any other
+ * failure.
+ */
+export function homeChangeRefusalText(error: unknown): string | null {
+  const parsed = parseApiError(error);
+  return homeChangeRefusalOf(parsed) ? parsed.message : null;
+}
+
+/**
+ * Why a change of a running homelab was refused: no plan, or the owner decides
+ * (a household member). Every other refusal is null.
+ */
+export function homeChangeRefusalOf(
+  parsed: Pick<ParsedApiError, "status" | "outcome">,
+): HomeChangesRefusal | null {
+  if (isPlanDenial(parsed)) return "plan_required";
+  return parsed.status === 403 && parsed.outcome?.reasonCode === "owner_decides"
+    ? "owner_decides"
+    : null;
 }
 
 export function isCancelledRequestError(err: unknown): boolean {

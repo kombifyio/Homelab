@@ -82,13 +82,14 @@ const (
 	// vector: it unpauses the identity runtime an interrupted recovery command
 	// paused, and does nothing otherwise.
 	OpRecoveryResume = "recovery.resume"
-	// OpBackupInterrupted reads which backups of the home keep applications
-	// stopped, and how the named one ended. It changes nothing.
+	// OpBackupInterrupted reads which backups and application releases of the
+	// home keep applications stopped, and how the named backup ended. It changes
+	// nothing.
 	OpBackupInterrupted = "backup.interrupted"
 	// OpBackupResume lets the installed StackKits CLI finish one backup that
 	// was cut off and still keeps applications stopped. The executor takes the
 	// operation from the home's own record; a name that is not held there runs
-	// nothing.
+	// nothing. The name of an interrupted application release takes that back.
 	OpBackupResume = "backup.resume"
 	// OpBindingPinsRotate replaces the pinned binding keys with a key set the
 	// control plane signed with a currently pinned key (same-subject tenant
@@ -226,6 +227,9 @@ type RuntimeDescription struct {
 	IndexSHA256     string `json:"index_sha256,omitempty"`
 	PlatformOS      string `json:"platform_os,omitempty"`
 	PlatformArch    string `json:"platform_arch,omitempty"`
+	// Damaged is set when a runtime is installed but broken: the release its
+	// pin still names, or agent.StackKitRuntimeDamagedUnknown.
+	Damaged string `json:"damaged,omitempty"`
 }
 
 // RuntimeInstallParams hands a downloaded bundle to the executor. The path names
@@ -299,6 +303,9 @@ type Observation struct {
 	// BackupSetupFailed says that this server takes no backup by itself and that
 	// setting it up again did not help. An older executor omits it.
 	BackupSetupFailed bool `json:"backup_setup_failed,omitempty"`
+	// BackupRunFailed says that the last backup this server started by itself
+	// never finished. An older executor omits it.
+	BackupRunFailed bool `json:"backup_run_failed,omitempty"`
 }
 
 // BackupStatusParams says what a question about the backup needs.

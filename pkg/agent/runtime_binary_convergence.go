@@ -27,7 +27,29 @@ const (
 	// never advances on failure, so a link that cannot carry a slice at all
 	// surfaces as an error instead of spinning.
 	runtimeBinarySliceAttempts = 3
+	// runtimeBinaryPauseLimit is the longest pause the control plane may ask
+	// for (429 or 503 with Retry-After) that a running download waits out. A
+	// longer one, such as an exhausted byte budget, goes to the caller's
+	// schedule; the next download continues where this one stopped.
+	runtimeBinaryPauseLimit = time.Minute
+	// runtimeBinaryPauseTotal bounds all such pauses of one download.
+	runtimeBinaryPauseTotal = 10 * time.Minute
+	// runtimeBinaryPartPrefix starts the name of a partial download; the digest
+	// of the artifact follows.
+	runtimeBinaryPartPrefix = ".homelab-runtime-part-"
 )
+
+// runtimeBinaryPause waits between two requests of one download; tests shorten it.
+var runtimeBinaryPause = func(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 type HomelabRuntimeConvergenceConfig struct {
 	URL, AgentToken, RuntimeAgentID, TenantID string
@@ -135,10 +157,15 @@ func DigestInstalledExecutable(path string) (string, error) { return digestRunti
 // finish, and every Agent that needed an update retried forever without ever
 // converging. Each slice is buffered whole before it is committed to the
 // staging file, so a slice the proxy cuts short is retried without corrupting
-// the running digest.
+// it.
 //
 // A control plane that ignores Range answers 200 with the full body; that path
 // still works and is simply the single-slice case.
+//
+// A download that stops halfway leaves its verified-length part in the staging
+// directory under the artifact's digest. The next one continues there when the
+// control plane still serves the same artifact, so a slow or interrupted line
+// converges instead of starting at byte 0 each time.
 func fetchRuntimeArtifact(
 	ctx context.Context,
 	client *http.Client,
@@ -152,46 +179,63 @@ func fetchRuntimeArtifact(
 	if err := os.MkdirAll(stageDir, 0755); err != nil {
 		return "", "", "", false, err
 	}
-	stage, err := os.CreateTemp(stageDir, ".homelab-runtime-*")
-	if err != nil {
-		return "", "", "", false, err
-	}
-	stagePath := stage.Name()
-	abort := func(cause error) (string, string, string, bool, error) {
-		_ = stage.Close()
-		_ = os.Remove(stagePath)
-		return "", "", "", false, cause
-	}
-	artifactVersion := ""
+	fail := func(cause error) (string, string, string, bool, error) { return "", "", "", false, cause }
 
-	hash := sha256.New()
-	expected := ""
-	var offset, total int64
+	stage, expected, offset := resumeRuntimeArtifactPart(stageDir)
+	discard := func() {
+		if stage != nil {
+			_ = stage.Close()
+			_ = os.Remove(stage.Name())
+			stage = nil
+		}
+	}
+	reader := runtimeArtifactReader{client: client, cfg: cfg, localDigest: localDigest}
+	artifactVersion := ""
+	var total int64
 	for {
-		slice, sliceErr := readRuntimeArtifactSlice(ctx, client, cfg, localDigest, offset)
+		slice, sliceErr := reader.read(ctx, offset)
+		if stage != nil && artifactVersion == "" && total == 0 && resumeRefused(slice, sliceErr, expected) {
+			// The control plane serves another artifact by now, or cannot
+			// continue at this offset: the part is worth nothing.
+			discard()
+			expected, offset = "", 0
+			continue
+		}
 		if sliceErr != nil {
-			return abort(sliceErr)
+			if stage != nil {
+				_ = stage.Close()
+			}
+			return fail(sliceErr)
 		}
 		if slice.notModified {
-			_ = stage.Close()
-			_ = os.Remove(stagePath)
+			discard()
 			return "", "", "", true, nil
 		}
 		if expected == "" {
 			expected = slice.digest
-			artifactVersion = slice.version
 		} else if slice.digest != expected {
 			// The control plane was redeployed mid-download. Restarting is the
 			// only correct answer: the slices no longer describe one artifact.
-			return abort(fmt.Errorf("homelab runtime changed while downloading"))
+			discard()
+			return fail(fmt.Errorf("homelab runtime changed while downloading"))
 		}
+		if stage == nil {
+			opened, err := os.OpenFile(filepath.Join(stageDir, runtimeBinaryPartPrefix+expected), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600) // #nosec G304 -- the part of a verified digest in the private stage directory.
+			if err != nil {
+				return fail(err)
+			}
+			stage = opened
+		}
+		artifactVersion = slice.version
 		if _, writeErr := stage.Write(slice.body); writeErr != nil {
-			return abort(writeErr)
+			// Usually a full disk: the part must not keep it full.
+			discard()
+			return fail(writeErr)
 		}
-		hash.Write(slice.body)
 		offset += int64(len(slice.body))
 		if offset > maxHomelabRuntimeBinaryBytes {
-			return abort(fmt.Errorf("homelab runtime exceeds size limit"))
+			discard()
+			return fail(fmt.Errorf("homelab runtime exceeds size limit"))
 		}
 		total = slice.total
 		if total <= 0 || offset >= total {
@@ -199,20 +243,80 @@ func fetchRuntimeArtifact(
 		}
 	}
 	if total > 0 && offset != total {
-		return abort(fmt.Errorf("homelab runtime is incomplete: %d of %d bytes", offset, total))
-	}
-	if hex.EncodeToString(hash.Sum(nil)) != expected {
-		return abort(fmt.Errorf("homelab runtime checksum mismatch"))
+		discard()
+		return fail(fmt.Errorf("homelab runtime is incomplete: %d of %d bytes", offset, total))
 	}
 	if err := stage.Chmod(0755); err != nil {
-		return abort(err)
+		discard()
+		return fail(err)
 	}
+	if err := stage.Sync(); err != nil {
+		discard()
+		return fail(err)
+	}
+	path := stage.Name()
 	if err := stage.Close(); err != nil {
-		_ = os.Remove(stagePath)
-		return "", "", "", false, err
+		_ = os.Remove(path)
+		return fail(err)
 	}
-	return stagePath, expected, artifactVersion, false, nil
+	// The digest is that of the closed file, which is what gets installed. What
+	// was sent or read on the way there proves nothing about it.
+	if stored, err := digestRuntimeExecutable(path); err != nil {
+		_ = os.Remove(path)
+		return fail(err)
+	} else if stored != expected {
+		_ = os.Remove(path)
+		return fail(fmt.Errorf("homelab runtime checksum mismatch"))
+	}
+	return path, expected, artifactVersion, false, nil
 }
+
+// resumeRuntimeArtifactPart opens the part an earlier download left in
+// stageDir, positioned at its end, with the digest it belongs to. Without a
+// usable one it returns no file. At most one part is ever kept. Whether its
+// content is right shows once the whole file is there.
+func resumeRuntimeArtifactPart(stageDir string) (*os.File, string, int64) {
+	parts, _ := filepath.Glob(filepath.Join(stageDir, runtimeBinaryPartPrefix+"*"))
+	var kept *os.File
+	digest, size := "", int64(0)
+	for _, path := range parts {
+		name := strings.TrimPrefix(filepath.Base(path), runtimeBinaryPartPrefix)
+		info, err := os.Lstat(path)
+		if kept != nil || err != nil || !info.Mode().IsRegular() || len(name) != sha256.Size*2 ||
+			info.Size() == 0 || info.Size() > maxHomelabRuntimeBinaryBytes {
+			_ = os.Remove(path)
+			continue
+		}
+		file, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- a part file in the private stage directory.
+		if err != nil {
+			_ = os.Remove(path)
+			continue
+		}
+		end, err := file.Seek(0, io.SeekEnd)
+		if err != nil {
+			_ = file.Close()
+			_ = os.Remove(path)
+			continue
+		}
+		kept, digest, size = file, name, end
+	}
+	return kept, digest, size
+}
+
+// resumeRefused reports that the first answer to a continued download does not
+// continue it: another artifact, or a control plane that refuses the offset.
+func resumeRefused(slice runtimeArtifactSlice, err error, expected string) bool {
+	if err == nil {
+		return !slice.notModified && slice.digest != expected
+	}
+	var status *ArtifactHTTPError
+	return errors.Is(err, errRuntimeArtifactRestarts) ||
+		errors.As(err, &status) && status.StatusCode == http.StatusRequestedRangeNotSatisfiable
+}
+
+// errRuntimeArtifactRestarts is a control plane that answers a later slice with
+// the whole artifact.
+var errRuntimeArtifactRestarts = errors.New("homelab runtime does not support resuming")
 
 type runtimeArtifactSlice struct {
 	body        []byte
@@ -222,37 +326,47 @@ type runtimeArtifactSlice struct {
 	notModified bool
 }
 
-// readRuntimeArtifactSlice fetches one bounded slice, retrying a transfer the
-// platform cut short. Retries are bounded and never advance the offset, so a
-// permanently failing link surfaces as an error instead of an endless loop.
-func readRuntimeArtifactSlice(
-	ctx context.Context,
-	client *http.Client,
-	cfg HomelabRuntimeConvergenceConfig,
-	localDigest string,
-	offset int64,
-) (runtimeArtifactSlice, error) {
-	var lastErr error
-	for attempt := 0; attempt < runtimeBinarySliceAttempts; attempt++ {
-		slice, err := requestRuntimeArtifactSlice(ctx, client, cfg, localDigest, offset)
+// runtimeArtifactReader reads the slices of one download.
+type runtimeArtifactReader struct {
+	client      *http.Client
+	cfg         HomelabRuntimeConvergenceConfig
+	localDigest string
+	// paused is what the control plane's Retry-After pauses took so far.
+	paused time.Duration
+}
+
+// read fetches one bounded slice, retrying a transfer the platform cut short
+// and waiting out a short pause the control plane asks for. Retries are bounded
+// and never advance the offset, so a permanently failing link surfaces as an
+// error instead of an endless loop.
+func (r *runtimeArtifactReader) read(ctx context.Context, offset int64) (runtimeArtifactSlice, error) {
+	for attempt := 1; ; {
+		slice, err := requestRuntimeArtifactSlice(ctx, r.client, r.cfg, r.localDigest, offset)
 		if err == nil {
 			return slice, nil
 		}
-		lastErr = err
-		// An answer of the control plane is final for this cycle: a refusal or
-		// a Retry-After goes to the caller's schedule. Retrying it here only
-		// repeated the 429 of an exhausted download budget three times.
 		var status *ArtifactHTTPError
 		if errors.As(err, &status) && (status.StatusCode < 500 || status.RetryAfter > 0) {
+			// One refused slice does not cost the slices before it.
+			pausable := status.StatusCode == http.StatusTooManyRequests || status.StatusCode == http.StatusServiceUnavailable
+			if !pausable || status.RetryAfter <= 0 || status.RetryAfter > runtimeBinaryPauseLimit ||
+				r.paused+status.RetryAfter > runtimeBinaryPauseTotal {
+				return runtimeArtifactSlice{}, err
+			}
+			r.paused += status.RetryAfter
+			if waitErr := runtimeBinaryPause(ctx, status.RetryAfter); waitErr != nil {
+				return runtimeArtifactSlice{}, waitErr
+			}
+			continue
+		}
+		if attempt == runtimeBinarySliceAttempts {
 			return runtimeArtifactSlice{}, err
 		}
-		select {
-		case <-ctx.Done():
-			return runtimeArtifactSlice{}, ctx.Err()
-		case <-time.After(time.Duration(attempt+1) * time.Second):
+		if waitErr := runtimeBinaryPause(ctx, time.Duration(attempt)*time.Second); waitErr != nil {
+			return runtimeArtifactSlice{}, waitErr
 		}
+		attempt++
 	}
-	return runtimeArtifactSlice{}, lastErr
 }
 
 func requestRuntimeArtifactSlice(
@@ -293,7 +407,7 @@ func requestRuntimeArtifactSlice(
 	// A control plane that ignores Range restarts at byte 0; accepting its body
 	// at a non-zero offset would splice the artifact together wrongly.
 	if response.StatusCode == http.StatusOK && offset != 0 {
-		return runtimeArtifactSlice{}, fmt.Errorf("homelab runtime does not support resuming at %d bytes", offset)
+		return runtimeArtifactSlice{}, fmt.Errorf("%w at %d bytes", errRuntimeArtifactRestarts, offset)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxHomelabRuntimeBinaryBytes+1))
@@ -338,16 +452,15 @@ func downloadRuntimeExecutable(source io.Reader, targetPath, expected string) (s
 		return "", err
 	}
 	stagePath := stage.Name()
-	hash := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(stage, hash), io.LimitReader(source, maxHomelabRuntimeBinaryBytes+1))
+	written, copyErr := io.Copy(stage, io.LimitReader(source, maxHomelabRuntimeBinaryBytes+1))
 	if copyErr == nil && written > maxHomelabRuntimeBinaryBytes {
 		copyErr = fmt.Errorf("homelab runtime exceeds size limit")
 	}
-	if copyErr == nil && hex.EncodeToString(hash.Sum(nil)) != expected {
-		copyErr = fmt.Errorf("homelab runtime checksum mismatch")
-	}
 	if copyErr == nil {
 		copyErr = stage.Chmod(0755)
+	}
+	if copyErr == nil {
+		copyErr = stage.Sync()
 	}
 	closeErr := stage.Close()
 	if copyErr != nil {
@@ -357,6 +470,13 @@ func downloadRuntimeExecutable(source io.Reader, targetPath, expected string) (s
 	if closeErr != nil {
 		_ = os.Remove(stagePath)
 		return "", closeErr
+	}
+	if stored, err := digestRuntimeExecutable(stagePath); err != nil {
+		_ = os.Remove(stagePath)
+		return "", err
+	} else if stored != expected {
+		_ = os.Remove(stagePath)
+		return "", fmt.Errorf("homelab runtime checksum mismatch")
 	}
 	return stagePath, nil
 }
@@ -382,14 +502,18 @@ func convergeRuntimeExecutable(sourcePath, targetPath, expected string) (bool, e
 }
 
 func digestRuntimeExecutable(path string) (string, error) {
+	return digestRuntimeFile(path, maxHomelabRuntimeBinaryBytes)
+}
+
+func digestRuntimeFile(path string, limit int64) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxHomelabRuntimeBinaryBytes {
-		return "", fmt.Errorf("homelab runtime executable is not a bounded regular file")
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+		return "", fmt.Errorf("homelab runtime file is not a bounded regular file")
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {

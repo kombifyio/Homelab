@@ -19,7 +19,8 @@ import (
 
 // MaxCommandTimeout is the longest command timeout any transport, the Guard
 // executor and older Guards admit; a database move has its own bound
-// (DatabaseMoveCommandTimeout).
+// (DatabaseMoveCommandTimeout), and so has an Advanced change
+// (AdvancedChangeCommandTimeout).
 const MaxCommandTimeout = 2 * time.Hour
 
 // ObservedStackKitCapabilities lists every StackKit capability a Guard may report
@@ -43,6 +44,7 @@ var ObservedStackKitCapabilities = append([]string{
 	ApplicationTransferPresignedRelayCapability,
 	GuardTerminalCapability,
 	DrivesCapability,
+	HomeAddressCapability,
 	// The Modern Homelab preflight reads the hand-off, link and member join
 	// capabilities from the stored heartbeat list before a rollout touches a host.
 	FederationHandoffCapability,
@@ -143,7 +145,7 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if !commandIDPattern.MatchString(command.CommandId) {
 		return fmt.Errorf("StackKit command_id is invalid")
 	}
-	if strings.TrimSpace(command.WorkingDirectory) == "" && !IsHostOperation(command.Operation) && !IsGuardHostOperation(command.Operation) && !IsDriveOperation(command.Operation) {
+	if strings.TrimSpace(command.WorkingDirectory) == "" && !IsHostOperation(command.Operation) && !IsGuardHostOperation(command.Operation) && !IsDriveOperation(command.Operation) && !IsHomeAddressOperation(command.Operation) {
 		return fmt.Errorf("StackKit working_directory is required")
 	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UPDATE_APPLY && strings.TrimSpace(command.HostPlanDigest) != "" {
@@ -164,6 +166,10 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if databaseMove := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE && command.ApplicationComponentRef != ""; databaseMove {
 		if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32(DatabaseMoveCommandTimeout/time.Second) {
 			return fmt.Errorf("StackKit timeout_seconds of a database move must be between 0 and %d", int32(DatabaseMoveCommandTimeout/time.Second))
+		}
+	} else if IsLongAdvancedChange(command.Operation) {
+		if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32(AdvancedChangeCommandTimeout/time.Second) {
+			return fmt.Errorf("StackKit timeout_seconds of an Advanced change must be between 0 and %d", int32(AdvancedChangeCommandTimeout/time.Second))
 		}
 	} else if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32(MaxCommandTimeout/time.Second) {
 		return fmt.Errorf("StackKit timeout_seconds must be between 0 and 7200")
@@ -207,6 +213,9 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 			return fmt.Errorf("original recovery requires a supporting current executor and exact prior platform/release")
 		}
 	}
+	if !IsBackupRestoreAbandon(command.Operation) && command.RestoreOperationId != "" {
+		return fmt.Errorf("StackKit restore_operation_id is only valid for backup restore abandon")
+	}
 	if !IsRestoreActivationOperation(command.Operation) && (command.RestoreResultId != "" || command.ActivationOperationId != "") {
 		return fmt.Errorf("restore activation identity requires an activation or recovery operation")
 	}
@@ -229,8 +238,11 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		(command.HouseholdProjectionKey != "" || command.HouseholdProjectionRevision != 0 || command.HouseholdProjectionAction != "") {
 		return fmt.Errorf("StackKit household projection identity is only valid for a fenced projection")
 	}
-	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_INIT && strings.TrimSpace(command.OwnerEmail) != "" {
-		return fmt.Errorf("StackKit owner_email is only valid for init")
+	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_INIT && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST && strings.TrimSpace(command.OwnerEmail) != "" {
+		return fmt.Errorf("StackKit owner_email is only valid for init and a home address request")
+	}
+	if (command.HomeRemoval || command.MailLanguage != "") && !IsHomeAddressOperation(command.Operation) {
+		return fmt.Errorf("StackKit home_removal and mail_language are only valid for a home address step")
 	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT && len(command.AdvancedTrustBundle) != 0 {
 		return fmt.Errorf("StackKit advanced_trust_bundle is only valid for advanced trust import")
@@ -373,6 +385,8 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		return validateBackupReadOrRunCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return validateBackupRestoreCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON:
+		return validateBackupRestoreAbandonCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER:
 		return validateRestoreActivationCommand(command)
@@ -450,6 +464,11 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_SYNC,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STOP:
 		return validateDriveCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW:
+		return validateHomeAddressCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE:
 		return validateMonitoringReconcileCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND,
@@ -886,7 +905,7 @@ func IsHostOperation(operation agentpb.StackKitOperation) bool {
 
 // HostSecurityControlIDs is the closed control set of
 // stackkit.host-security-evidence/v1. It is the only vocabulary a repair may
-// name, so a typed command can never carry a free-form argument. The last two
+// name, so a typed command can never carry a free-form argument. The last four
 // judge the SSH certificate access delivered to the node and appear in the
 // evidence only once node custody records SSH access (or StackKits SSH access
 // files exist without such a record); they must stay known here, or the whole
@@ -895,7 +914,7 @@ var HostSecurityControlIDs = []string{
 	"firewall.default_inbound", "ssh.password_authentication", "ssh.root_login", "ssh.port",
 	"bruteforce.fail2ban", "updates.unattended_upgrades", "updates.pending_security", "updates.reboot_required",
 	"kernel.sysctl", "exposure.listeners", "exposure.published_ports", "tls.certificate_expiry",
-	"ssh.user_ca_trust", "ssh.host_certificate", "ssh.observe_isolation",
+	"ssh.user_ca_trust", "ssh.host_certificate", "ssh.observe_isolation", "ssh.operate_fence",
 }
 
 // MaxHostSecurityRepairControls bounds the controls one repair may name. It is
@@ -1003,6 +1022,7 @@ func RequiresWorkspaceInstanceBinding(command *agentpb.StackKitCommand) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND:
@@ -1061,6 +1081,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	if command.GetApplicationComponentRef() != "" {
 		required = append(required, ApplicationDatabaseMoveCapability)
 	}
+	if IsLongAdvancedChange(command.GetOperation()) && command.GetTimeoutSeconds() > int32(MaxCommandTimeout/time.Second) {
+		required = append(required, LongAdvancedChangeCapability)
+	}
 	if command.GetAutomaticPolicyAuthorized() {
 		required = append(required, AutomaticApplicationUpdateCapability)
 	}
@@ -1100,6 +1123,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && IsAgentLinkOperation(command.Operation) {
 		required = append(required, AgentLinkCapability)
+	}
+	if command != nil && IsBackupRestoreAbandon(command.Operation) {
+		required = append(required, BackupRestoreAbandonCapability)
 	}
 	if command != nil && IsOwnerRecoveryOperation(command.Operation) {
 		required = append(required, OwnerRecoveryCapability)
@@ -1141,6 +1167,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && IsDriveOperation(command.Operation) {
 		required = append(required, DrivesCapability)
+	}
+	if command != nil && IsHomeAddressOperation(command.Operation) {
+		required = append(required, HomeAddressCapability)
 	}
 	if command != nil && IsHostOperation(command.Operation) {
 		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SECURITY_REPAIR {
@@ -1263,6 +1292,11 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 				return err
 			}
 		}
+		if IsHomeAddressOperation(command.Operation) {
+			if _, err := ParseHomeAddress(command, result); err != nil {
+				return err
+			}
+		}
 		switch command.Operation {
 		case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
@@ -1291,6 +1325,10 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 			}
 		case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 			if _, err := ParseBackupRestoreEvidence(command, result); err != nil {
+				return err
+			}
+		case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON:
+			if err := ParseBackupRestoreAbandonment(command, result); err != nil {
 				return err
 			}
 		case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
@@ -1485,6 +1523,9 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 	if name := workloadRelocationCommandName(operation); name != "" {
 		return name
 	}
+	if IsHomeAddressOperation(operation) {
+		return homeAddressCommandName
+	}
 	switch operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_CONFIGURE:
 		return "stackkit use-cases configure"
@@ -1539,6 +1580,8 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 		return "stackkit backup configure"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return "stackkit backup restore"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON:
+		return "stackkit backup restore abandon"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE:
 		return "stackkit backup restore activate"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER:
@@ -1976,7 +2019,8 @@ func IsMutatingOperation(operation agentpb.StackKitOperation) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS:
 		return false
 	default:
 		return true

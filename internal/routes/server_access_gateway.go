@@ -1,26 +1,31 @@
 package routes
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/google/uuid"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
 
@@ -34,6 +39,21 @@ const (
 	// serverAccessLookupLimit bounds the name resolution so a slow or hostile
 	// answer cannot hold the request open.
 	serverAccessLookupLimit = 5 * time.Second
+	// maxAgentCommand bounds the command, maxServerAccessBody its JSON form.
+	maxAgentCommand     = 4096
+	maxServerAccessBody = 32 << 10
+	// The two purposes of an agent's command; an empty one is diagnosis.
+	agentPurposeDiagnose = "diagnose"
+	agentPurposeRepair   = "repair"
+	// agentPhaseStart opens a session: it writes the receipt and names the purpose.
+	agentPhaseStart = "start"
+	agentPhaseSign  = "sign"
+	// agentPhaseResolve proves the target as a start does and writes no receipt:
+	// the Gateway reads the agent's right on the CA it names before a session starts.
+	agentPhaseResolve = "resolve"
+	// agentCommandNotShowable is the reason of a command that carries a credential
+	// as text, which its receipt would have to show.
+	agentCommandNotShowable = "command_not_showable"
 )
 
 var (
@@ -45,11 +65,55 @@ var (
 	observeDigestPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
 )
 
+// agentSSHProfile is one host profile an agent's SSH command runs under. The
+// host proves each with its own control, principal and endpoint, so a server can
+// offer diagnosis without repair.
+type agentSSHProfile struct {
+	purpose, name, login, prefix, control, unavailable string
+	endpoint                                           func(*guardposture.Evidence) *guardposture.ObserveSSH
+}
+
+var (
+	diagnoseProfile = agentSSHProfile{
+		purpose: agentPurposeDiagnose, name: "stackkit.observe/v1", login: "stackkit-observe", prefix: "observe-",
+		control: "ssh.observe_isolation", unavailable: "observe_evidence_unavailable",
+		endpoint: func(e *guardposture.Evidence) *guardposture.ObserveSSH { return e.ObserveSSH },
+	}
+	repairProfile = agentSSHProfile{
+		purpose: agentPurposeRepair, name: "stackkit.operate/v1", login: "stackkit-operate", prefix: "operate-",
+		control: "ssh.operate_fence", unavailable: "operate_evidence_unavailable",
+		endpoint: func(e *guardposture.Evidence) *guardposture.ObserveSSH { return e.OperateSSH },
+	}
+	agentSSHProfiles = []agentSSHProfile{diagnoseProfile, repairProfile}
+)
+
+// principal is the certificate principal of this profile on one generation of
+// one server. The host accepts exactly this name.
+func (p agentSSHProfile) principal(tenantID, serverID string, generation int64) string {
+	bound, _ := json.Marshal([]string{p.name, tenantID, serverID, strconv.FormatInt(generation, 10)})
+	digest := sha256.Sum256(bound)
+	return p.prefix + hex.EncodeToString(digest[:])
+}
+
+// agentLogins are the principals the owner's SSH CA trust gives the two agent
+// logins of a managed cloud server. Any other server gets none.
+func agentLogins(server controlplane.ServerRuntime) map[string][]string {
+	if strings.TrimSpace(server.LeaseID) == "" || server.Generation < 1 || server.RuntimeTarget.EnvironmentClass != serverregistry.EnvironmentCloud {
+		return nil
+	}
+	logins := map[string][]string{}
+	for _, profile := range agentSSHProfiles {
+		logins[profile.login] = []string{profile.principal(strings.TrimSpace(server.TenantID), server.ID, server.Generation)}
+	}
+	return logins
+}
+
 // ServerAccessTuple is exactly what an off-host observe shell needs to dial one
 // server and nothing else: no credential, no private or provider metadata, no
 // user identity beyond the target host, and no addresses other than the checked
 // one. ServerGeneration binds the tuple to the canonical server aggregate, so a
 // consumer can refuse a tuple read before the server it names was re-created.
+// The observe_* names are the wire names of both profiles.
 type ServerAccessTuple struct {
 	TenantID           string    `json:"tenant_id"`
 	Reachability       string    `json:"reachability"`
@@ -69,6 +133,8 @@ type ServerAccessTuple struct {
 	HostKeyFingerprint string    `json:"host_key_fingerprint"`
 	ServerGeneration   int64     `json:"server_generation"`
 	ResolvedAddress    string    `json:"resolved_address"`
+	// CommandSHA256 is the digest in the receipt; only the sign phase answers it.
+	CommandSHA256 string `json:"command_sha256,omitempty"`
 }
 
 // serverAccessRefusal is the only shape a refused tuple takes: a stable reason
@@ -95,7 +161,7 @@ func (h *serverTerminalHandlers) gatewayAccess(e *httpx.Event) error {
 		return nil
 	}
 	cfg.Secret, cfg.SecretNext = "", ""
-	servicecall.RequireBoundServiceAuth(servicecall.BoundRequestConfig{Config: cfg, RequiredScope: ServerAccessGatewayScope, MaxBodyBytes: 4096})(http.HandlerFunc(h.serveGatewayAccess)).ServeHTTP(e.Response, e.Request)
+	servicecall.RequireBoundServiceAuth(servicecall.BoundRequestConfig{Config: cfg, RequiredScope: ServerAccessGatewayScope, MaxBodyBytes: maxServerAccessBody})(http.HandlerFunc(h.serveGatewayAccess)).ServeHTTP(e.Response, e.Request)
 	return nil
 }
 
@@ -114,6 +180,8 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		OperationID        string `json:"operation_id"`
 		TargetDigest       string `json:"target_digest"`
 		CommandSHA256      string `json:"command_sha256"`
+		Command            string `json:"command"`
+		Purpose            string `json:"purpose"`
 		Outcome            string `json:"outcome"`
 		ReasonCode         string `json:"reason_code"`
 		ExitCode           *int   `json:"exit_code"`
@@ -121,7 +189,7 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		SigningOperationID string `json:"signing_operation_id"`
 		CertificateSerial  string `json:"certificate_serial"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(request.Body, 4097))
+	decoder := json.NewDecoder(io.LimitReader(request.Body, maxServerAccessBody+1))
 	decoder.DisallowUnknownFields()
 	pathServerID := strings.TrimSpace(request.PathValue("serverId"))
 	// The path and the body must name one server: a request that says two
@@ -228,65 +296,140 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
 		return
 	}
-	evidence := posture.Security.Evidence
-	now := h.now().UTC()
-	endpoint := evidence.ObserveSSH
-	if endpoint == nil || evidence.ObservedAt.After(now) || !now.Before(evidence.ExpiresAt) || endpoint.Profile != "stackkit.observe/v1" || endpoint.ConfiguredPort != access.Port {
-		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
-		return
+	evidence, now := posture.Security.Evidence, h.now().UTC()
+	resolve := func(profile agentSSHProfile) (ServerAccessTuple, bool) {
+		return agentAccessTuple(profile, *server, tenant, access, address, evidence, now)
 	}
-	for _, id := range []string{"ssh.user_ca_trust", "ssh.observe_isolation"} {
-		compliant := false
-		for _, c := range evidence.Controls {
-			if c.ID == id && c.State == "compliant" && c.Exception == nil {
-				compliant = true
+	var tuple ServerAccessTuple
+	if body.Phase == agentPhaseStart || body.Phase == agentPhaseResolve {
+		index := slices.IndexFunc(agentSSHProfiles, func(p agentSSHProfile) bool { return p.purpose == cmp.Or(body.Purpose, agentPurposeDiagnose) })
+		if index < 0 {
+			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		var proven bool
+		if tuple, proven = resolve(agentSSHProfiles[index]); !proven {
+			writeServerAccessRefusal(w, http.StatusConflict, agentSSHProfiles[index].unavailable)
+			return
+		}
+	} else {
+		// The digest binds the principal, so it names the profile the session
+		// started with; no later phase can choose another.
+		matched := false
+		for _, profile := range agentSSHProfiles {
+			if candidate, proven := resolve(profile); proven && candidate.TargetDigest == body.TargetDigest {
+				tuple, matched = candidate, true
 			}
 		}
-		if !compliant {
-			writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+		if !matched {
+			writeServerAccessRefusal(w, http.StatusConflict, "target_generation_changed")
 			return
 		}
 	}
-	principalBytes, _ := json.Marshal([]string{"stackkit.observe/v1", tenant, server.ID, fmt.Sprint(server.Generation)})
-	principalHash := sha256.Sum256(principalBytes)
-	principal := "observe-" + hex.EncodeToString(principalHash[:])
-	key, comment, opts, rest, keyErr := ssh.ParseAuthorizedKey([]byte(endpoint.HostPublicKey))
-	if keyErr != nil || len(opts) > 0 || comment != "" || len(rest) > 0 || key.Type() != ssh.KeyAlgoED25519 || ssh.FingerprintSHA256(key) != endpoint.HostKeyFingerprint || endpoint.HostKeyFingerprint != access.HostKeyFingerprint || endpoint.Principal != principal || !observeItemPattern.MatchString(endpoint.CAItemID) || !observeVersionPattern.MatchString(endpoint.CAItemVersion) {
-		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+	// A repair is a change an agent starts, so the owner's switch for them holds
+	// here too, at every step up to the dial; looking at the server goes on.
+	if tuple.Login == stackkitcommand.RepairLogin {
+		if enabled, stateErr := agentActionsEnabled(*server); stateErr != nil {
+			writeServerAccessRefusal(w, http.StatusServiceUnavailable, agentActionsReasonStateUnavailable)
+			return
+		} else if !enabled {
+			writeServerAccessRefusal(w, http.StatusConflict, agentActionsReasonDisabled)
+			return
+		}
+	}
+	operationID := body.OperationID
+	if body.Phase == agentPhaseResolve {
+		if operationID != "" || body.Command != "" || body.CommandSHA256 != "" {
+			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		writeServerAccessTuple(w, tuple)
 		return
 	}
-	tuple := ServerAccessTuple{TenantID: tenant, ServerID: server.ID, Host: access.Host, Port: access.Port, HostKeyFingerprint: endpoint.HostKeyFingerprint, ServerGeneration: server.Generation, ResolvedAddress: address.String(), Reachability: "remote_ssh", Login: "stackkit-observe", HostPublicKey: endpoint.HostPublicKey, ObserveProfile: endpoint.Profile, ObservePrincipal: principal, ObservedAt: evidence.ObservedAt.UTC(), ExpiresAt: evidence.ExpiresAt.UTC(), CAItemID: endpoint.CAItemID, CAItemVersion: endpoint.CAItemVersion}
+	details := map[string]any{}
+	if body.Phase == agentPhaseStart {
+		if operationID != "" || !validAgentCommandReceipt(body.Command, body.CommandSHA256) {
+			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		// The receipt shows the command exactly as it runs, so one that carries a
+		// credential as text does not start.
+		shown, refused := secrets.ReceiptCommand(body.Command)
+		if refused != nil {
+			writeServerAccessRefusal(w, http.StatusConflict, agentCommandNotShowable)
+			return
+		}
+		operationID = uuid.NewString()
+		details = map[string]any{"profile": tuple.ObserveProfile, "principal": tuple.ObservePrincipal, workerInventoryHostKey: tuple.Host, "port": tuple.Port, "host_key_fingerprint": tuple.HostKeyFingerprint, "server_generation": tuple.ServerGeneration, "command_sha256": body.CommandSHA256, "purpose": cmp.Or(body.Purpose, agentPurposeDiagnose), "resolved_address": tuple.ResolvedAddress, "ca_item_id": tuple.CAItemID, "ca_item_version": tuple.CAItemVersion}
+		details["command"] = shown
+	}
+	if body.Phase == "signed" {
+		details = map[string]any{"signing_operation_id": body.SigningOperationID, "certificate_serial": body.CertificateSerial}
+	}
+	receipt, err := receipts.ObserveSession(request.Context(), controlplane.ObserveSessionRequest{TenantID: tenant, ServerID: server.ID, StackID: server.StackID, Owner: owner, Agent: body.Agent, OperationID: operationID, Phase: body.Phase, TargetDigest: tuple.TargetDigest, Details: details})
+	if err != nil {
+		writeServerAccessRefusal(w, http.StatusConflict, "observe_session_refused")
+		return
+	}
+	if body.Phase == agentPhaseSign {
+		// The signer binds the certificate to what this receipt recorded, never to
+		// a digest its caller names.
+		digest, _ := receipt["command_sha256"].(string)
+		if !observeDigestPattern.MatchString(digest) {
+			writeServerAccessRefusal(w, http.StatusServiceUnavailable, "receipt_unavailable")
+			return
+		}
+		tuple.CommandSHA256 = digest
+	}
+	tuple.OperationID = operationID
+	writeServerAccessTuple(w, tuple)
+}
+
+func writeServerAccessTuple(w http.ResponseWriter, tuple ServerAccessTuple) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(tuple)
+}
+
+// agentAccessTuple is the target of one profile, or false when the signed host
+// evidence does not prove exactly this profile for exactly this server.
+func agentAccessTuple(profile agentSSHProfile, server controlplane.ServerRuntime, tenant string, access serverAccessResponse, address netip.Addr, evidence *guardposture.Evidence, now time.Time) (ServerAccessTuple, bool) {
+	endpoint := profile.endpoint(evidence)
+	if endpoint == nil || evidence.ObservedAt.After(now) || !now.Before(evidence.ExpiresAt) || endpoint.Profile != profile.name || endpoint.ConfiguredPort != access.Port {
+		return ServerAccessTuple{}, false
+	}
+	for _, id := range []string{"ssh.user_ca_trust", profile.control} {
+		if !slices.ContainsFunc(evidence.Controls, func(c guardposture.Control) bool {
+			return c.ID == id && c.State == guardposture.StateCompliant && c.Exception == nil
+		}) {
+			return ServerAccessTuple{}, false
+		}
+	}
+	principal := profile.principal(tenant, server.ID, server.Generation)
+	if !pinnedAgentHostKey(endpoint.HostPublicKey, endpoint.HostKeyFingerprint) || endpoint.HostKeyFingerprint != access.HostKeyFingerprint ||
+		endpoint.Principal != principal || !observeItemPattern.MatchString(endpoint.CAItemID) || !observeVersionPattern.MatchString(endpoint.CAItemVersion) {
+		return ServerAccessTuple{}, false
+	}
+	tuple := ServerAccessTuple{TenantID: tenant, ServerID: server.ID, Host: access.Host, Port: access.Port, HostKeyFingerprint: endpoint.HostKeyFingerprint, ServerGeneration: server.Generation, ResolvedAddress: address.String(), Reachability: "remote_ssh", Login: profile.login, HostPublicKey: endpoint.HostPublicKey, ObserveProfile: endpoint.Profile, ObservePrincipal: principal, ObservedAt: evidence.ObservedAt.UTC(), ExpiresAt: evidence.ExpiresAt.UTC(), CAItemID: endpoint.CAItemID, CAItemVersion: endpoint.CAItemVersion}
 	// Freshness timestamps are rechecked, but routine observations of the same
 	// installed grant do not change the inventory identity being signed.
 	binding, _ := json.Marshal([]any{tenant, server.ID, server.Generation, tuple.Host, tuple.Port, tuple.ResolvedAddress, tuple.HostPublicKey, principal, tuple.CAItemID, tuple.CAItemVersion})
 	digest := sha256.Sum256(binding)
 	tuple.TargetDigest = hex.EncodeToString(digest[:])
-	operationID := body.OperationID
-	if body.Phase == "start" {
-		if !observeDigestPattern.MatchString(body.CommandSHA256) || operationID != "" {
-			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
-			return
-		}
-		operationID = uuid.NewString()
-	} else if body.TargetDigest != tuple.TargetDigest {
-		writeServerAccessRefusal(w, http.StatusConflict, "target_generation_changed")
-		return
-	}
-	details := map[string]any{}
-	if body.Phase == "start" {
-		details = map[string]any{"profile": tuple.ObserveProfile, "principal": principal, "host": tuple.Host, "port": tuple.Port, "host_key_fingerprint": tuple.HostKeyFingerprint, "server_generation": tuple.ServerGeneration, "command_sha256": body.CommandSHA256, "resolved_address": tuple.ResolvedAddress, "ca_item_id": tuple.CAItemID, "ca_item_version": tuple.CAItemVersion}
-	}
-	if body.Phase == "signed" {
-		details = map[string]any{"signing_operation_id": body.SigningOperationID, "certificate_serial": body.CertificateSerial}
-	}
-	if _, err := receipts.ObserveSession(request.Context(), controlplane.ObserveSessionRequest{TenantID: tenant, ServerID: server.ID, StackID: server.StackID, Owner: owner, Agent: body.Agent, OperationID: operationID, Phase: body.Phase, TargetDigest: tuple.TargetDigest, Details: details}); err != nil {
-		writeServerAccessRefusal(w, http.StatusConflict, "observe_session_refused")
-		return
-	}
-	tuple.OperationID = operationID
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(tuple)
+	return tuple, true
+}
+
+// pinnedAgentHostKey reports one raw Ed25519 key line that the fingerprint names.
+func pinnedAgentHostKey(line, fingerprint string) bool {
+	key, comment, options, rest, err := ssh.ParseAuthorizedKey([]byte(line))
+	return err == nil && len(options) == 0 && comment == "" && len(rest) == 0 && key.Type() == ssh.KeyAlgoED25519 && ssh.FingerprintSHA256(key) == fingerprint
+}
+
+// validAgentCommandReceipt admits a command only when it is what the digest
+// names. A digest alone starts nothing, because its receipt would show nothing.
+func validAgentCommandReceipt(command, digest string) bool {
+	sum := sha256.Sum256([]byte(command))
+	return strings.TrimSpace(command) != "" && len(command) <= maxAgentCommand && !strings.ContainsRune(command, 0) && hex.EncodeToString(sum[:]) == digest
 }
 
 // resolveServerAddress resolves the host the inventory produced and returns the

@@ -101,7 +101,7 @@
     </div>
 
     {#snippet footer()}
-      <span class="mr-auto text-sm text-muted-foreground">
+      <span class="me-auto text-sm text-muted-foreground">
         {trParts("ui.shortcuts.pressToShow")[0]}<kbd
           class="px-1.5 py-0.5 bg-muted rounded text-xs font-mono text-foreground border border-border"
           >?</kbd

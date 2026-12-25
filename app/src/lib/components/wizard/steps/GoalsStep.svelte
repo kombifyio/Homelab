@@ -8,7 +8,10 @@
   import { SegmentedControl, Toggle } from "@kombiverselabs/ui/primitives";
   import { SettingsRow, SettingsSection } from "@kombiverselabs/ui/settings";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
-  import type { HomelabAccessFacts } from "#lib/creation/use-case-access.js";
+  import type {
+    HomelabAccessFacts,
+    HouseholdPeople,
+  } from "#lib/creation/use-case-access.js";
   import {
     defaultDashboardSurface,
     STACK_DEFAULT_BOOTSTRAP_LEVEL,
@@ -168,16 +171,30 @@
   let accessFacts = $state<HomelabAccessFacts | null>(null);
   let homelabFacts: Promise<HomelabAccessFacts> | undefined;
   function loadHomelabFacts() {
-    homelabFacts ??= creation
-      .homelabAccess()
-      .catch((): HomelabAccessFacts => ({ saved: {}, people: [] }));
+    homelabFacts ??= creation.homelabAccess().catch((): HomelabAccessFacts => {
+      // A failed read is not remembered: the next one asks again.
+      homelabFacts = undefined;
+      return { saved: {} };
+    });
     return homelabFacts;
   }
   let accessRequested = false;
-  $effect(() => {
-    if (!accessGoal || accessRequested) return;
-    accessRequested = true;
-    const goal = accessGoal;
+  // Unknown until the home server has answered: nobody chooses from a list
+  // that may lack a member it already has.
+  let household = $state<HouseholdPeople | null>(null);
+  function loadAccess(goal: string) {
+    household = null;
+    void creation
+      .householdPeople()
+      .catch(
+        (): HouseholdPeople => ({
+          people: [],
+          notice: tr("ui.people.householdListUnavailableTheHomelab"),
+        }),
+      )
+      .then((known) => {
+        household = known;
+      });
     void loadHomelabFacts().then((facts) => {
         accessFacts = facts;
         // Coming back: the saved decision is the starting point.
@@ -185,6 +202,11 @@
         if (saved && !config.useCaseAccess?.[goal])
           config.useCaseAccess = { ...config.useCaseAccess, [goal]: saved };
       });
+  }
+  $effect(() => {
+    if (!accessGoal || accessRequested) return;
+    accessRequested = true;
+    loadAccess(accessGoal);
   });
   const ownAccess = $derived.by(() => {
     const choice = accessGoal ? config.useCaseAccess?.[accessGoal] : undefined;
@@ -197,7 +219,7 @@
     },
   );
   const accessPeople = $derived.by(() => {
-    const known = accessFacts?.people ?? [];
+    const known = household?.people ?? [];
     const unknown = (ownAccess?.person_refs ?? [])
       .filter((ref) => !known.some((person) => person.ref === ref))
       .map((ref) => ({ ref, name: ref }));
@@ -517,7 +539,7 @@
               {
                 value: "selected",
                 label: tr("layout.addUseCases.access.people.selected"),
-                disabled: accessPeople.length === 0,
+                disabled: !household || accessPeople.length === 0,
               },
             ]}
             onchange={(audience) =>
@@ -526,7 +548,17 @@
               })}
           />
         </div>
-        {#if shownAccess.audience === "selected"}
+        {#if !household}
+          <LoadingNote label={tr("ui.people.signInStatusPending")} />
+        {:else if household.notice}
+          <ErrorCallout
+            tone="warning"
+            message={household.notice}
+            onRetry={() => loadAccess(accessGoal)}
+            testId="use-case-access-people-incomplete"
+          />
+        {/if}
+        {#if household && shownAccess.audience === "selected"}
           <div
             class="access-people"
             role="group"

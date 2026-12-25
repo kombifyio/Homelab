@@ -169,7 +169,7 @@
           <div class="option-slot">
           <button
             type="button"
-            class="foundation-option rounded-lg border border-border bg-card/70 p-4 text-left transition-colors hover:border-primary/60 {config
+            class="foundation-option rounded-lg border border-border bg-card/70 p-4 text-start transition-colors hover:border-primary/60 {config
               .serverProvisioning.stackkitFoundation === foundation.value
               ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
               : ''}"
@@ -227,7 +227,7 @@
           <div class="option-slot">
           <button
             type="button"
-            class="role-option rounded-lg border border-border bg-card/70 p-4 text-left transition-colors hover:border-primary/60 {config
+            class="role-option rounded-lg border border-border bg-card/70 p-4 text-start transition-colors hover:border-primary/60 {config
               .serverProvisioning.nodeRole === role.value
               ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
               : ''}"

@@ -57,7 +57,7 @@ func (h inventoryHandlers) httpRenameServer(e *httpx.Event) error {
 			return writeInventoryHTTPError(e, inventoryServerDisplayNameInvalid())
 		}
 	}
-	result, err := h.app.renameServer(e.Request.Context(), scope, e.Request.PathValue("serverId"), displayName)
+	result, err := h.app.renameServer(e.Request.Context(), h.app.verifyServerOwner(e.Request.Context(), scope, e.Request.PathValue("serverId")), e.Request.PathValue("serverId"), displayName)
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}

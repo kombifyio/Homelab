@@ -124,7 +124,7 @@
   <!-- Step Indicators -->
   {#if !navigationOnly}
     <nav
-      class="min-w-0 flex-1 overflow-x-auto overscroll-contain px-0.5 py-1 sm:px-0"
+      class="@container min-w-0 flex-1 overflow-x-auto overscroll-contain px-0.5 py-1 sm:px-0"
       aria-label={tr("wizard.stepper.label")}
     >
       <ol class="flex w-max min-w-full items-center justify-start gap-1 sm:justify-center sm:gap-2">
@@ -167,7 +167,7 @@
             {/if}
             {#if idx < steps.length - 1}
               <span
-                class="h-0.5 w-4 shrink-0 sm:w-8 {currentStep > step.id
+                class="h-0.5 w-4 shrink-0 @2xl:w-8 {currentStep > step.id
                   ? 'bg-primary'
                   : 'bg-muted'}"
                 aria-hidden="true"
@@ -200,12 +200,13 @@
     >
       {step.id}
     </span>
-    <!-- Phones show the name of the current step and keep the others
-         available to assistive technology; wider screens show all. -->
+    <!-- A narrow bar (a phone, or the settings beside their list) shows the name
+         of the current step and keeps the others available to assistive
+         technology; a wider one shows all. -->
     <span
       class="text-sm {state === 'current'
         ? 'max-w-[8rem] truncate font-medium sm:max-w-none'
-        : 'sr-only sm:not-sr-only'} {!disabledReason && currentStep >= step.id
+        : 'sr-only @2xl:not-sr-only'} {!disabledReason && currentStep >= step.id
         ? 'text-foreground'
         : 'text-muted-foreground'}"
     >

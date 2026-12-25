@@ -64,9 +64,10 @@ paths:
       tags: [DomainRouting]
       summary: Delegate a Cloud-managed domain to one exact stack runtime
       description: >-
-        Cloud-only compatibility delegate for the canonical stack-routing
-        application service. The signed token supplies tenant and owner authority;
-        the request must identify the exact stack, server, and managed RuntimeLease.
+        Cloud-only delegate for the canonical stack-routing application service.
+        The signed token supplies tenant and owner authority; the request must
+        identify the exact stack, server, and managed RuntimeLease, as read from
+        domain-target.
         Homelab persists a revisioned routing overlay and never auto-selects a
         stack/server or creates a provider VM. A 202 result includes the real deploy
         job selected for the exact active foundation lease; applied remains false
@@ -119,7 +120,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
         "409":
-          description: Idempotency-Key was already used for a different request.
+          description: >-
+            Idempotency-Key was already used for a different request, another
+            rollout or change is unfinished, or the home keeps the address it was
+            set up with (reason_code=home_address_fixed).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
@@ -139,53 +143,57 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
 
-  /api/internal/stacks/{stack_id}/ingress:
+  /api/internal/stacks/domain-target:
     get:
-      operationId: getInternalStackIngress
+      operationId: findInternalStackDomainTarget
       tags: [DomainRouting]
-      summary: Resolve ingress for one exact stack/server/lease tuple
+      summary: Name the owner's home for one domain
       description: >-
-        Read-only Cloud reconciliation surface. The target tuple is mandatory and
-        is validated against active RuntimeLease authority; Homelab never falls
-        back to the first approved worker or another stack server.
+        Read-only. The signed token supplies tenant and owner. The answer is the
+        exact stack, server and lease that domain-attach requires, the routing
+        revision and rollout the attach acts on, and the IPv4 the domain has to
+        point at. Only a home with exactly one active managed main server counts.
+        Homelab never picks one of several homes, and never names a home whose
+        address is fixed at another domain. The same read tells Cloud later
+        whether a connected domain still stands.
       security:
         - cloudServiceBearer: []
       parameters:
-        - name: stack_id
-          in: path
-          required: true
-          schema: { type: string, minLength: 1 }
-        - name: server_id
-          in: query
-          required: true
-          schema: { type: string, minLength: 1 }
-        - name: lease_id
+        - name: domain
           in: query
           required: true
           schema: { type: string, minLength: 1 }
       responses:
         "200":
-          description: Exact target ingress address is available.
+          description: The owner's home for the domain.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/InternalIngressSuccess" }
+              schema: { $ref: "#/components/schemas/InternalDomainTargetSuccess" }
         "403":
-          description: Invalid service identity or wrong stack owner.
+          description: Invalid Cloud service identity.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
         "404":
-          description: Exact target is missing or its IPv4 ingress is still pending (reason_code=ingress_ipv4_pending).
+          description: No home with an active managed main server yet (reason_code=home_pending).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "409":
+          description: >-
+            Several homes could take the domain (reason_code=home_choice_required),
+            or the home keeps the address it was set up with
+            (reason_code=home_address_fixed).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
         "422":
-          description: Exact target query is incomplete or invalid.
+          description: Tenant authority or domain is invalid.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
         "503":
-          description: RuntimeLease authority is unavailable.
+          description: Stack, routing or RuntimeLease authority is unavailable.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
@@ -335,8 +343,9 @@ paths:
       tags: [RuntimeSummary]
       summary: Read the signed caller owner's backup facts per server
       description: >-
-        Private Cloud monitoring read. `state` is the Guard-observed freshness
-        of the newest snapshot (it never proves a restore works; see
+        Private Cloud monitoring read. `homes` is Homelab's verdict about each
+        whole home; Cloud shows it and judges nothing itself. `state` is the
+        Guard-observed freshness of the newest snapshot (it never proves a restore works; see
         `restore_drill`). `offsite_stored_bytes` is the measured size of the
         stack's whole off-site repository, not of one run. `recent` lists the
         newest backup run outcome per UTC day for the last days that had a run;
@@ -1458,12 +1467,75 @@ components:
                         exposure: { type: string, enum: ["local", "lan", "remote-private", "public"] }
                         exposed_state: { type: string, enum: ["present", "missing", "unknown", "stale"] }
                         desired: { type: boolean }
+    HomeProtection:
+      type: object
+      description: The verdict about one whole home. Homelab alone makes it; a client only shows it.
+      required: [home_id, name, state, action_required, reasons, remote_copy, data]
+      properties:
+        home_id: { type: string }
+        name: { type: string }
+        state:
+          type: string
+          enum: [protected, incomplete, unknown, setting_up]
+          description: >-
+            protected: everything was read, is current and works. incomplete: at
+            least one thing is missing and `reasons` names every one. unknown:
+            nothing is known to be missing, but something could not be read; never
+            say protected then. setting_up: the home is still being set up or is
+            coming back on another server, which says nothing about its protection.
+            A server that is switched off changes nothing while its last backup,
+            restore test and copy are recent enough; `server_off` comes only when
+            one of them is too old or was never known.
+        action_required: { type: boolean, description: At least one reason is for a person to settle. }
+        reasons:
+          type: array
+          description: The most important first; empty only for a protected home.
+          items:
+            type: object
+            required: [code, handled_by]
+            properties:
+              code:
+                type: string
+                enum: [setup_running, home_restore_running, server_missing, server_off, backup_blocked, backup_missing, backup_failed, backup_overdue, recovery_key_missing, remote_copy_missing, remote_copy_failed, remote_copy_overdue, drive_disconnected, drive_copy_overdue, photos_not_backed_up, restore_test_failed, restore_test_overdue, restore_test_no_room, restore_test_server_off, restore_test_missing, restore_test_not_available, backup_unknown, restore_test_unknown, photos_unknown, remote_copy_unknown]
+              handled_by: { type: string, enum: [person, kombify], description: Who settles it. For kombify nobody has to do anything. }
+              server_id: { type: string }
+              server_name: { type: string }
+              since: { type: string, format: date-time }
+        last_backup_at: { type: string, format: date-time, description: Newest backup on the server; with two servers the older one. Absent when one has none. }
+        last_restore_test_at: { type: string, format: date-time, description: Newest restore test whose receipt was verified; with two servers the older one. Absent when one has none. }
+        next_restore_test_at: { type: string, format: date-time, description: The night in which Homelab repeats the restore test by itself. }
+        remote_copy:
+          type: object
+          description: The copy the plan includes. not_included is a fact about the plan and no gap in the protection.
+          required: [state]
+          properties:
+            state: { type: string, enum: [not_included, pending, running, present, paused, ending, unknown] }
+            last_copy_at: { type: string, format: date-time }
+            age_seconds: { type: integer }
+            kept_until: { type: string, format: date-time }
+        data:
+          type: array
+          description: One entry per kind of data and server, only where a record exists.
+          items:
+            type: object
+            required: [kind, server_id]
+            properties:
+              kind: { type: string, enum: [photos, settings_and_keys] }
+              server_id: { type: string }
+              app: { type: string }
+              backup: { type: string, enum: [included, excluded, unknown] }
+              restore_test: { type: string }
+              remote_copy_at: { type: string, format: date-time }
     RuntimeBackups:
       allOf:
         - $ref: "#/components/schemas/RuntimeMonitoringEnvelope"
         - type: object
           required: [servers]
           properties:
+            homes:
+              type: array
+              description: One verdict per home of the reader. Absent for a household member, for another delegated reader, with `server_id`, and when the facts could not be read; a home without a verdict is never to be called protected.
+              items: { $ref: "#/components/schemas/HomeProtection" }
             servers:
               type: array
               items:
@@ -1844,7 +1916,7 @@ components:
               resets_at: { type: "null" }
     InternalDomainAttachRequest:
       type: object
-      required: [stack_id, server_id, lease_id, domain, cf_zone_id, dns_provider, source]
+      required: [stack_id, server_id, lease_id, domain, dns_provider, source]
       additionalProperties: false
       properties:
         stack_id:
@@ -1863,7 +1935,7 @@ components:
         cf_zone_id:
           type: string
           minLength: 1
-          description: Non-secret Cloudflare zone reference required by this Cloud compatibility delegate.
+          description: Non-secret Cloudflare zone reference; required when dns_provider is cloudflare.
         dns_provider:
           type: string
           minLength: 1
@@ -1953,19 +2025,32 @@ components:
             reason_code: { type: string }
         idempotent_replay: { type: boolean }
 
-    InternalIngressSuccess:
+    InternalDomainTargetSuccess:
       type: object
       required: [data, meta]
       properties:
         data:
           type: object
-          required: [ingress_ip, address, stack_id, server_id, lease_id]
+          required: [stack_id, server_id, lease_id, ingress_ip, revision, rollout_status, rollout_job_id]
           properties:
-            ingress_ip: { type: string }
-            address: { type: string }
             stack_id: { type: string }
             server_id: { type: string }
             lease_id: { type: string }
+            ingress_ip:
+              type: string
+              description: IPv4 of the home's main server; empty until it has one.
+            revision:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Current routing revision for If-Match; 0 before the first routing.
+            rollout_status:
+              type: string
+              enum: ["", not_requested, pending, completed, failed]
+              description: Rollout state of the current routing revision; empty before the first routing.
+            rollout_job_id:
+              type: string
+              description: Rollout of the current routing revision; empty when there is none.
         meta:
           $ref: "#/components/schemas/HTTPResponseMeta"
 

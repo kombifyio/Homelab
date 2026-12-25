@@ -65,7 +65,9 @@
     type CreationStepKey,
   } from "#lib/creation/core/index.js";
   import { CreationFrame } from "#lib/creation/frame.svelte.js";
+  import HomeAddressConfirm from "./HomeAddressConfirm.svelte";
   import RemoteAddressPrompt from "./RemoteAddressPrompt.svelte";
+  import { getHomeAddress } from "#lib/api/server-home-address.js";
   import { CREATION_MODULES } from "#lib/creation/modules.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import WizardHintZone from "./WizardHintZone.svelte";
@@ -127,6 +129,8 @@
     nodeAlternative?: Snippet;
     /** The person's existing servers, offered on the Server step. */
     homelab?: HomelabServerSelection;
+    /** The connected server a new homelab is set up on, when it is known. */
+    targetServerId?: string;
   }
 
   let {
@@ -145,6 +149,7 @@
     nodeOptions,
     nodeAlternative,
     homelab,
+    targetServerId,
   }: Props = $props();
 
   // Inside the embedded module the host owns the page around this frame: its
@@ -206,6 +211,9 @@
     },
     get homelab() {
       return homelab;
+    },
+    get targetServerId() {
+      return targetServerId;
     },
   });
   const session = frame.session;
@@ -521,12 +529,50 @@
     frame.attempted = false;
   }
 
+  async function openAccessStep() {
+    session.open("access");
+    writeStep("access", false);
+    frame.attempted = false;
+    await revealStep();
+  }
+
   // The address question at Create, shown until it is answered.
   let addressAsked = $state(false);
+  let ownDomainAsked = $state(false);
   let addressPrompt = $state<HTMLDivElement>();
   const showsAddressPrompt = $derived(
-    addressAsked && frame.remoteAccessNeedsAddress,
+    ownDomainAsked || (addressAsked && frame.remoteAccessNeedsAddress),
   );
+  // A homelab without kombify Cloud gets its own kombify.me address before it
+  // is created: Create opens the question, the click in the mail answers it.
+  let homeAddressAsked = $state(false);
+  let homeAddressConfirmedFor = $state("");
+  const showsHomeAddress = $derived(
+    homeAddressAsked &&
+      frame.homeAddressServer !== "" &&
+      homeAddressConfirmedFor !== frame.homeAddressServer,
+  );
+  // An open request goes on where it was left, also after the program was
+  // closed: the server knows it, the wizard asks it once on its last step.
+  let homeAddressLookedFor = "";
+  $effect(() => {
+    const server = frame.homeAddressServer;
+    if (
+      !server ||
+      frame.current !== frame.lastStep ||
+      homeAddressAsked ||
+      isDeploying ||
+      homeAddressLookedFor === server
+    )
+      return;
+    homeAddressLookedFor = server;
+    void getHomeAddress(server)
+      .then((answer) => {
+        if (answer.state === "waiting" && frame.homeAddressServer === server)
+          homeAddressAsked = true;
+      })
+      .catch(() => undefined);
+  });
   async function revealAddressPrompt() {
     await tick();
     addressPrompt?.focus({ preventScroll: true });
@@ -580,6 +626,14 @@
     // kombify VPS: ask here, before the run is refused for it.
     if (frame.remoteAccessNeedsAddress) {
       addressAsked = true;
+      await revealAddressPrompt();
+      return false;
+    }
+    if (
+      frame.homeAddressServer &&
+      homeAddressConfirmedFor !== frame.homeAddressServer
+    ) {
+      homeAddressAsked = true;
       await revealAddressPrompt();
       return false;
     }
@@ -810,6 +864,46 @@
       </div>
     {/if}
   </div>
+  {#if showsHomeAddress}
+    <div
+      bind:this={addressPrompt}
+      tabindex="-1"
+      class="mx-auto w-full min-w-0 scroll-mt-6 outline-none {hosted
+        ? 'mt-3 shrink-0'
+        : 'mt-8'} {frame.current === 'goals' || frame.current === 'server'
+        ? ''
+        : 'max-w-4xl'}"
+    >
+      {#key frame.homeAddressServer}
+        <HomeAddressConfirm
+          serverId={frame.homeAddressServer}
+          homelabName={frame.config.name}
+          email={frame.homeAddressEmail}
+          disabled={isDeploying}
+          onConfirmed={(email) => {
+            frame.config.network.homeAddressEmail = email;
+            homeAddressConfirmedFor = frame.homeAddressServer;
+            homeAddressAsked = false;
+            void handleCreate();
+          }}
+          onEmail={frame.useOwnerEmail}
+          onHomeOnly={() => {
+            frame.useHomeAccessOnly();
+            homeAddressAsked = false;
+            void handleCreate();
+          }}
+          onOwnDomain={() => {
+            homeAddressAsked = false;
+            if (frame.process.inactive.access) {
+              // This flow has no access step: the field appears right here.
+              ownDomainAsked = true;
+              void revealAddressPrompt();
+            } else void openAccessStep();
+          }}
+        />
+      {/key}
+    </div>
+  {/if}
   {#if showsAddressPrompt}
     <div
       bind:this={addressPrompt}
@@ -824,14 +918,22 @@
         domain={frame.config.network.domainBase ?? ""}
         disabled={isDeploying}
         homeOnly={frame.homeAccessOnlyAvailable}
+        chosen={ownDomainAsked}
+        onConnectServer={!ownDomainAsked &&
+        frame.managedAddressAvailable &&
+        !process.inactive.server
+          ? openServerStep
+          : undefined}
         onDomain={(domain) => {
           frame.useRemoteAddress(domain);
           addressAsked = false;
+          ownDomainAsked = false;
           void handleCreate();
         }}
         onHomeOnly={() => {
           frame.useHomeAccessOnly();
           addressAsked = false;
+          ownDomainAsked = false;
           void handleCreate();
         }}
       />

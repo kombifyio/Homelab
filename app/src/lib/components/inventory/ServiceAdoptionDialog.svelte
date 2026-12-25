@@ -3,6 +3,9 @@
   import { AlertTriangle, Info } from "@lucide/svelte";
   import { tr, type MessageKey } from "#lib/i18n.svelte.js";
   import Modal from "#lib/components/Modal.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
+  import { homeChangeRefusalText } from "#lib/api/errors.js";
   import Button from "#lib/components/ui/Button.svelte";
   import { getJob } from "#lib/api/jobs.js";
   import {
@@ -43,6 +46,9 @@
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
   }
+  function failureText(cause: unknown): string {
+    return homeChangeRefusalText(cause) ?? tr("ui.services.adoptionFailed");
+  }
   async function prepare() {
     busy = true;
     try {
@@ -53,8 +59,8 @@
         plan = await readApplicationAdoption(service.id, jobId);
         phase = "review";
       }
-    } catch {
-      error = tr("ui.services.adoptionFailed");
+    } catch (cause) {
+      error = failureText(cause);
     } finally {
       busy = false;
     }
@@ -72,8 +78,8 @@
         await onComplete();
         if (active) phase = "verified";
       }
-    } catch {
-      error = tr("ui.services.adoptionFailed");
+    } catch (cause) {
+      error = failureText(cause);
     } finally {
       busy = false;
     }
@@ -95,6 +101,8 @@
   }
 
   onMount(() => {
+    // Nothing is prepared for a change this account cannot make.
+    if ($homeChangesRefused) return;
     if (!release) void prepare();
     else phase = "review";
     return () => {
@@ -196,6 +204,7 @@
     {#if busy && phase !== "verified"}<p role="status">
         {tr("ui.services.adoptionChecking")} ({phase})
       </p>{/if}
+    <HomeChangeNote />
     {#if error}<p class="text-sm text-destructive" role="alert">{error}</p>{/if}
     {#if phase === "verified"}<p role="status">
         {release
@@ -207,7 +216,7 @@
     <Button variant="secondary" onclick={onClose}
       >{tr("ui.importExportModal.cancel")}</Button
     >
-    {#if phase === "review" && !error}<Button
+    {#if phase === "review" && !error && !$homeChangesRefused}<Button
         variant="primary"
         onclick={execute}
         disabled={busy}

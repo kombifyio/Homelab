@@ -72,7 +72,9 @@ const ownedAttemptLegacy = `
    'workload_ref',c.workload_ref,'application_digest',c.target_index_digest)`
 
 // ApplicationHolds returns the latest outstanding attempts. Uncertain results
-// are shown first and are never eligible for an owner release.
+// are shown first and are never eligible for an owner release. An attempt that
+// did not start (not_started) needs none: the owner starts the update, and a
+// later one that succeeded ends the entry.
 func (store PostgresStore) ApplicationHolds(ctx context.Context, scope HoldScope) ([]ApplicationHold, error) {
 	owner := scope.owner(ctx)
 	if store.DB == nil || owner == "" {
@@ -88,6 +90,12 @@ func (store PostgresStore) ApplicationHolds(ctx context.Context, scope HoldScope
 	rows, err := tx.QueryContext(ctx, `SELECT id,target_index_digest,target_version,status FROM (
   SELECT c.id AS id,c.target_index_digest AS target_index_digest,c.target_version AS target_version,c.status AS status,c.created_at AS created_at`+ownedAttempt+`
   AND c.hold_cleared_at IS NULL AND c.status IN ('outcome_unknown','rolled_back','rollback_failed')
+  UNION ALL
+  SELECT c.id,c.target_index_digest,c.target_version,'not_started',c.created_at`+ownedAttempt+`
+  AND `+dataNotSaved+` AND NOT EXISTS (
+   SELECT 1 FROM jobs later WHERE later.tenant_id=c.tenant_id AND later.stack_id=j.stack_id AND later.type='stackkit_lifecycle'
+    AND later.created_at>c.created_at AND later.payload_json->>'service_id'=v.id
+    AND later.result_json#>>'{application_update_outcome,result}'='updated')
   UNION ALL
   SELECT c.id,c.target_index_digest,COALESCE(j.payload_json->>'application_version',''),c.status,c.created_at`+ownedAttemptLegacy+`
   AND c.hold_cleared_at IS NULL AND c.status IN ('outcome_unknown','rolled_back','rollback_failed')

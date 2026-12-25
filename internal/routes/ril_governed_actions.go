@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/denial"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardreach"
@@ -44,7 +45,10 @@ type GovernedActionRouteConfig struct {
 	Servers interface {
 		GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
 	}
-	Now func() time.Time
+	// HomeUpdates tells an update that brings a security fix from every
+	// other one; nil knows none.
+	HomeUpdates homeUpdatesWithoutPlan
+	Now         func() time.Time
 	// Background turns the request's context into Homelab system work, so
 	// an executor-bound execution outlives a cancelled request (an update runs
 	// up to its rollback budget) instead of recording a false failure while
@@ -88,6 +92,10 @@ func (h governedActionHandler) create(e *httpx.Event) error {
 	var body createGovernedActionRequest
 	if decodeErr := decodeGovernedActionJSON(e, &body); decodeErr != nil {
 		return writeGovernedActionError(e, decodeErr)
+	}
+	if body.Action.UndoOf != "" {
+		// Only the undo route records what a card undoes.
+		return writeGovernedActionError(e, errGovernedActionRequest)
 	}
 	// An agent creates an executor-bound card through its exact connector
 	// binding for this card (execute requires that binding to carry the
@@ -195,7 +203,7 @@ func (h governedActionHandler) requestDecision(e *httpx.Event) error {
 	if err != nil {
 		return writeGovernedActionError(e, err)
 	}
-	if err = authorizeOwnerServerOperate(e.Request.Context(), h.config.Policy, h.config.Servers, scope, card.ServerID); err != nil {
+	if err = h.authorizeCard(e.Request.Context(), scope, card); err != nil {
 		return writeGovernedActionError(e, err)
 	}
 	result, err := h.config.DecisionAuthority.RILAuthority(e.Request.Context(), scope.ownerID, scope.tenantID, "prepare", cardID, "", "", "")
@@ -203,6 +211,21 @@ func (h governedActionHandler) requestDecision(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Decision authority unavailable", nil)
 	}
 	return httpx.Success(e, http.StatusAccepted, result)
+}
+
+// authorizeCard is the owner gate of one card. A backup of the server
+// (workspace D-2026-12-21-17) and an update of the home that brings a security
+// fix for this server are part of no plan.
+func (h governedActionHandler) authorizeCard(ctx context.Context, scope inventoryScope, card *actions.GovernedCard) error {
+	switch card.Template.Primitive.ID {
+	case serviceActionPrimitives[serviceActionBackup], "check-backup":
+		return authorizeOwnerServerWithoutPlan(ctx, h.config.Policy, h.config.Servers, scope, card.ServerID)
+	case serviceActionPrimitives[serviceActionUpdate]:
+		if homeUpdateWithoutPlan(ctx, h.config.HomeUpdates, h.config.Servers, scope.tenantID, scope.ownerID, card.ServerID) {
+			return authorizeOwnerServerWithoutPlan(ctx, h.config.Policy, h.config.Servers, scope, card.ServerID)
+		}
+	}
+	return authorizeOwnerServerOperate(ctx, h.config.Policy, h.config.Servers, scope, card.ServerID)
 }
 
 type actionDecisionRequest struct {
@@ -269,7 +292,7 @@ func (h governedActionHandler) execute(e *httpx.Event) error {
 	if err != nil {
 		return writeGovernedActionError(e, err)
 	}
-	if err := authorizeOwnerServerOperate(e.Request.Context(), h.config.Policy, h.config.Servers, scope, card.ServerID); err != nil {
+	if err = h.authorizeCard(e.Request.Context(), scope, card); err != nil {
 		return writeGovernedActionError(e, err)
 	}
 	var body executeGovernedActionRequest
@@ -364,6 +387,9 @@ func writeGovernedActionError(e *httpx.Event, err error) error {
 	default:
 		if _, ok := err.(*inventoryError); ok {
 			return writeInventoryHTTPError(e, err)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		// The answer stays generic; the log names what actually failed.
 		httpx.RecordDependencyFailure(e, "ril.governed_action", err)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -990,7 +991,7 @@ func inventoryWorker(authCtx runtimeAgentAuthContext, req workerInventoryRequest
 		worker.Approved = strings.TrimSpace(authCtx.StackID) != ""
 	}
 	if req.RuntimeConvergence != nil {
-		worker.Resources = mergeAnyMaps(worker.Resources, map[string]any{"runtime_convergence": runtimeconvergence.Map(*req.RuntimeConvergence)})
+		worker.Resources = mergeAnyMaps(worker.Resources, installedStackKitsResources(worker.Resources, *req.RuntimeConvergence))
 	}
 	if worker.Approved {
 		worker.Status = workerRuntimeStatusConnected
@@ -1652,6 +1653,23 @@ func inventoryServices(services []workerInventoryService) []map[string]any {
 func boundedInternalServiceAddress(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > 512 || strings.ContainsAny(value, "\r\n\t@") {
+		return ""
+	}
+	return value
+}
+
+// personServiceAddress leaves out an address that only containers resolve: a
+// host without a dot is the name of a container on its own network, and no
+// browser of a person ever reaches http://cloudreve:5212. Guard reports the
+// published ports of a server with its IP address.
+func personServiceAddress(value string) string {
+	value = boundedInternalServiceAddress(value)
+	raw := value
+	if !strings.Contains(raw, "://") {
+		raw = "//" + raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.ContainsAny(parsed.Hostname(), ".:") {
 		return ""
 	}
 	return value

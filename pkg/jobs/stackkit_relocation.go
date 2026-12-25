@@ -366,9 +366,11 @@ func runWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfig, job
 		}
 		return NewPermanentError(err)
 	}
-	if version := release.Receipt().Version; !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWorkloadRelocationRelease) {
-		outcome["reason_code"] = "stackkits_release_too_old"
-		return finish(&aiProviderConfigError{fmt.Errorf("moving workloads needs StackKits %s or newer; this installation pins %s", stackkitcommand.MinWorkloadRelocationRelease, version)})
+	for _, node := range []WorkloadRelocationNode{req.Source, req.Destination} {
+		if version := AddressedStackKitVersion(ctx, req.TenantID, node.AgentID, release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWorkloadRelocationRelease) {
+			outcome["reason_code"] = "stackkits_release_too_old"
+			return finish(&aiProviderConfigError{fmt.Errorf("moving workloads needs StackKits %s or newer on both servers; one runs %s", stackkitcommand.MinWorkloadRelocationRelease, version)})
+		}
 	}
 
 	// 1. The move's transfer secret reaches both nodes through the Wallet.

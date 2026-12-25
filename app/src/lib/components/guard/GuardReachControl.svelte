@@ -3,6 +3,8 @@
   import { tr } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { parseApiError } from "#lib/api/errors.js";
   import { readIncidentEnvelope } from "#lib/support/incident-envelope.js";
   import {
@@ -241,6 +243,8 @@
           {tr("guard.reach.publish.disable")}
         </Button>
       </div>
+    {:else if $homeChangesRefused}
+      <HomeChangeNote class="mt-3" />
     {:else}
       <form
         class="mt-3 flex flex-wrap items-end gap-3"

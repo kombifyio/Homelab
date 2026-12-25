@@ -46,6 +46,12 @@
   const backHref = $derived(
     windowsClient ? "/client/onboarding?client=windows" : "/login",
   );
+  // Homelab on a server runs in the container of the self-run guide.
+  const bootstrapCommand = $derived(
+    windowsClient
+      ? "homelab owner bootstrap"
+      : "docker compose exec --user 10001:10001 homelab /app/homelab owner bootstrap",
+  );
   const operatorEntryPath = "/dashboard";
 
   function openOperatorUi() {
@@ -83,6 +89,18 @@
     loading = false;
   });
 
+  function enterAsOwner(email: string) {
+    signedInEmail = email;
+    bootstrapPassword = "";
+    saved = true;
+    openOperatorUi();
+  }
+
+  function showExistingOwnerSignIn(email: string) {
+    setupAvailable = false;
+    existingOwnerEmail = email;
+  }
+
   async function saveLocalSetup() {
     if (!canSubmit || submitting) return;
 
@@ -99,15 +117,33 @@
       });
       const ok = await authStore.loginWithPassword(email, adminPassword);
       if (!ok) {
-        error = authStore.error || tr("ui.clientLocal.localOwnerWasCreatedBut");
+        // The owner exists now, so what is left to do is the sign-in.
+        showExistingOwnerSignIn(email);
+        error = tr("ui.clientLocal.localOwnerWasCreatedBut");
         return;
       }
-      signedInEmail = email;
-      bootstrapPassword = "";
-      saved = true;
-      openOperatorUi();
+      enterAsOwner(email);
     } catch (err) {
       const parsed = parseApiError(err);
+      const email = adminEmail.trim();
+      // An earlier attempt may have created this owner although its answer
+      // never arrived. Refused input (400) or a wrong bootstrap password (401)
+      // created nothing.
+      if (parsed.status !== 400 && parsed.status !== 401) {
+        if (await authStore.loginWithPassword(email, adminPassword)) {
+          enterAsOwner(email);
+          return;
+        }
+        if (parsed.status === 403) {
+          // Somebody else's setup: the sign-in form says it is configured.
+          showExistingOwnerSignIn(email);
+          return;
+        }
+      }
+      if (parsed.status === 401) {
+        error = tr("ui.clientLocal.bootstrapPasswordWrong");
+        return;
+      }
       error =
         parsed.fieldErrors.email?.message ||
         parsed.fieldErrors.password?.message ||
@@ -286,7 +322,7 @@
             </div>
             <p class="mb-5 text-sm leading-6 text-muted-foreground">
               {tr("ui.clientLocal.bootstrapGuidance", {
-                command: "homelab owner bootstrap",
+                command: bootstrapCommand,
               })}
             </p>
             <label

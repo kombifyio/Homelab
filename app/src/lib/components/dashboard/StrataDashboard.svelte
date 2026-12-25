@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { tr, formatDateTime } from "#lib/i18n.svelte.js";
+  import {
+    tr,
+    formatDateTime,
+    formatPercent,
+    stateLabel,
+  } from "#lib/i18n.svelte.js";
   import { onMount, type Snippet } from "svelte";
   import { portal } from "@kombiverselabs/ui/shell";
 
@@ -178,12 +183,12 @@
   /** Tooltip rows for the load rings, in ring order, outside in. */
   const gaugeRows = (node: NodeView) =>
     [
-      { key: "cpu", label: "CPU", ring: tr("ui.strataDashboard.outerRing"), meaning: "processor load", percent: node.cpu, color: toneVar[meterTone(node.cpu)] },
-      { key: "ram", label: "Memory", ring: tr("ui.strataDashboard.middleRing"), meaning: "RAM in use", percent: node.ram, color: "var(--color-info)" },
-      { key: "disk", label: "Disk", ring: tr("ui.strataDashboard.innerRing"), meaning: "storage used", percent: node.disk, color: toneVar[meterTone(node.disk)] },
+      { key: "cpu", label: "CPU", ring: tr("ui.strataDashboard.outerRing"), meaning: tr("ui.strataDashboard.processorLoad"), percent: node.cpu, color: toneVar[meterTone(node.cpu)] },
+      { key: "ram", label: tr("ui.stacksIdServersServerId.memory"), ring: tr("ui.strataDashboard.middleRing"), meaning: tr("ui.strataDashboard.memoryInUse"), percent: node.ram, color: "var(--color-info)" },
+      { key: "disk", label: tr("ui.stacksIdServersServerId.disk"), ring: tr("ui.strataDashboard.innerRing"), meaning: tr("ui.strataDashboard.storageUsed"), percent: node.disk, color: toneVar[meterTone(node.disk)] },
     ].map((row) => ({
       ...row,
-      value: row.percent === null ? "not reported" : `${Math.round(row.percent)} %`,
+      value: row.percent === null ? tr("ui.time.notReported") : formatPercent(row.percent),
     }));
   const nodeFacts = (node: NodeView) =>
     [...new Set([node.role, node.kit, node.placement].filter(Boolean))];
@@ -284,10 +289,12 @@
   );
   const deviceNote = $derived(
     devices.state === "ready"
-      ? `${devices.items.filter((item) => item.online).length} online`
+      ? tr("ui.homelab.onlineCount", {
+          count: devices.items.filter((item) => item.online).length,
+        })
       : devices.state === "loading"
-        ? "loading"
-        : "not available",
+        ? tr("common.loading")
+        : stateLabel("unavailable"),
   );
   /** One lamp per Node / device: lit when connected or online. */
   const statCells = $derived<
@@ -376,10 +383,10 @@
       {@const add = quickActions?.[stat.key] ?? []}
       <div
         class="strata-stat flex min-w-0 flex-col gap-1 {index % 2 === 1
-          ? 'border-l border-border/70 pl-3 @2xl:pl-5'
+          ? 'border-s border-border/70 ps-3 @2xl:ps-5'
           : index > 0
-            ? '@md:border-l @md:border-border/70 @md:pl-3 @2xl:pl-5'
-            : ''} {index < statCells.length - 1 ? 'pr-3 @2xl:pr-5' : ''}"
+            ? '@md:border-s @md:border-border/70 @md:ps-3 @2xl:ps-5'
+            : ''} {index < statCells.length - 1 ? 'pe-3 @2xl:pe-5' : ''}"
         data-testid="strata-stat"
         data-stat={stat.key}
       >
@@ -561,7 +568,7 @@
                 <!-- The status has a line of its own, so the name keeps the
                      full width of the column at every screen size. -->
                 <span
-                  class="truncate pl-6 font-mono text-[10.5px]"
+                  class="truncate ps-6 font-mono text-[10.5px]"
                   style={`color:${tone}`}
                   title={status.detail}
                   data-testid="strata-band-status"
@@ -570,7 +577,7 @@
                   <span class="sr-only">({status.detail})</span>
                 </span>
                 <span
-                  class="truncate pl-6 text-xs text-muted-foreground"
+                  class="truncate ps-6 text-xs text-muted-foreground"
                   title={[nodeFacts(node).join(" · "), address]
                     .filter(Boolean)
                     .join(" · ")}
@@ -668,7 +675,7 @@
                     class="absolute top-0 right-0 max-w-[70%] truncate rounded bg-background/70 px-1.5 font-mono text-[11px] text-warning"
                     data-testid="strata-rollout"
                   >
-                    {rollout.label} · {rollout.progress}%
+                    {rollout.label} · {formatPercent(rollout.progress)}
                   </span>
                 {/if}
                 {#each beads.slice(0, fit.shown) as service, index (service.id)}

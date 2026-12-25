@@ -90,7 +90,10 @@ func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Cont
 	// while its StackKits runtime is still being installed.
 	hostRead := command != nil && stackkitcommand.IsGuardHostOperation(command.Operation) &&
 		!stackkitcommand.IsGuardHostMutation(command.Operation)
-	if executor.ready != nil && !hostRead && !executor.ready() {
+	// A server whose installed StackKits is the command's own release runs it
+	// right away: a Guard download that still waits or failed does not concern
+	// the command, and the switch of the Guard waits for running commands.
+	if executor.ready != nil && !hostRead && !executor.ready() && !installedRuntimeMatches(ctx, executor.runtime, command.GetRelease()) {
 		return executor.runtime.FailureResult(command, errors.New("runtime convergence is pending; retry after the Guard reports runtime readiness"))
 	}
 	// An automatic update never waits: StackKits itself says what became of it.

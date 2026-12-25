@@ -59,6 +59,10 @@ type RemoteCopyResult struct {
 	// WaitingForRelease: the StackKits release of the home cannot copy to an
 	// attached store yet. That is no failure; the copy starts with the update.
 	WaitingForRelease bool
+	// WaitingForHome: the Cloud server of a Modern Homelab was asked before its
+	// home server had a store. Nothing was backed up or stopped, and it is no
+	// failure: the first copy of the home server starts the next try.
+	WaitingForHome bool
 	// NothingToCopy: the server runs no application with data yet, as the Cloud
 	// server of a new Modern Homelab. That is no failure; the next night asks again.
 	NothingToCopy bool
@@ -124,6 +128,9 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 	switch {
 	case copyErr == nil:
 		report(copied.State, backup)
+	case errors.Is(copyErr, backupstore.ErrHomeStoreMissing):
+		result.WaitingForHome, copyErr = true, nil
+		report("waiting_for_home", backup)
 	case serverNeedsRelease(copyErr):
 		result.WaitingForRelease, copyErr = true, nil
 		report("waiting_for_release", backup)

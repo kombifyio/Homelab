@@ -744,6 +744,7 @@
       {#if readout}<span class="text-foreground">{readout}</span>{/if}
       {#if external}<ExternalLink size={16} aria-hidden="true" />{:else}<ChevronRight
           size={18}
+          class="rtl:rotate-180"
           aria-hidden="true"
         />{/if}
     </a>

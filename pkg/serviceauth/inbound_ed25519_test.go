@@ -427,7 +427,7 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 		body := func(owner, tenant, serverID string) []byte {
 			encoded, err := json.Marshal(map[string]string{
 				"ownerSubject": owner, "tenantId": tenant, "serverId": serverID,
-				"agent": "agent-1", "phase": "start", "command_sha256": strings.Repeat("a", 64),
+				"agent": "agent-1", "phase": "start", "command": "id", "command_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("id"))),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -483,6 +483,159 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 			for _, forbidden := range []string{"PRIVATE KEY", "user", "password", "10.0.0.5"} {
 				if strings.Contains(rec.Body.String(), forbidden) {
 					t.Fatalf("tuple carries %q: %s", forbidden, rec.Body.String())
+				}
+			}
+		})
+
+		t.Run("repairs only through the server's own operate grant and keeps a readable receipt", func(t *testing.T) {
+			setInboundEnv(t, allPublicKeys)
+			receipts := map[string]any{}
+			access := func(evidence gatewayAccessPosture, extra map[string]any) (*httptest.ResponseRecorder, map[string]any) {
+				t.Helper()
+				granting, err := guardposture.NewService(guardposture.ServiceConfig{Store: evidence})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(granting.Close)
+				router := httpx.NewRouter()
+				routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
+					Servers: store, Jobs: gatewayAccessSessions{MemoryStore: store, receipt: receipts}, Posture: granting, Targets: gatewayAccessTargets{},
+					ResolveHost: func(context.Context, string) ([]netip.Addr, error) {
+						return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+					},
+					Now: time.Now,
+				})
+				fields := map[string]any{"ownerSubject": "owner-1", "tenantId": "tenant-1", "serverId": "srv-1", "agent": "agent-1"}
+				maps.Copy(fields, extra)
+				payload, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				own, err := servicecall.NewRequestBinding(http.MethodPost, path, payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := servicecall.IssueBoundToken(servicecall.Config{
+					ServiceName: "gateway", SigningKey: gwKey, SigningKeyID: gwKid,
+					Scope: routes.ServerAccessGatewayScope, TokenTTL: time.Minute,
+				}, "homelab", own, "req-operate")
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set(servicecall.HeaderServiceAuth, token)
+				router.BuildMux().ServeHTTP(rec, req)
+				return rec, receipts
+			}
+			command := "DB_PASSWORD=\"$(cat /root/pw)\" dpkg --configure -a"
+			start := map[string]any{"phase": "start", "purpose": "repair", "command": command, "command_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(command)))}
+			granted := gatewayAccessPosture{operate: true}
+
+			if rec, _ := access(gatewayAccessPosture{}, start); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "operate_evidence_unavailable") {
+				t.Fatalf("repair without an operate grant = %d %s, want 409 operate_evidence_unavailable", rec.Code, rec.Body.String())
+			}
+			// The Gateway asks for the target before a session starts: the CA it names, and no receipt.
+			resolve := map[string]any{"phase": "resolve", "purpose": "repair"}
+			if rec, _ := access(gatewayAccessPosture{}, resolve); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "operate_evidence_unavailable") {
+				t.Fatalf("resolve without an operate grant = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+			if rec, receipt := access(granted, resolve); rec.Code != http.StatusOK || len(receipt) != 0 || !strings.Contains(rec.Body.String(), `"operation_id":""`) ||
+				!strings.Contains(rec.Body.String(), `"ca_item_id":"itm_`) {
+				t.Fatalf("resolve = %d %s with receipt %v, want the target and no receipt", rec.Code, rec.Body.String(), receipt)
+			}
+			rec, receipt := access(granted, start)
+			var tuple map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &tuple); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("repair = %d %s", rec.Code, rec.Body.String())
+			}
+			if tuple["login"] != "stackkit-operate" || tuple["observe_profile"] != "stackkit.operate/v1" || !strings.HasPrefix(fmt.Sprint(tuple["observe_principal"]), "operate-") {
+				t.Fatalf("repair tuple = %v, want the operate login", tuple)
+			}
+			if receipt["purpose"] != "repair" || receipt["command"] != command ||
+				receipt["command_sha256"] != start["command_sha256"] {
+				t.Fatalf("receipt = %v, want the command as it runs", receipt)
+			}
+			// The signer learns the command digest from the receipt, and only when it signs.
+			sign := map[string]any{"phase": "sign", "operation_id": tuple["operation_id"], "target_digest": tuple["target_digest"]}
+			var signing map[string]any
+			if rec, _ := access(granted, sign); rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &signing) != nil || signing["command_sha256"] != start["command_sha256"] {
+				t.Fatalf("sign = %d %s, want the recorded command digest", rec.Code, rec.Body.String())
+			}
+			if _, named := tuple["command_sha256"]; named {
+				t.Fatal("the start answer names the digest")
+			}
+			own := maps.Clone(sign)
+			own["command_sha256"] = strings.Repeat("0", 64)
+			if rec, _ := access(granted, own); json.Unmarshal(rec.Body.Bytes(), &signing) != nil || signing["command_sha256"] != start["command_sha256"] {
+				t.Fatalf("the caller of the signer chose the digest: %d %s", rec.Code, rec.Body.String())
+			}
+			// A later phase follows the digest the session started with.
+			check := map[string]any{"phase": "check", "operation_id": tuple["operation_id"], "target_digest": tuple["target_digest"]}
+			if rec, _ := access(granted, check); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"login":"stackkit-operate"`) {
+				t.Fatalf("check of a repair session = %d %s", rec.Code, rec.Body.String())
+			}
+			if rec, _ := access(gatewayAccessPosture{}, check); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "target_generation_changed") {
+				t.Fatalf("check after the operate grant was withdrawn = %d %s, want 409", rec.Code, rec.Body.String())
+			}
+			// The owner's switch for changes by agents holds for a repair at every step, also right before the dial.
+			agentActions := func(state string) {
+				t.Helper()
+				server, readErr := store.GetServerRuntime(context.Background(), "tenant-1", "srv-1")
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				server.Metadata = map[string]any{"agent_actions": state}
+				if _, err := store.UpsertServerRuntime(context.Background(), *server); err != nil {
+					t.Fatal(err)
+				}
+			}
+			diagnose := map[string]any{"phase": "start", "command": "uptime", "command_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte("uptime")))}
+			for state, want := range map[string]string{"off": "agent_actions_disabled", "?": "agent_actions_state_unavailable"} {
+				agentActions(state)
+				for _, step := range []map[string]any{resolve, start, sign, check} {
+					if rec, _ := access(granted, step); rec.Code < http.StatusConflict || !strings.Contains(rec.Body.String(), want) {
+						t.Fatalf("%v of a repair with agent changes %q = %d %s, want %s", step["phase"], state, rec.Code, rec.Body.String(), want)
+					}
+				}
+				if rec, _ := access(granted, diagnose); rec.Code != http.StatusOK {
+					t.Fatalf("diagnosis with agent changes %q = %d %s", state, rec.Code, rec.Body.String())
+				}
+			}
+			agentActions("on")
+			if rec, _ := access(granted, check); rec.Code != http.StatusOK {
+				t.Fatalf("check after agent changes were turned on = %d %s", rec.Code, rec.Body.String())
+			}
+			// A command with a credential written out starts nothing and leaves no receipt.
+			for _, hiding := range []string{"sh -c 'mysql -pX'; id 'y'", "sshpass -psecret reboot", "rm -rf 'a --password b' / 'c'", "echo '-----BEGIN " + "PRIVATE " + "KEY-----'; reboot"} {
+				clear(receipts)
+				digest := fmt.Sprintf("%x", sha256.Sum256([]byte(hiding)))
+				for _, purpose := range []string{"diagnose", "repair"} {
+					rec, receipt := access(granted, map[string]any{"phase": "start", "purpose": purpose, "command": hiding, "command_sha256": digest})
+					if rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"reason":"command_not_showable"}` || len(receipt) != 0 {
+						t.Fatalf("%s %q = %d %s with receipt %v, want 409 command_not_showable and none", purpose, hiding, rec.Code, rec.Body.String(), receipt)
+					}
+				}
+			}
+			// The receipt shows every character of the command; the digest names the exact bytes.
+			hidden := "rm -rf /srv/x\r\u202els\n"
+			masked := map[string]any{"phase": "start", "purpose": "repair", "command": hidden, "command_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(hidden)))}
+			if rec, receipt := access(granted, masked); rec.Code != http.StatusOK || receipt["command"] != "rm -rf /srv/x⟦U+000D⟧⟦U+202E⟧ls⟦U+000A⟧" ||
+				receipt["command_sha256"] != masked["command_sha256"] {
+				t.Fatalf("receipt of a command that hides itself = %v (%d %s)", receipt, rec.Code, rec.Body.String())
+			}
+			for name, change := range map[string]map[string]any{
+				"another command than the digest names": {"command": "id"},
+				"a digest without its command":          {"command": "", "purpose": ""},
+				"a purpose without its command":         {"command": ""},
+				"blanks for a command":                  {"command": " ", "command_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(" ")))},
+				"an unknown purpose":                    {"purpose": "admin"},
+			} {
+				altered := maps.Clone(start)
+				maps.Copy(altered, change)
+				if rec, _ := access(granted, altered); rec.Code != http.StatusBadRequest {
+					t.Fatalf("%s = %d %s, want 400", name, rec.Code, rec.Body.String())
 				}
 			}
 		})
@@ -606,25 +759,43 @@ func gatewayAccessEndpoint() guardposture.ObserveSSH {
 }
 
 // gatewayAccessPosture holds the signed evidence of that one server.
-type gatewayAccessPosture struct{ guardposture.Store }
+type gatewayAccessPosture struct {
+	guardposture.Store
+	operate bool
+}
 
-func (gatewayAccessPosture) Get(context.Context, string, string) (*guardposture.Posture, error) {
+func (p gatewayAccessPosture) Get(context.Context, string, string) (*guardposture.Posture, error) {
 	endpoint, now := gatewayAccessEndpoint(), time.Now().UTC()
-	return &guardposture.Posture{
+	posture := &guardposture.Posture{
 		TenantID: "tenant-1", WorkerID: "worker-1", ServerID: "srv-1", OwnerSubjectID: "owner-1", GuardSigned: true,
 		Security: guardposture.SecurityRecord{Evidence: &guardposture.Evidence{
 			ObserveSSH: &endpoint, ObservedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
 			Controls: []guardposture.Control{{ID: "ssh.user_ca_trust", State: "compliant"}, {ID: "ssh.observe_isolation", State: "compliant"}},
 		}},
-	}, nil
+	}
+	if p.operate {
+		operate := endpoint
+		bound, _ := json.Marshal([]string{"stackkit.operate/v1", "tenant-1", "srv-1", "7"})
+		operate.Profile, operate.Principal = "stackkit.operate/v1", fmt.Sprintf("operate-%x", sha256.Sum256(bound))
+		posture.Security.Evidence.OperateSSH = &operate
+		posture.Security.Evidence.Controls = append(posture.Security.Evidence.Controls, guardposture.Control{ID: "ssh.operate_fence", State: "compliant"})
+	}
+	return posture, nil
 }
 
 // gatewayAccessSessions keeps the receipt of an observe session, which only the
 // Postgres store records durably.
-type gatewayAccessSessions struct{ *controlplane.MemoryStore }
+type gatewayAccessSessions struct {
+	*controlplane.MemoryStore
+	receipt map[string]any
+}
 
-func (gatewayAccessSessions) ObserveSession(context.Context, controlplane.ObserveSessionRequest) (map[string]any, error) {
-	return map[string]any{}, nil
+func (s gatewayAccessSessions) ObserveSession(_ context.Context, request controlplane.ObserveSessionRequest) (map[string]any, error) {
+	if s.receipt == nil {
+		return map[string]any{}, nil
+	}
+	maps.Copy(s.receipt, request.Details)
+	return s.receipt, nil
 }
 
 // gatewayAccessTargets is the managed-lease resolver of a lab server: a name,

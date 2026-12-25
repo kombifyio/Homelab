@@ -419,6 +419,9 @@ func (h *serviceRuntimeHandlers) executeOwnApplicationOperation(e *httpx.Event) 
 		}
 		step = stackkitcommand.OwnApplicationUpdate
 		request.ImageTag, request.AllowMajor, request.ResolvedImage = reviewed.ImageTag, reviewed.AllowMajor || answer.AllowMajor, answer.Target.ResolvedImage
+		if server, serverErr := h.servers.GetServerRuntime(e.Request.Context(), t.tenant, t.service.ServerID); serverErr == nil {
+			request.SecurityUpdate = h.serviceVersionFor(e.Request.Context(), *t.service, server, false).fixesVulnerability(request.ImageTag)
+		}
 	case stackkitcommand.OwnApplicationCheckpointRollbackReview:
 		step, request.Checkpoint = stackkitcommand.OwnApplicationCheckpointRollback, reviewed.Checkpoint
 	case stackkitcommand.OwnApplicationCheckpointDiscardReview:
@@ -447,7 +450,11 @@ func (h *serviceRuntimeHandlers) enqueueOwnApplication(e *httpx.Event, t ownAppl
 		return replayErr
 	}
 	if !read {
-		if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.servers, inventoryScope{tenantID: t.tenant, ownerID: t.owner}, t.service.ServerID); err != nil {
+		authorize := authorizeOwnerServerOperate
+		if request.WithoutPlan() {
+			authorize = authorizeOwnerServerWithoutPlan
+		}
+		if err := authorize(e.Request.Context(), h.policy, h.servers, inventoryScope{tenantID: t.tenant, ownerID: t.owner}, t.service.ServerID); err != nil {
 			return writeInventoryHTTPError(e, err)
 		}
 		if t.service.MutationLock.Locked() || len(serviceGroupLockSources(*t.service)) != 0 {

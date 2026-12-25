@@ -80,6 +80,11 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 			OwnerApproved: body.OwnerApproved, Member: true,
 		})
 	}
+	// Confirming the Cloud server above ends the setup of a Modern Homelab;
+	// joining a second homelab to the first changes both.
+	if refusal := tenantguard.RequireChangePlan(ctx, tenant, owner); refusal != nil {
+		return refusal
+	}
 	if strings.TrimSpace(body.AuthorityRoot) == "" {
 		return httpx.BadRequest(e, "The Authority's root fingerprint and explicit Owner approval are required")
 	}

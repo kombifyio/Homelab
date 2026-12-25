@@ -10,7 +10,7 @@
   lines separated by hairlines. Servers are separated by one hairline.
 -->
 <script lang="ts">
-  import { tr } from "#lib/i18n.svelte.js";
+  import { formatPercent, tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
   import { Ellipsis } from "@lucide/svelte";
   import NodeAppIcon from "#lib/components/dashboard/NodeAppIcon.svelte";
@@ -152,7 +152,7 @@
           <button
             bind:this={menuAnchor}
             type="button"
-            class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:h-8 md:w-8"
+            class="-mt-1 -me-1.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:h-8 md:w-8"
             aria-haspopup="true"
             aria-expanded={showMenu}
             aria-label={tr("ui.nodeActions.menu", { node: node.name })}
@@ -208,7 +208,7 @@
                 >{tr("actors.state.unknown")}</span
               >
             {:else}
-              {Number(meter.value.toFixed(1))}%
+              {formatPercent(meter.value, 1)}
             {/if}
           </span>
           <span class="h-1 overflow-hidden rounded-full bg-muted">

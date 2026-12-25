@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tr, stateLabel } from "#lib/i18n.svelte.js";
+  import { tr } from "#lib/i18n.svelte.js";
   import { untrack } from "svelte";
   import { fromStore } from "svelte/store";
   import { Clipboard, TerminalSquare } from "@lucide/svelte";
@@ -124,7 +124,7 @@
     const resolved = await resolveAccess();
     if (!resolved?.host_terminal.available) {
       error =
-        (resolved?.host_terminal.reason ? stateLabel(resolved.host_terminal.reason) : "") ||
+        terminalFactText(resolved?.host_terminal.reason ?? "") ||
         tr("ui.serverAccessActions.terminalAccessIsUnavailable");
       return;
     }
@@ -135,7 +135,7 @@
     const resolved = await resolveAccess();
     if (!resolved?.ssh_command) {
       error =
-        (resolved?.host_terminal.reason ? stateLabel(resolved.host_terminal.reason) : "") ||
+        terminalFactText(resolved?.host_terminal.reason ?? "") ||
         tr("ui.serverAccessActions.sshCommandIsUnavailable");
       return;
     }
@@ -242,7 +242,7 @@
     onclick={() => void copySSH()}
   >
     <Clipboard class="h-4 w-4" />
-    {copied ? "Copied" : tr("ui.serverAccessActions.copySshCommand")}
+    {copied ? tr("shell.copied") : tr("ui.serverAccessActions.copySshCommand")}
   </Button>
   {#if (unavailable && unavailableReason) || error || (access && access.manual_command_available && !access.connect_ready)}
     <span

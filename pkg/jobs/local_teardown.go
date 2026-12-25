@@ -357,6 +357,10 @@ func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *Provision
 			}
 		}
 		authority.Servers = reachable
+		recordHomeAddressOfGoneServers(job)
+	}
+	if err := withdrawHomeAddresses(ctx, cfg, job, authority.Servers, snapshot.TenantID, release); err != nil {
+		return err
 	}
 	return removeTeardownWorkloads(ctx, cfg, job, authority, release, LocalStackKitRemovalEvidenceResultField, job.ID)
 }

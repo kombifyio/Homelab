@@ -192,7 +192,7 @@ func (d *HostMaintenanceDispatcher) run(ctx context.Context, target servermainte
 		}
 		if operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_REBOOT &&
 			(!stackkitcommand.ReleaseAtLeast(release.Receipt().Version, d.minimumSupportedRelease) ||
-				!stackkitcommand.ReleaseAtLeast(release.Receipt().Version, stackkitcommand.MinHostUpdateRelease)) {
+				!stackkitcommand.ReleaseAtLeast(AddressedStackKitVersion(ctx, target.TenantID, target.AgentID, *release), stackkitcommand.MinHostUpdateRelease)) {
 			return hostMaintenanceData{}, 0, &servermaintenance.Refusal{
 				Code:        servermaintenance.RefusalStackKitsUpgradeRequired,
 				ObserveOnly: true, MinimumSupportedVersion: d.minimumSupportedRelease, RequiredCapabilityVersion: stackkitcommand.MinHostUpdateRelease,

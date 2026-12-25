@@ -65,6 +65,15 @@ func (s Service) Ensure(ctx context.Context, principal Principal, stackID string
 	if err := controlplane.RequireNoPendingSettlement(stack.Config); err != nil {
 		return nil, err
 	}
+	judged, err := s.requireOpenAddress(ctx, principal, stack, input.Domain)
+	if err != nil {
+		return nil, err
+	}
+	if opts.ExpectedRevision == nil {
+		// The write is refused when the routing changed since it was judged. A
+		// replay still answers first: the store reads the receipt before this.
+		opts.ExpectedRevision = &judged
+	}
 	if _, err = s.resolveRoutingServer(ctx, principal, stack, input); err != nil {
 		return nil, err
 	}
@@ -241,12 +250,9 @@ func (s Service) requireManagedLease(ctx context.Context, principal Principal, s
 	if leaseID == "" {
 		return nil, fmt.Errorf("%w: lease_id is required for managed routing", ErrInvalid)
 	}
-	if s.Leases == nil {
-		return nil, fmt.Errorf("%w: managed lease authority is not configured", ErrUnavailable)
-	}
-	leases, err := s.Leases.ListByTenant(ctx, principal.TenantID)
+	leases, err := s.listManagedLeases(ctx, principal)
 	if err != nil {
-		return nil, fmt.Errorf("%w: load managed lease authority: %v", ErrUnavailable, err)
+		return nil, err
 	}
 	for i := range leases {
 		lease := leases[i]
@@ -267,6 +273,14 @@ func (s Service) ListTargets(ctx context.Context, principal Principal, stackID s
 	if err != nil {
 		return nil, err
 	}
+	leases, err := s.listManagedLeases(ctx, principal)
+	if err != nil {
+		return nil, err
+	}
+	return s.managedTargets(ctx, principal, stack.ID, leases), nil
+}
+
+func (s Service) listManagedLeases(ctx context.Context, principal Principal) ([]vmlease.Lease, error) {
 	if s.Leases == nil {
 		return nil, fmt.Errorf("%w: managed lease authority is not configured", ErrUnavailable)
 	}
@@ -274,16 +288,21 @@ func (s Service) ListTargets(ctx context.Context, principal Principal, stackID s
 	if err != nil {
 		return nil, fmt.Errorf("%w: load managed lease authority: %v", ErrUnavailable, err)
 	}
+	return leases, nil
+}
+
+// managedTargets returns the active managed main servers of one stack.
+func (s Service) managedTargets(ctx context.Context, principal Principal, stackID string, leases []vmlease.Lease) []Target {
 	targets := make([]Target, 0, len(leases))
 	for i := range leases {
 		lease := leases[i]
-		if !managedLeaseVisibleToPrincipal(lease, principal) || strings.TrimSpace(lease.Metadata["stack_id"]) != stack.ID {
+		if !managedLeaseVisibleToPrincipal(lease, principal) || strings.TrimSpace(lease.Metadata["stack_id"]) != stackID {
 			continue
 		}
 		if !monthlyruntime.IsMonthlyRuntimeMetadata(lease.Metadata) || !lease.ActiveAt(time.Now().UTC()) || !isPrimaryRoutingRole(lease.Metadata["role"]) {
 			continue
 		}
-		targets = append(targets, targetFromManagedLease(stack.ID, s.readExactServerProjection(ctx, principal, stack.ID, lease), lease))
+		targets = append(targets, targetFromManagedLease(stackID, s.readExactServerProjection(ctx, principal, stackID, lease), lease))
 	}
 	sort.Slice(targets, func(i, j int) bool {
 		if targets[i].Role != targets[j].Role {
@@ -291,29 +310,7 @@ func (s Service) ListTargets(ctx context.Context, principal Principal, stackID s
 		}
 		return targets[i].LeaseID < targets[j].LeaseID
 	})
-	return targets, nil
-}
-
-func (s Service) ResolveTarget(ctx context.Context, principal Principal, stackID, serverID, leaseID string) (*Target, error) {
-	stack, err := s.requireOwnedStack(ctx, principal, stackID)
-	if err != nil {
-		return nil, err
-	}
-	serverID = strings.TrimSpace(serverID)
-	leaseID = strings.TrimSpace(leaseID)
-	if serverID == "" || leaseID == "" {
-		return nil, fmt.Errorf("%w: exact server_id and lease_id are required", ErrInvalid)
-	}
-	lease, err := s.requireManagedLease(ctx, principal, stack.ID, leaseID)
-	if err != nil {
-		return nil, err
-	}
-	if expected := runtimeidentity.LeaseServerID(leaseID); expected == "" || serverID != expected {
-		return nil, fmt.Errorf("%w: server_id must equal the canonical identity of the exact lease", ErrInvalid)
-	}
-	server := s.readExactServerProjection(ctx, principal, stack.ID, *lease)
-	target := targetFromManagedLease(stack.ID, server, *lease)
-	return &target, nil
+	return targets
 }
 
 func (s Service) readExactServerProjection(ctx context.Context, principal Principal, stackID string, lease vmlease.Lease) *controlplane.ServerRuntime {
@@ -534,7 +531,7 @@ func normalizeEnsureInput(input EnsureInput) (EnsureInput, error) {
 	input.ServerID = strings.TrimSpace(input.ServerID)
 	input.LeaseID = strings.TrimSpace(input.LeaseID)
 	input.Mode = strings.ToLower(strings.TrimSpace(input.Mode))
-	input.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(input.Domain), "."))
+	input.Domain = normalizeDomainName(input.Domain)
 	input.Provenance.Source = strings.TrimSpace(input.Provenance.Source)
 	input.Provenance.DNSProvider = strings.ToLower(strings.TrimSpace(input.Provenance.DNSProvider))
 	input.Provenance.ZoneID = strings.TrimSpace(input.Provenance.ZoneID)

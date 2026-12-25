@@ -23,6 +23,7 @@ func stackListItemFromStore(stack controlplane.Stack) map[string]any {
 		"name":                            stack.Name,
 		"mode":                            stack.Mode,
 		"status":                          stack.Status,
+		"home_runs":                       HomeRuns(&stack),
 		"runtime_phase":                   stringFromMaps("runtime_phase", stack.RuntimeSummary, stack.Config),
 		"server_mode":                     stringFromMaps("server_mode", stack.RuntimeSummary, stack.Config),
 		"runtime_lane":                    stringFromMaps("runtime_lane", stack.RuntimeSummary, stack.Config),

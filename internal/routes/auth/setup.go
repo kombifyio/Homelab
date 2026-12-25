@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/authlocal"
 	"github.com/google/uuid"
@@ -13,6 +14,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
+
+// localSetupTimeout bounds one local owner setup, also on a slow disk. It ends
+// clearly before the browser stops waiting (LOCAL_SETUP_TIMEOUT_MS in
+// app/src/lib/auth/local-owner.ts, 120 s), so the page always gets the answer.
+const localSetupTimeout = 90 * time.Second
 
 // setupRequest is the JSON body for the first-run setup wizard.
 type setupRequest struct {
@@ -105,7 +111,11 @@ func setupRuntimeLocal(runtime RuntimeStore, e *httpx.Event, req setupRequest, p
 	if err := runtime.Validate(); err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Canonical auth persistence is unavailable", nil)
 	}
-	if err := provisionLocal(e.Request.Context(), LocalOwnerSetup{
+	// The owner, its membership and the setup marker belong together: a browser
+	// that stops waiting on a slow disk must not end the setup half-way.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(e.Request.Context()), localSetupTimeout)
+	defer cancel()
+	if err := provisionLocal(ctx, LocalOwnerSetup{
 		Name:            req.Name,
 		Email:           req.Email,
 		Password:        req.Password,
@@ -123,7 +133,6 @@ func setupRuntimeLocal(runtime RuntimeStore, e *httpx.Event, req setupRequest, p
 			"Failed to configure local login: "+err.Error(), nil)
 	}
 
-	ctx := e.Request.Context()
 	if err := runtime.ProjectLocalOwner(ctx, req.Name, req.Email); err != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
 			"Failed to project local owner", nil)

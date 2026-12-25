@@ -171,6 +171,9 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 			return h.dispatchUseCaseChange(e, stack, spec, *prior, checkpoint)
 		}
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID); refusal != nil {
+		return refusal
+	}
 	if refused, err := h.refuseUnfinishedModernChange(e, stack); refused {
 		return err
 	}
@@ -209,12 +212,15 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 			if errors.Is(err, jobs.ErrNativeIntentBaselineChanged) {
 				return configurationError(e, http.StatusConflict, "removal_baseline_changed", "The installed configuration changed; review removal again")
 			}
+			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+				return refusal
+			}
 			return configurationError(e, http.StatusServiceUnavailable, "removal_authoring_unavailable", "The pinned native compiler could not author this removal")
 		}
 		if !sameConfigurationRelease(catalog.Release.Version, evidence.ReleaseVersion) {
 			return configurationError(e, http.StatusServiceUnavailable, "removal_catalog_release_mismatch", "Removal membership does not match the pinned compiler")
 		}
-		if !reflect.DeepEqual(spec, evidence.PreviousSpec) {
+		if !specv2.MatchesServer(spec, evidence.PreviousSpec) {
 			return configurationError(e, http.StatusConflict, "removal_desired_runtime_mismatch", "Desired intent differs from the installed native baseline")
 		}
 		modern, err := h.crud.orch.IsModernStack(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID)
@@ -239,6 +245,9 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 		requests, err := h.crud.orch.PrepareWizardUseCaseRemoval(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, run.ID, digest, evidence.PreviousSpec, evidence.CandidateSpec, removal)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if err != nil || len(requests) == 0 {
 			return configurationError(e, http.StatusServiceUnavailable, "removal_dispatch_unavailable", "The Advanced removal group could not be prepared")

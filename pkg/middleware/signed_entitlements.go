@@ -126,3 +126,30 @@ func WithJobEntitlements(ctx context.Context, entitlements ...string) context.Co
 	}
 	return context.WithValue(ctx, jobEntitlementsContextKey{}, SignedEntitlements{values: values})
 }
+
+type jobWithoutPlanContextKey struct{}
+
+// WithJobWithoutPlan marks the work of a job that is part of no plan (a backup,
+// a security update, undoing or closing a change) and whose owner asked for it
+// in person. The job runner sets it from its server-owned payload, where it
+// stands for OwnerInPerson, which never crosses into a worker; a request gets it
+// only through WithStepWithoutPlan.
+func WithJobWithoutPlan(ctx context.Context) context.Context {
+	return context.WithValue(ctx, jobWithoutPlanContextKey{}, true)
+}
+
+// WithStepWithoutPlan marks a request for such a step, so that the checks it
+// passes further on do not ask for the plan again. Anyone but the owner in
+// person keeps the operate gate.
+func WithStepWithoutPlan(ctx context.Context) context.Context {
+	if !OwnerInPerson(ctx) {
+		return ctx
+	}
+	return WithJobWithoutPlan(ctx)
+}
+
+// JobWithoutPlan reports the work of such a job or request.
+func JobWithoutPlan(ctx context.Context) bool {
+	marked, _ := ctx.Value(jobWithoutPlanContextKey{}).(bool)
+	return marked
+}

@@ -17,7 +17,8 @@
   } from "@lucide/svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
   import { Button, SegmentedControl } from "@kombiverselabs/ui/primitives";
-  import { isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
+  import { formatDateTime, formatPercent, isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
+  import { readsServerText } from "#lib/support/server-text.js";
   import {
     listEdgeDevices,
     readEdgeSettings,
@@ -404,7 +405,7 @@
         >
       {/if}
     </div>
-    {#if rejected && live.sync?.reject_reason}<p class="text-warning">
+    {#if rejected && live.sync?.reject_reason && readsServerText()}<p class="text-warning">
         {live.sync.reject_reason}
       </p>{/if}
     {#if live.sync?.local_pending}<p class="text-muted-foreground">
@@ -460,7 +461,7 @@
                 void save("audio", "volume", next);
               }}
             />
-            <span class="w-8 text-right text-sm tabular-nums">{volume}</span>
+            <span class="w-8 text-end text-sm tabular-nums">{volume}</span>
           </div>
         {/snippet}
         {@render row(Volume2, tr("box.volume"), slider)}
@@ -598,7 +599,7 @@
           {#if updatePending}<p role="status">
               {tr("box.updateQueued")}
               {tr("box.lastCheckIn", {
-                time: new Date(live.last_seen_at).toLocaleString(),
+                time: formatDateTime(live.last_seen_at),
               })}
             </p>{/if}
           {#if live.firmware_update?.progress_percent !== undefined && updating}
@@ -610,7 +611,7 @@
                 value={live.firmware_update.progress_percent}
               ></progress>
               <span class="tabular-nums"
-                >{live.firmware_update.progress_percent}%</span
+                >{formatPercent(live.firmware_update.progress_percent)}</span
               >
             </div>
           {/if}

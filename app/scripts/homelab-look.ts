@@ -15,7 +15,8 @@
 // The only POSTs answered are the start of a move, the owner's recovery setup,
 // the read of a server's backups, a rollout retry and — on a page opened with
 // `?look=modern-unfinished` — the refusal of a new change while the last one
-// is unfinished; the first two are remembered in a cookie of that browser, so one capture never
+// is unfinished (`?look=no-plan` shows a page to an account without a kombify
+// plan, as the hosted service does); the first two are remembered in a cookie of that browser, so one capture never
 // changes another. The recovery envelope is sealed for real, with an invented
 // key and code. Set the cookie `homelab_look_recovery` to `write`,
 // `acknowledge`, `confirmed` or `step-up` for the other states. Open a page
@@ -56,7 +57,12 @@
 // return by itself, and with `?dbmove=running`, `open` or `stuck` to see a move
 // that was started earlier: it still runs, waits for the owner, or did not get
 // back to the old version. Without the parameter the page keeps its state, as
-// after a reload. Serve-only; never part of a build; never proxies a write.
+// after a reload. Open the Security page of the home server or the page of
+// Vaultwarden (`?tab=activity`) with `?update=` and `offered`, `returned`,
+// `returned-data`, `unfinished`, `unconfirmed`, `unchanged`, `job-lost` or `job-refused` to see how the
+// update of the home's software is described, or `app-not-started`,
+// `app-returned` and `app-returned-only` for the update of the app.
+// Serve-only; never part of a build; never proxies a write.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type { HomelabView } from "../src/lib/api/homelab.js";
@@ -95,6 +101,34 @@ const FAILURE_COOKIE = "homelab_look_failure";
 const HOME_COOKIE = "homelab_look_home";
 const COPY_KEY_COOKIE = "homelab_look_copy_key";
 const RESTART_COOKIE = "homelab_look_restart";
+const UPDATE_COOKIE = "homelab_look_update";
+const RELEASE_UPDATES: Record<string, string | undefined> = {
+  returned: "returned",
+  "returned-data": "returned_with_data",
+  unfinished: "unfinished",
+  unconfirmed: undefined,
+  unchanged: "unchanged",
+};
+// An update Homelab started whose job ended without a recorded outcome.
+const RELEASE_JOBS: Record<string, string> = {
+  "job-lost": "stackkits_upgrade_unfinished",
+  "job-refused": "stackkits_upgrade_service_stopped",
+};
+const APP_UPDATES: Record<string, Record<string, string>> = {
+  "app-busy": { result: "refused", reason_code: "server_busy" },
+  "app-not-reached": { result: "refused", reason_code: "update_not_dispatched" },
+  "app-not-started": {
+    result: "refused",
+    reason_code: "checkpoint_failed",
+    operation_state: "abandoned",
+  },
+  "app-returned": {
+    result: "rolled_back",
+    reason_code: "verify_failed",
+    operation_state: "finalized",
+  },
+  "app-returned-only": { result: "rolled_back", reason_code: "verify_failed" },
+};
 const DATABASE_COOKIE = "homelab_look_database";
 const COPY_KEY_STATES = [
   "kombify",
@@ -496,6 +530,7 @@ function kitDeployment(): KitDeployment {
     provider: "self-hosted",
     state: "running",
     status: "running",
+    home_runs: true,
     services: Object.keys(APPLICATIONS),
     desired_workloads: Object.keys(APPLICATIONS).map((id) => ({ id })),
     server_mode: "multi",
@@ -1023,7 +1058,9 @@ function mealieDatabase(
         product: "postgresql",
         guided_move: true,
         current: onNew ? "18.7" : "17.6",
-        supported_until: onNew ? "2030-11-14T00:00:00Z" : "2029-11-08T00:00:00Z",
+        supported_until: onNew
+          ? "2030-11-14T00:00:00Z"
+          : "2029-11-08T00:00:00Z",
         newer_versions: newer,
       },
     },
@@ -2200,6 +2237,11 @@ const planChangedCard = () => ({
   },
 });
 
+/** A page opened with `?look=no-plan`: a signed-in account without a kombify plan. */
+function withoutPlan(req: IncomingMessage): boolean {
+  return /[?&]look=no-plan(?:&|$)/.test(req.headers.referer ?? "");
+}
+
 /** A page opened with `?look=modern-unfinished`: its last change is unfinished. */
 function unfinishedLook(req: IncomingMessage): boolean {
   return /[?&]look=modern-unfinished(?:&|$)/.test(req.headers.referer ?? "");
@@ -2318,7 +2360,7 @@ const busyJob = (stayedBusy: boolean) => ({
   updated_at: ago(MINUTE),
 });
 
-export function homelabLook(): Plugin {
+export function homelabLook(backend: string): Plugin {
   return {
     name: "homelab-populated-look",
     apply: "serve",
@@ -2401,17 +2443,34 @@ export function homelabLook(): Plugin {
             const copyKeyAsked = query.get("copykey") ?? "";
             const restart = query.get("restart") ?? "";
             const dbmove = query.get("dbmove") ?? "";
+            const update = query.get("update") ?? "";
             res.setHeader("Set-Cookie", [
               `${FAILURE_COOKIE}=${failure}; Path=/; SameSite=Lax`,
               `${HOME_COOKIE}=${HOME_STATES.test(home) ? home : ""}; Path=/; SameSite=Lax`,
               ...(COPY_KEY_STATES.includes(copyKeyAsked)
                 ? [`${COPY_KEY_COOKIE}=${copyKeyAsked}; Path=/; SameSite=Lax`]
                 : []),
+              `${UPDATE_COOKIE}=${/^[a-z-]{1,32}$/.test(update) ? update : ""}; Path=/; SameSite=Lax`,
               ...(DATABASE_STATES.includes(dbmove)
                 ? [databaseCookie(openedDatabaseMove(dbmove))]
                 : []),
               `${RESTART_COOKIE}=${["running", "starting", "broken", "silent"].includes(restart) ? `${restart}.0` : ""}; Path=/; SameSite=Lax`,
             ]);
+          }
+          if (path === "/api/v1/features" && withoutPlan(req)) {
+            // Everything else stays what the backend decides for this owner.
+            void fetch(new URL(path, backend), {
+              headers: { cookie: req.headers.cookie ?? "" },
+            })
+              .then(async (answer) => {
+                const body = (await answer.json()) as { data?: object };
+                send(answer.status, {
+                  ...body,
+                  data: { ...body.data, home_changes: "plan_required" },
+                });
+              })
+              .catch(() => send(502, null));
+            return;
           }
           const [home = ""] = cookieValues(req, HOME_COOKIE);
           if (path === `/api/v1/stacks/${STACK}/home-restore`) {
@@ -2419,7 +2478,8 @@ export function homelabLook(): Plugin {
               return send(409, {
                 error: {
                   code: "CONFLICT",
-                  message: "This Homelab does not offer to restore a home from its copy",
+                  message:
+                    "This Homelab does not offer to restore a home from its copy",
                   details: { reason_code: "restore_unavailable" },
                 },
               });
@@ -2575,6 +2635,56 @@ export function homelabLook(): Plugin {
                 code: "INTERNAL_ERROR",
                 message: "Governed action unavailable",
                 details: { reason_code: "governed_action_unavailable" },
+              },
+            });
+          }
+          const [updateState = ""] = cookieValues(req, UPDATE_COOKIE);
+          const appUpdate = APP_UPDATES[updateState];
+          if (
+            updateState in RELEASE_JOBS &&
+            path === "/api/v1/jobs/look-started-update"
+          ) {
+            return send(200, {
+              data: {
+                id: "look-started-update",
+                type: "stackkit_lifecycle",
+                state: "failed",
+                progress: 100,
+                reason_code: RELEASE_JOBS[updateState],
+              },
+            });
+          }
+          if (appUpdate && req.method === "GET" && path === "/api/v1/jobs") {
+            return send(200, {
+              data: {
+                items: [
+                  {
+                    id: "look-app-update",
+                    type: "stackkit_lifecycle",
+                    state: "failed",
+                    progress: 100,
+                    step: "stackkit_result",
+                    stack_id: STACK,
+                    kit_deployment_id: STACK,
+                    created_at: ago(HOUR),
+                    updated_at: ago(HOUR),
+                    error: `StackKits application_update failed with exit code 1 (${appUpdate.reason_code})`,
+                    result: {
+                      service_action_receipt: {
+                        service_id: "look-svc-vaultwarden",
+                        action: "application_update",
+                        version: "1.38.0",
+                        digest: `sha256:${"c".repeat(64)}`,
+                      },
+                      application_update_outcome: {
+                        ...appUpdate,
+                        prior: { version: "1.37.5" },
+                        target: { version: "1.38.0" },
+                      },
+                    },
+                  },
+                ],
+                total_items: 1,
               },
             });
           }
@@ -2776,7 +2886,19 @@ export function homelabLook(): Plugin {
           if (
             /^\/api\/v1\/services\/[^/]+\/automatic-update-holds$/.test(path)
           ) {
-            return send(200, { data: [] });
+            return send(200, {
+              data:
+                updateState === "app-not-started"
+                  ? [
+                      {
+                        claim_id: "look-claim",
+                        version: "1.38.0",
+                        digest: `sha256:${"c".repeat(64)}`,
+                        status: "not_started",
+                      },
+                    ]
+                  : [],
+            });
           }
           const restart = lookRestart(req);
           if (restart && path === `/v1/ril/action-cards/${RESTART_CARD}`) {
@@ -2821,6 +2943,59 @@ export function homelabLook(): Plugin {
                 behavior: "ask",
                 installed: updates === HOME ? "v0.69.10" : "v0.70.0",
                 ...(updates === HOME ? { newest: "v0.69.17" } : {}),
+                ...(updates === HOME && withoutPlan(req)
+                  ? {
+                      installed: "v0.70.6",
+                      newest: "v0.70.7",
+                      available: "v0.70.7",
+                      proposal: {
+                        installed: "v0.70.6",
+                        available: "v0.70.7",
+                        changelog_url: "",
+                        highlights: [],
+                        other_changes: [],
+                        other_changes_total: 0,
+                      },
+                    }
+                  : {}),
+                ...(updates === HOME &&
+                (updateState === "offered" ||
+                  updateState in RELEASE_UPDATES ||
+                  updateState in RELEASE_JOBS)
+                  ? {
+                      available: "v0.69.17",
+                      changelog_url: "https://stackkit.cc/changelog",
+                      proposal: {
+                        installed: "v0.69.10",
+                        available: "v0.69.17",
+                        changelog_url: "https://stackkit.cc/changelog",
+                        highlights: [],
+                        other_changes: [],
+                        other_changes_total: 0,
+                      },
+                    }
+                  : {}),
+                ...(updates === HOME && updateState in RELEASE_JOBS
+                  ? {
+                      started: {
+                        version: "v0.69.17",
+                        trigger: "automatic",
+                        job_id: "look-started-update",
+                        started_at: ago(HOUR),
+                      },
+                    }
+                  : {}),
+                ...(updates === HOME && updateState in RELEASE_UPDATES
+                  ? {
+                      last_upgrade: {
+                        version: "v0.69.17",
+                        outcome: "failed",
+                        job_id: "look-release-update",
+                        recorded_at: ago(HOUR),
+                        home: RELEASE_UPDATES[updateState],
+                      },
+                    }
+                  : {}),
               },
             });
           }

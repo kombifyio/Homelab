@@ -819,6 +819,14 @@ func (h stackOperationsRouteHandlers) assignWorkerFromStore(e *httpx.Event) erro
 		})
 	}
 
+	// Another server changes a home that already runs. One that is already part
+	// of it only gets its record completed.
+	if currentStackID == "" && stacks.HomeRuns(stack) {
+		if refusal := tenantguard.RequireChangePlan(ctx, tenantID, ownerID); refusal != nil && !h.serverOfStack(ctx, tenantID, stack.ID, *worker) {
+			return refusal
+		}
+	}
+
 	updated, bindErr := h.assignCanonicalWorker(ctx, tenantID, ownerID, stack.ID, "", *worker)
 	if bindErr != nil {
 		switch {
@@ -844,6 +852,16 @@ func (h stackOperationsRouteHandlers) assignWorkerFromStore(e *httpx.Event) erro
 		"worker_id":         updated.ID,
 		"server":            server,
 	})
+}
+
+// serverOfStack reports that the worker's server is already bound to the stack.
+func (h stackOperationsRouteHandlers) serverOfStack(ctx context.Context, tenantID, stackID string, worker controlplane.Worker) bool {
+	serverID, err := assignmentServerID(worker)
+	if err != nil {
+		return false
+	}
+	server, err := h.serverStore.GetServerRuntime(ctx, tenantID, serverID)
+	return err == nil && server != nil && strings.TrimSpace(server.StackID) == stackID
 }
 
 // assignCanonicalWorker shares the canonical CAS authority between explicit

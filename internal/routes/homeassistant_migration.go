@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"github.com/kombifyio/homelab/internal/homeassistant"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/ril/workflows"
@@ -50,6 +51,9 @@ func (c HomeAssistantMigrationRoutes) start(e *httpx.Event) error {
 	}
 	if b.OwnerID != owner || c.Tenants[req.Target] != tenant || b.SourceServiceID != req.Source || b.AuthorizationRef != req.Authorization {
 		return httpx.Forbidden(e, "Migration binding does not authorize this owner, source or operation")
+	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenant, owner); refusal != nil {
+		return refusal
 	}
 	hash := sha256.Sum256([]byte(tenant + "\x00" + owner + "\x00" + req.Target))
 	id := "ha-migration-" + hex.EncodeToString(hash[:])

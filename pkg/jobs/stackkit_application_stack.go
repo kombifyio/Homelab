@@ -176,7 +176,12 @@ func runApplicationStackJob(ctx context.Context, cfg StackKitLifecycleConfig, jo
 			if cfg.ApplicationAuthorize == nil {
 				return NewConfigError(fmt.Errorf("application operate authority is unavailable"))
 			}
-			if err := cfg.ApplicationAuthorize(contextWithJobAuthorization(ctx, job), req.TenantID, req.OwnerID, req.Application.ServerID); err != nil {
+			authorized := contextWithJobAuthorization(ctx, job)
+			if req.Operation == StackKitLifecycleApplicationStackRestoreOriginal || req.Operation == StackKitLifecycleApplicationStackReleaseOriginal {
+				// Going back to the original, or closing that way back, is part of no plan.
+				authorized = contextWithoutPlan(ctx, job)
+			}
+			if err = cfg.ApplicationAuthorize(authorized, req.TenantID, req.OwnerID, req.Application.ServerID); err != nil {
 				return NewPermanentError(fmt.Errorf("application operate authority denied: %w", err))
 			}
 		}

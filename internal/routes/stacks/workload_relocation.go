@@ -78,6 +78,9 @@ func (h crudRouteHandlers) unwindWorkloadRelocation(e *httpx.Event) error {
 
 // unwindRefusal answers a refused unwind claim with its code.
 func unwindRefusal(e *httpx.Event, err error) error {
+	if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+		return refusal
+	}
 	switch {
 	case errors.Is(err, controlplane.ErrNotFound):
 		return httpx.NotFound(e, "Relocation not found")
@@ -134,6 +137,9 @@ func (h crudRouteHandlers) workloadRelocationExposure(e *httpx.Event) error {
 	publishes, err := h.orch.WorkloadRelocationPublishes(ctx, tenant, owner, input)
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return httpx.NotFound(e, "Relocation target not found")
+	}
+	if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+		return refusal
 	}
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation exposure is unavailable", nil)
@@ -250,6 +256,9 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 		}
 	}
 	ctx := e.Request.Context()
+	if refusal := tenantguard.RequireChangePlan(ctx, tenant, owner); refusal != nil {
+		return refusal
+	}
 	id, err := h.orch.EnqueueWorkloadRelocation(ctx, tenant, owner, e.Request.Header.Get("Idempotency-Key"), input, preenrollment.AgentCall(ctx))
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return httpx.NotFound(e, "Relocation target not found")

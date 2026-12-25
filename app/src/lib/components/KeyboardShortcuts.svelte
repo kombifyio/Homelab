@@ -169,7 +169,7 @@
   <div
     data-kx="plate"
     role="status"
-    class="fixed bottom-4 right-4 px-3 py-2 shadow-lg z-50"
+    class="fixed bottom-4 end-4 px-3 py-2 shadow-lg z-50"
   >
     <span class="text-muted-foreground text-sm"
       >{tr("ui.shortcuts.waiting")}
@@ -179,7 +179,7 @@
     >
       {$pendingKey}
     </kbd>
-    <span class="text-muted-foreground text-sm ml-2">+ ?</span>
+    <span class="text-muted-foreground text-sm ms-2">+ ?</span>
   </div>
 {/if}
 

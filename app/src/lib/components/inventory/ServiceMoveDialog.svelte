@@ -7,6 +7,8 @@
 <script lang="ts">
   import { AlertTriangle, Ban, ChevronDown, Info, Layers, Loader2 } from "@lucide/svelte";
   import Modal from "#lib/components/Modal.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { tr, type MessageKey } from "#lib/i18n.svelte.js";
   import { moveIneligibleLabel, moveWarningLabel } from "#lib/services/move-copy.js";
@@ -232,6 +234,8 @@
       </details>
     {/if}
 
+    <HomeChangeNote />
+
     {#if failure}
       <ErrorCallout
         message={tr(failureKey)}
@@ -250,6 +254,7 @@
     >
       {tr("ui.importExportModal.cancel")}
     </button>
+    {#if !$homeChangesRefused}
     <button
       type="button"
       data-kx="control"
@@ -264,5 +269,6 @@
       {/if}
       {tr(submitting ? "applicationMove.starting" : "applicationMove.start")}
     </button>
+    {/if}
   {/snippet}
 </Modal>

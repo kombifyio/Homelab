@@ -49,12 +49,9 @@ func HomeTakeoverVersionBlocker(kit, installed, target string) string {
 // with: the one its Guard has installed while a newer one waits for the
 // owner's approval, and the version kombify offers otherwise.
 func NodeStackKitsVersion(ctx context.Context, tenantID, agentID, stackID string) (string, error) {
-	if node, withheld := ReadNodeStackKitRelease(ctx, tenantID, agentID); withheld {
-		return stackKitReleaseTag(node.Installed.Version), nil
-	}
 	release, err := CachedTargetStackKitReleaseForStack(ctx, tenantID, stackID)
 	if err != nil || release == nil {
 		return "", err
 	}
-	return stackKitReleaseTag(release.Receipt().Version), nil
+	return AddressedStackKitVersion(ctx, tenantID, agentID, *release), nil
 }

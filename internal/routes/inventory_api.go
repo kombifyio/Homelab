@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -75,6 +76,9 @@ type InventoryRouteConfig struct {
 	// backup read. Nil leaves each server's backup state unknown with reason
 	// posture_unavailable; it never reports a missing source as a good one.
 	Posture ServerPosture
+	// HomesHavePlans: every home here belongs to an account with a plan, so a
+	// home whose plan nobody has read yet is not known to be protected.
+	HomesHavePlans bool
 	// UpdateChecker answers the service version comparisons of the private
 	// Cloud updates read; nil uses the public-registry checker, the same
 	// default as the services view.
@@ -116,6 +120,7 @@ type inventoryHandlers struct {
 	createProtection            func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
 	createProtectionForOffering func(context.Context, string, string, string, string) (providercontrol.CreateProtection, error)
 	posture                     ServerPosture
+	homesHavePlans              bool
 	updates                     *appcatalog.UpdateChecker
 	alerts                      *monitoring.AlertEngine
 	domains                     *stackrouting.DomainMonitor
@@ -167,6 +172,10 @@ func (e *inventoryError) Error() string {
 	}
 	return e.message
 }
+
+// Unwrap keeps the cause visible to the routes that receive this refusal
+// through the orchestrator (tenantguard.ExecutionRefusal).
+func (e *inventoryError) Unwrap() error { return e.cause }
 
 type inventoryFreshness = runtimeinventory.Freshness
 
@@ -256,6 +265,7 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 		createProtection:            cfg.CreateProtection,
 		createProtectionForOffering: cfg.CreateProtectionForOffering,
 		posture:                     cfg.Posture,
+		homesHavePlans:              cfg.HomesHavePlans,
 		updates:                     cfg.UpdateChecker,
 		alerts:                      cfg.Alerts,
 		domains:                     cfg.Domains,
@@ -483,22 +493,28 @@ func authorizeOwnerServerOperate(ctx context.Context, policy InventoryPolicy, se
 	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
 }, scope inventoryScope, serverID string) error {
 	if servers != nil && scope.householdOwnerID == "" {
-		if server, err := servers.GetServerRuntime(ctx, scope.tenantID, strings.TrimSpace(serverID)); err == nil && server != nil && serverRuntimeOwnedBy(*server, scope.ownerID) {
+		server, err := servers.GetServerRuntime(ctx, scope.tenantID, strings.TrimSpace(serverID))
+		if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+			// An unread owner is neither a denial nor a missing plan.
+			return &inventoryError{status: http.StatusServiceUnavailable, reasonCode: "inventory_store_unavailable", message: "Inventory unavailable", cause: err}
+		}
+		if server != nil && serverRuntimeOwnedBy(*server, scope.ownerID) {
 			scope.ownerVerified = true
 		}
 	}
 	return authorizeInventoryServerOperate(ctx, policy, scope, serverID)
 }
 
-// authorizeOwnerServerBackup is the gate for the backup of a server's own
-// owner: its drives and the home they belong to. Backup is part of every
-// homelab and of no plan (workspace D-2026-12-21-17), so the owner in person
-// needs nothing but the server. Everyone else, above all an agent, a delegated
-// token or a tool key, and the shared demo account take the operate gate.
-func authorizeOwnerServerBackup(ctx context.Context, policy InventoryPolicy, servers interface {
+// authorizeOwnerServerWithoutPlan is the gate for what a server's own owner
+// does without a plan: the backup, with its drives and the home they belong to
+// (workspace D-2026-12-21-17), a security update, and undoing or closing a
+// change. The owner in person needs nothing but the server. Everyone else,
+// above all an agent, a delegated token or a tool key, and the shared demo
+// account take the operate gate.
+func authorizeOwnerServerWithoutPlan(ctx context.Context, policy InventoryPolicy, servers interface {
 	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
 }, scope inventoryScope, serverID string) error {
-	if servers != nil && scope.householdOwnerID == "" && middleware.OwnerInPerson(ctx) && !preenrollment.AgentCall(ctx) &&
+	if servers != nil && scope.householdOwnerID == "" && (middleware.OwnerInPerson(ctx) || middleware.JobWithoutPlan(ctx)) && !preenrollment.AgentCall(ctx) &&
 		!demoguard.IsDemoSubject(scope.tenantID, scope.ownerID) {
 		if server, err := servers.GetServerRuntime(ctx, scope.tenantID, strings.TrimSpace(serverID)); err == nil && server != nil && serverRuntimeOwnedBy(*server, scope.ownerID) {
 			return nil
@@ -542,6 +558,9 @@ func writeInventoryHTTPError(e *httpx.Event, err error) error {
 	if inventoryErr.reasonCode == "tenant_context_missing" {
 		// Full FEATURE-ENTITLEMENT-UX envelope; keeps reason_code stable.
 		return tenantguard.Denial("homelab.inventory.read")
+	}
+	if errors.Is(err, tenantguard.ErrPlanRequired) || errors.Is(err, tenantguard.ErrOwnerDecides) {
+		return tenantguard.ExecutionRefusal(err)
 	}
 	details := map[string]any{inventoryReasonCodeField: inventoryErr.reasonCode}
 	switch inventoryErr.status {
@@ -991,6 +1010,18 @@ func (a *inventoryApplication) authorize(ctx context.Context, scope inventorySco
 	// softened into a recoverable session condition.
 	if err == nil {
 		err = errInventoryPolicyUnavailable
+	}
+	if errors.Is(err, tenantguard.ErrPlanRequired) {
+		return controlplane.InventoryReadScope{}, &inventoryError{
+			status: http.StatusForbidden, reasonCode: tenantguard.ReasonPlanRequired, message: "This needs a kombify plan",
+			sessionTenantID: scope.tenantID, cause: err,
+		}
+	}
+	if errors.Is(err, ErrInventoryAccessDenied) && scope.householdOwnerID != "" && action != InventoryActionRead {
+		return controlplane.InventoryReadScope{}, &inventoryError{
+			status: http.StatusForbidden, reasonCode: tenantguard.ReasonOwnerDecides, message: tenantguard.ErrOwnerDecides.Error(),
+			sessionTenantID: scope.tenantID, cause: fmt.Errorf("%w: %w", err, tenantguard.ErrOwnerDecides),
+		}
 	}
 	if errors.Is(err, ErrInventoryAccessDenied) {
 		// The principal simply holds no grant. This used to be reported as a

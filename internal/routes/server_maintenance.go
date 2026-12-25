@@ -38,7 +38,6 @@ const ServerMaintenanceEntitlement = "homelab.servers.maintenance"
 
 // Stable refusal reasons of POST /api/v1/servers/{serverId}/actions.
 const (
-	maintenanceReasonEntitlement       = "entitlement_required"
 	maintenanceReasonControlPlaneHost  = "control_plane_host"
 	maintenanceReasonSubstrate         = "substrate_node"
 	maintenanceReasonProtectedDemo     = "protected_demo_server"
@@ -200,7 +199,7 @@ func (h serverRuntimeHandlers) maintenanceAction(e *httpx.Event) error {
 		return writeServerMaintenanceOriginDenial(e, errors.New("maintenance origin verification required"))
 	}
 	if !m.entitlements.SignedGrant(ctx, ServerMaintenanceEntitlement) {
-		return writeServerMaintenanceDenial(e, http.StatusForbidden, maintenanceReasonEntitlement, nil)
+		return tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	request, err := decodeServerMaintenanceRequest(e)
 	if err != nil {
@@ -514,11 +513,6 @@ var serverMaintenanceGuidance = map[string]maintenanceGuidance{
 		body:  "Only a queued job can be cancelled. A command already sent to the server may still run.",
 		steps: []string{"Follow the current maintenance job to its reported outcome."},
 	},
-	maintenanceReasonEntitlement: {
-		title: "Server maintenance is not included in your plan",
-		body:  "Reboots and OS updates from kombify need the server maintenance entitlement.",
-		steps: []string{"Upgrade to a plan that includes server maintenance."},
-	},
 	maintenanceReasonOriginDenied: {
 		title: "The agent's maintenance authority is no longer valid",
 		body:  "Maintenance requires current authority for this exact server and action.",
@@ -612,10 +606,6 @@ func writeServerMaintenanceDenial(e *httpx.Event, status int, reason string, sup
 		Retryable:      guidance.retryable,
 		UserGuidance:   denial.UserGuidance{Title: guidance.title, Body: guidance.body, NextSteps: guidance.steps},
 		SupportContext: support,
-	}
-	if reason == maintenanceReasonEntitlement {
-		env.RequiredFeatures = []string{ServerMaintenanceEntitlement}
-		env.MissingFeatures = []string{ServerMaintenanceEntitlement}
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {

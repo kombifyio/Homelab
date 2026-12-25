@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
@@ -142,7 +143,7 @@ func (h serverRuntimeHandlers) postureStepUp(e *httpx.Event) (string, error) {
 	gate := entitlementGateOrHosted(h.postureEntitlements)
 	ctx := e.Request.Context()
 	if !gate.SignedGrant(ctx, ServerMaintenanceEntitlement) {
-		return "", writeEntitlementDenial(e, "homelab.servers.security.repair", ServerMaintenanceEntitlement)
+		return "", tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	agentID, ok := freshPersonOrActingAgent(ctx, gate, h.now().UTC(), serverPostureStepUpMaxAge)
 	if !ok {

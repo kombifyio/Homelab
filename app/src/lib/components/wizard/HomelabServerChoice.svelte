@@ -19,6 +19,8 @@
     leased: "wizard.server.homelab.leased",
     "own-home": "wizard.server.homelab.ownHome",
     restricted: "wizard.server.homelab.restricted",
+    "plan-needed": "maintenance.planNeeded",
+    "owner-decides": "homeChanges.ownerDecides",
   };
 
   const chosen = $derived(
@@ -157,6 +159,7 @@
             <label
               class="server-card"
               class:selected
+              class:unavailable={Boolean(homelab.joinRefused)}
               data-testid="homelab-server-use-join"
               data-deployment-id={deployment.id}
             >
@@ -166,12 +169,17 @@
                 class="sr-only"
                 value={deployment.id}
                 checked={selected}
+                disabled={Boolean(homelab.joinRefused)}
                 onchange={() => homelab.selectJoin(deployment.id)}
               />
               <span class="server-icon"><Layers size={20} strokeWidth={1.6} aria-hidden="true" /></span>
               <span class="server-copy">
                 <strong>{tr("wizard.server.homelab.useJoin", { deployment: deployment.name })}</strong>
-                <small>{tr("wizard.server.homelab.useJoinBody", { deployment: deployment.name })}</small>
+                <small
+                  >{homelab.joinRefused
+                    ? tr(NOTE[homelab.joinRefused] ?? NOTE_DEFAULT)
+                    : tr("wizard.server.homelab.useJoinBody", { deployment: deployment.name })}</small
+                >
               </span>
               <span class="server-mark" aria-hidden="true"
                 >{#if selected}<Check size={16} />{/if}</span

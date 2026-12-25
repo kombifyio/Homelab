@@ -1,6 +1,7 @@
 <script lang="ts">
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
   import { goto as svelteGoto } from "$app/navigation";
   import { onMount } from "svelte";
   import { getKitDeployment, type KitDeployment } from "#lib/api/stacks.js";
@@ -24,6 +25,7 @@
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import { tr } from "#lib/i18n.svelte.js";
   import { START_PAGE_HREF } from "#lib/navigation.js";
+  import { homeChangeRefusal } from "#lib/support/plan.js";
   import {
     applyServerProvisioningMode,
     createExpansionConfig,
@@ -99,10 +101,12 @@
     }
   }
   let deployment = $state<RegistryKitDeployment | null>(null);
+  let homeRuns = $state(false);
   let loading = $state(true);
   let preparing = $state(false);
   let error = $state<string | null>(null);
   let submitError = $state<string | null>(null);
+  let refused = $state<ReturnType<typeof homeChangeRefusal>>(null);
   // A refused distribution: the notice, and the updated one shown in its place.
   let layoutNotice = $state<LayoutRefusal["notice"] | null>(null);
   let layoutReplacement = $state<LayoutRecommendationView | undefined>();
@@ -184,7 +188,9 @@
   async function loadDeploymentFallback(): Promise<RegistryKitDeployment | null> {
     if (!stackId) return null;
     try {
-      return kitDeploymentToRegistryDeployment(await getKitDeployment(stackId));
+      const item = await getKitDeployment(stackId);
+      homeRuns = Boolean(item.home_runs);
+      return kitDeploymentToRegistryDeployment(item);
     } catch {
       return null;
     }
@@ -234,6 +240,7 @@
     }
     preparing = true;
     submitError = null;
+    refused = null;
     layoutNotice = null;
     try {
       if (wizardConfig.serverProvisioning.mode === "kombify-cloud") {
@@ -288,7 +295,9 @@
         return;
       }
       const parsed = parseApiError(err);
+      refused = homeChangeRefusal(parsed);
       submitError =
+        refused?.message ||
         parsed.message ||
         tr("ui.managedCreationFlow.failedToPrepareNodeRegistration");
     } finally {
@@ -326,6 +335,10 @@
       </div>
     {/if}
 
+    {#if additionMode === "join" && homeRuns}
+      <HomeChangeNote class="mb-6" />
+    {/if}
+
     {#snippet substrateContent()}
       <SubstrateEnrollment deploymentId={stackId} />
     {/snippet}
@@ -357,7 +370,12 @@
             testId="add-server-layout-notice"
           />
         {:else if submitError}
-          <ErrorCallout message={submitError} testId="add-server-notice" />
+          <ErrorCallout
+            tone={refused ? "info" : "error"}
+            message={submitError}
+            action={refused?.action ?? null}
+            testId="add-server-notice"
+          />
         {/if}
       {/snippet}
       {#snippet nodeOptions(wizardConfig)}

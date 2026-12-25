@@ -93,7 +93,7 @@ func (r *deployRollout) pendingHomeRestore(ctx context.Context, request *StackKi
 		return nil, r.homeRestoreError(errors.New("a home with its own server at home is not restored to a managed server"))
 	}
 	if !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinHomeRestoreRelease) {
-		return nil, r.homeRestoreError(fmt.Errorf("the restore needs StackKits %s or newer; this home is set to %s", stackkitcommand.MinHomeRestoreRelease, version))
+		return nil, r.homeRestoreError(fmt.Errorf("the restore needs StackKits %s or newer; this server runs %s", stackkitcommand.MinHomeRestoreRelease, version))
 	}
 	request.SpecPath = defaultStackKitSpecPath
 	// INIT compares and replaces the restored StackSpec with the home's saved

@@ -6,6 +6,7 @@
  */
 import { parseApiError } from "#lib/api/errors.js";
 import { getHomelab } from "#lib/api/homelab.js";
+import { getCurrentHomelabIdentity } from "#lib/api/homelabIdentity.js";
 import { loadPeople } from "#lib/dashboard/people.js";
 import {
   storedDashboardSurface,
@@ -33,31 +34,43 @@ export interface HomelabAccessFacts {
   mode?: "local" | "remote-private";
   audience?: "owner" | "household";
   saved: Record<string, UseCaseAccessChoice>;
-  people: HouseholdPersonChoice[];
   /** Where the homelab is managed, as saved; unset before its first run. */
   dashboardSurface?: DashboardSurface;
 }
 
+export interface HouseholdPeople {
+  people: HouseholdPersonChoice[];
+  /** Why somebody may be missing from `people`; "" when the list is complete. */
+  notice: string;
+}
+
 export async function loadHomelabAccess(): Promise<HomelabAccessFacts> {
+  const view = await getHomelab();
+  return {
+    ...storedHomelabAccess(view?.homelab),
+    saved: storedUseCaseAccess(view?.homelab),
+    dashboardSurface: storedDashboardSurface(view?.homelab),
+  };
+}
+
+/** The people to choose from, once the home server has said who they are now. */
+export async function loadHouseholdPeople(): Promise<HouseholdPeople> {
   const view = await getHomelab();
   const people = await loadPeople(
     (view?.kit_deployments ?? []).map((deployment) => deployment.id),
     "",
     view?.homelab?.identity_authority,
+    getCurrentHomelabIdentity,
   );
+  if (people.state !== "ready") return { people: [], notice: "" };
   return {
-    ...storedHomelabAccess(view?.homelab),
-    saved: storedUseCaseAccess(view?.homelab),
-    dashboardSurface: storedDashboardSurface(view?.homelab),
-    people:
-      people.state === "ready"
-        ? people.items
-            .filter((person) => person.audience === "household")
-            .map((person) => ({
-              ref: person.id.replace(/^person:(planned:)?/, ""),
-              name: person.name,
-            }))
-        : [],
+    people: people.items
+      .filter((person) => person.audience === "household")
+      .map((person) => ({
+        ref: person.id.replace(/^person:(planned:)?/, ""),
+        name: person.name,
+      })),
+    notice: people.notices?.join(" ") ?? "",
   };
 }
 

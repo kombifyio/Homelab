@@ -216,6 +216,9 @@ func (h *Host) RuntimeDescribe(context.Context) (RuntimeDescription, error) {
 		description.Version, description.ArchiveSHA256 = evidence.Version, evidence.SHA256
 		description.IndexSHA256, description.PlatformOS, description.PlatformArch = evidence.IndexSHA256, evidence.OS, evidence.Arch
 	}
+	if h.cfg.StackKit.RuntimePresent() && (!description.Valid || description.InstalledDigest == "") {
+		description.Damaged = h.cfg.StackKit.DamagedRuntimeRelease()
+	}
 	return description, nil
 }
 
@@ -257,10 +260,12 @@ func (h *Host) RuntimeInstall(ctx context.Context, params RuntimeInstallParams) 
 	if err := os.MkdirAll(h.cfg.StateDir, 0o700); err != nil {
 		return RuntimeEvidence{}, err
 	}
+	agentpkg.RemoveAbandonedRuntimeFiles(h.cfg.StateDir, "runtime-install-*")
 	workDir, err := os.MkdirTemp(h.cfg.StateDir, "runtime-install-*")
 	if err != nil {
 		return RuntimeEvidence{}, err
 	}
+	defer agentpkg.HoldRuntimeFiles(workDir)()
 	defer func() { _ = os.RemoveAll(workDir) }()
 	private := filepath.Join(workDir, "bundle.tar.gz")
 	digest, _, err := copyHandoff(h.cfg.HandoffDir, params.BundleFile, private, maxRuntimeBundle)

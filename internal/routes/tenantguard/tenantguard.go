@@ -33,7 +33,12 @@ const (
 // ExecutionRefusal preserves the existing structured403 response for central
 // Stage ownership denials, and names the way out while the owner's choice for
 // refused settings waits, before a route projects a generic workflow failure.
+// It also keeps a definitive authorization refusal (a missing plan, a household
+// member, a foreign server) from becoming a retryable outage.
 func ExecutionRefusal(err error) *httpx.APIError {
+	if refusal := accessRefusal(err); refusal != nil {
+		return refusal
+	}
 	if errors.Is(err, controlplane.ErrSettlementPending) {
 		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This server's saved settings wait for the owner's choice to be applied", map[string]any{
 			"reason_code": ReasonStackSpecCorrectionRequired, "retryable": false, "guidance": StackSpecCorrectionGuidance,

@@ -138,7 +138,7 @@
   <span class="text-primary">{displayText}</span>
   {#if showCursor && !reducedMotion}
     <span
-      class="cursor ml-0.5 w-0.5 h-[1.2em] bg-primary"
+      class="cursor ms-0.5 w-0.5 h-[1.2em] bg-primary"
       class:blinking={!isTyping && !isDeleting}
     ></span>
   {/if}

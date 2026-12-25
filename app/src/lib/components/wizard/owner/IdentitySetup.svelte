@@ -10,6 +10,8 @@
   } from "@lucide/svelte";
   import {
     getHomelabIdentity,
+    identityRereads,
+    readHomelabIdentityNow,
     activateHomelabOwner,
     inviteHomelabMember,
     trustedIdentityActivationUrl,
@@ -18,6 +20,11 @@
     type HouseholdApp,
     householdApps,
   } from "#lib/api/homelabIdentity.js";
+  import {
+    asOf,
+    NoCurrentAnswerError,
+    readUntilCurrent,
+  } from "#lib/api/current-answer.js";
   import { ownerUsernameFromEmail } from "#lib/wizard/session-owner.js";
   import { tr, stateLabel, getLocale } from "#lib/i18n.svelte.js";
   import OwnerReadiness from "./OwnerReadiness.svelte";
@@ -64,55 +71,86 @@
   let polls = 0;
   let destroyed = false;
 
+  let check = 0;
+  let checkFailed = $state(false);
+  const earlier = $derived(asOf(status, !loading && !checkFailed));
+
+  function show(next: HomelabIdentityStatus) {
+    // A fresh read takes precedence over a previously prepared invitation.
+    for (const ref of Object.keys(invitations)) {
+      const planned = next.household.planned_people?.find((person) => person.client_ref === ref);
+      const current = next.household.members?.find((m) =>
+        planned?.email && m.email?.toLowerCase() === planned.email.toLowerCase());
+      if (next.owner.status !== "active" || next.owner.origin !== status?.owner.origin ||
+          !planned || current?.status === "active" || (!current && !next.household.members_incomplete)) {
+        delete invitations[ref];
+        if (copied === ref) copied = "";
+      }
+    }
+    prepared = {};
+    expireLinks();
+    status = next;
+    if (next.owner.status === "active" || next.owner.status === "expired") {
+      activationUrl = null;
+      if (timer) clearInterval(timer);
+    }
+  }
+
   async function refresh() {
-    if (busy || destroyed) return;
+    if (destroyed || busy) return;
+    const mine = ++check;
     loading = true;
     try {
-      const next = await getHomelabIdentity(deploymentId);
-      if (destroyed) return;
-      // A fresh read takes precedence over a previously prepared invitation.
-      for (const ref of Object.keys(invitations)) {
-        const planned = next.household.planned_people?.find((person) => person.client_ref === ref);
-        const current = next.household.members?.find((m) =>
-          planned?.email && m.email?.toLowerCase() === planned.email.toLowerCase());
-        if (next.owner.status !== "active" || next.owner.origin !== status?.owner.origin ||
-            !planned || current?.status === "active" || (!current && !next.household.members_incomplete)) {
-          delete invitations[ref];
-          if (copied === ref) copied = "";
-        }
-      }
-      prepared = {};
+      const next = await readUntilCurrent(
+        () => getHomelabIdentity(deploymentId),
+        {
+          ...identityRereads,
+          wanted: () => mine === check && !destroyed,
+          onEarlier: (answer) => {
+            // What is on the page already stays until the current answer.
+            if (!status && answer.owner.reason_code !== "identity_status_pending")
+              show(answer);
+          },
+        },
+      );
+      if (!next) return;
+      show(next);
       editUncertain = false;
-      expireLinks();
-      status = next;
+      checkFailed = false;
       error = "";
       askAgainWhilePending(next);
-      if (next.owner.status === "active" || next.owner.status === "expired") {
-        activationUrl = null;
-        if (timer) clearInterval(timer);
-      }
-    } catch {
-      clearTimeout(pendingTimer);
-      pendingAsks = 0;
+    } catch (cause) {
+      if (mine !== check || destroyed) return;
+      const before = cause instanceof NoCurrentAnswerError
+        ? (cause.earlier as HomelabIdentityStatus)
+        : undefined;
+      if (before && !status) show(before);
+      askAgainWhilePending(before);
+      if (checking) return;
       editUncertain = true;
-      if (!destroyed) error = tr("wizard.identity.statusError");
+      checkFailed = true;
+      error = tr("wizard.identity.statusError");
     } finally {
-      if (!destroyed) loading = false;
+      if (mine === check && !destroyed) loading = false;
     }
   }
   // The server's answer arrives after the first question, up to two minutes
   // later when Homelab has just started. The page asks again by itself and says
   // that it is checking instead of calling a running service not ready.
-  let pendingAsks = $state(0);
+  const pendingLimitMs = 150_000;
+  let pendingSince = 0;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
-  const checking = $derived(pendingAsks > 0 && pendingAsks <= 30);
-  function askAgainWhilePending(next: HomelabIdentityStatus) {
+  let checking = $state(false);
+  function askAgainWhilePending(answer: HomelabIdentityStatus | undefined) {
     clearTimeout(pendingTimer);
-    if (next.owner.reason_code !== "identity_status_pending") {
-      pendingAsks = 0;
+    if (answer?.owner.reason_code !== "identity_status_pending") {
+      pendingSince = 0;
+      checking = false;
       return;
     }
-    if (++pendingAsks <= 30) pendingTimer = setTimeout(askAgain, 5000);
+    pendingSince ||= Date.now();
+    checking = Date.now() - pendingSince < pendingLimitMs;
+    if (checking) pendingTimer = setTimeout(askAgain, 5000);
   }
   function askAgain() {
     // An action of the person comes first; the question waits for it.
@@ -127,10 +165,14 @@
         clearInterval(timer);
         return;
       }
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible" && !loading) void refresh();
     }, 10_000);
   }
   async function activate() {
+    // A check that began before this change must not answer after it.
+    const interrupted = loading;
+    check += 1;
+    loading = false;
     busy = true;
     error = "";
     activationUrl = null;
@@ -166,6 +208,7 @@
       error = tr("wizard.identity.activationError");
     } finally {
       busy = false;
+      if (interrupted) void refresh();
     }
   }
   function scopeLabel(apps?: string[] | null, allApps?: boolean) {
@@ -202,7 +245,7 @@
       // Only replace an active member's reviewed selection. A stale, incomplete
       // or unrepresentable read needs a fresh review before another attempt.
       if (previous) {
-        const next = await getHomelabIdentity(deploymentId);
+        const next = await readHomelabIdentityNow(deploymentId);
         if (destroyed) return;
         const current = editableMember(next, person);
         if (!current || current.username !== previous.username ||
@@ -321,6 +364,7 @@
               : "wizard.identity.pending",
         )}
       </p>{/if}
+    {#if earlier}<p>{earlier}</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   <div class="actions">
@@ -347,7 +391,7 @@
       type="button"
       class="quiet"
       disabled={busy || loading}
-      onclick={refresh}
+      onclick={() => refresh()}
       ><RefreshCw size={14} aria-hidden="true" />{tr(
         "wizard.identity.check",
       )}</button
@@ -357,11 +401,11 @@
       {tr("wizard.identity.destination")} <span>{status.owner.origin}</span>
     </p>{/if}
   {:else}
-    <button type="button" class="quiet" disabled={busy || loading} onclick={refresh}>
+    <button type="button" class="quiet" disabled={busy || loading} onclick={() => refresh()}>
       <RefreshCw size={14} aria-hidden="true" />{tr("wizard.identity.check")}
     </button>
     <div aria-live="polite">
-      {#if (loading && !status) || checking}<p>{tr("wizard.identity.loading")}</p>{/if}
+      {#if (loading && !status) || checking}<p>{tr("wizard.identity.loading")}</p>{:else if earlier}<p>{earlier}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {/if}

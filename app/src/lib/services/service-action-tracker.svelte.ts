@@ -26,7 +26,8 @@ import {
   type ManagedServiceLogEntry,
   type CanonicalService,
 } from "../api/services";
-import { tr } from "../i18n.svelte";
+import { homeChangeRefusalText } from "../api/errors";
+import { tr, type MessageKey } from "../i18n.svelte";
 import type { ApplicationReading } from "./application-reading";
 import { readOwnApplicationLogs } from "./own-application";
 import {
@@ -241,6 +242,23 @@ export function applicationUpdateOutcome(
   return typeof value.result === "string" ? value : undefined;
 }
 
+/** Why the server did not start an update, in the owner's words. */
+const REFUSAL_REASONS: Record<string, MessageKey> = {
+  checkpoint_failed: "ui.serviceCards.appUpdate.reason.dataNotSaved",
+  release_not_newer: "ui.serviceCards.appUpdate.reason.notNewer",
+  release_not_after_default: "ui.serviceCards.appUpdate.reason.notNewer",
+  registry_unresolved: "ui.serviceCards.appUpdate.reason.source",
+  digest_mismatch: "ui.serviceCards.appUpdate.reason.source",
+  service_stopped_by_owner: "ui.serviceCards.appUpdate.reason.stopped",
+  time_too_short: "ui.serviceCards.appUpdate.reason.time",
+  server_busy: "ui.serviceCards.appUpdate.reason.busy",
+  update_not_dispatched: "ui.serviceCards.appUpdate.reason.notReached",
+  automatic_update_not_dispatched: "ui.serviceCards.appUpdate.reason.notReached",
+  generate_failed: "ui.serviceCards.appUpdate.reason.prepare",
+  release_package_incomplete: "ui.serviceCards.appUpdate.reason.prepare",
+  guard_profile_unavailable: "ui.serviceCards.appUpdate.reason.prepare",
+};
+
 /** One localized line for an application update outcome. */
 export function applicationUpdateOutcomeText(
   outcome: ApplicationUpdateOutcome,
@@ -255,7 +273,10 @@ export function applicationUpdateOutcomeText(
     case "updated":
       return tr("ui.serviceCards.appUpdate.updated", { to });
     case "rolled_back":
-      return tr("ui.serviceCards.appUpdate.rolledBack", { to, from });
+      // The server read the data back before it closed the return.
+      return outcome.operation_state === "finalized"
+        ? tr("ui.serviceCards.appUpdate.rolledBack", { to, from })
+        : tr("ui.serviceCards.appUpdate.rolledBackOnly", { to, from });
     case "rollback_failed":
       return tr("ui.serviceCards.appUpdate.rollbackFailed", { from });
     case "unresolved":
@@ -271,9 +292,10 @@ export function applicationUpdateOutcomeText(
       if (outcome.reason_code === "stackkits_release_too_old") {
         return serviceActionFailureText("homeTooOld");
       }
-      return tr("ui.serviceCards.appUpdate.refused", {
-        reason: outcome.reason_code || outcome.result,
-      });
+      const reason = REFUSAL_REASONS[outcome.reason_code ?? ""];
+      return reason
+        ? tr("ui.serviceCards.appUpdate.refused", { reason: tr(reason) })
+        : tr("ui.serviceCards.appUpdate.reason.other");
   }
 }
 
@@ -511,7 +533,9 @@ export class ServiceActionTracker {
       return null;
     } catch (err) {
       if (!this.#active) return null;
-      const error = serviceActionFailureText(serviceActionFailureKind(err));
+      const error =
+        homeChangeRefusalText(err) ??
+        serviceActionFailureText(serviceActionFailureKind(err));
       this.jobs = {
         ...this.jobs,
         [service.id]: {

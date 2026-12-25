@@ -2,9 +2,10 @@ package routes
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 )
 
@@ -38,7 +39,7 @@ const (
 	// only the dedicated RIL summary route, never the general inventory API.
 	InventoryEntitlementRILRead = "homelab.ril.read"
 	// InventoryEntitlementOperate is the signed capability for operate decisions.
-	InventoryEntitlementOperate = "homelab.inventory.operate"
+	InventoryEntitlementOperate = tenantguard.ChangeEntitlement
 	// InventoryEntitlementProvision is the signed capability for cost-bearing
 	// provision decisions.
 	InventoryEntitlementProvision = "homelab.inventory.provision"
@@ -51,7 +52,11 @@ const (
 )
 
 // ErrInventoryAccessDenied is returned for a definitive policy denial.
-var ErrInventoryAccessDenied = errors.New("inventory access denied")
+var ErrInventoryAccessDenied = tenantguard.ErrAccessDenied
+
+// ErrInventoryPlanRequired is the denial of a server's own owner who lacks
+// nothing but the plan. Every other caller keeps ErrInventoryAccessDenied.
+var ErrInventoryPlanRequired = fmt.Errorf("%w: %w", ErrInventoryAccessDenied, tenantguard.ErrPlanRequired)
 
 // InventoryAuthorization is the normalized subject, resource, and action sent
 // to the injected policy for both REST and MCP calls.

@@ -344,7 +344,7 @@
             class="w-full"
           >
             {#if validating}
-              <span class="animate-spin mr-2">⟳</span> {tr("ui.stackImport.validating")}
+              <span class="animate-spin me-2">⟳</span> {tr("ui.stackImport.validating")}
             {:else}
               {tr("ui.stackImportExportModal.validateConfiguration")}
             {/if}
@@ -442,7 +442,7 @@
             >
               {#if importing}
                 <span
-                  class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                  class="me-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
                   aria-hidden="true"
                 ></span> {tr("ui.importExportModal.importing")}
               {:else}
@@ -577,7 +577,7 @@
         >
           {#if exporting}
             <span
-              class="mr-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+              class="me-2 h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent"
               aria-hidden="true"
             ></span> {tr("ui.importExportModal.exporting")}
           {:else}

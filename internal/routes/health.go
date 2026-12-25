@@ -37,9 +37,19 @@ type HealthDependencies struct {
 	ExecutionScope func() map[string]string
 	// BackupOwner names the process that owns scheduled backups, so a
 	// declared in-process Stable mode is visible, never silent.
-	BackupOwner     string
+	BackupOwner string
+	// ServiceIdentity is set when a hosted process lacks the key it signs calls
+	// to other kombify services with. Like the two below it is reported and
+	// never fails readiness: everything else still works.
+	ServiceIdentity *ServiceIdentityStatus
 	IONOSSharedPool func() ionospooltunnel.Status
 	FlyMachines     func() providercontrol.FlyMachinesStatus
+}
+
+// ServiceIdentityStatus names the setting the process needs to sign its calls.
+type ServiceIdentityStatus struct {
+	State          string `json:"state"`
+	MissingSetting string `json:"missing_setting"`
 }
 
 // dbHealthStatus captures control-plane Postgres connectivity and schema state.
@@ -221,6 +231,9 @@ func RegisterHealthRoutesWithDeps(r *httpx.Router, version string, buildRevision
 			payload["revision"] = revision
 		}
 		payload["schema"] = schemaHealth(deps)
+		if deps != nil && deps.ServiceIdentity != nil {
+			payload["service_identity"] = deps.ServiceIdentity
+		}
 		if deps != nil && deps.IONOSSharedPool != nil {
 			payload["ionos_shared_pool"] = deps.IONOSSharedPool()
 		}
@@ -305,6 +318,9 @@ func RegisterHealthRoutesWithDeps(r *httpx.Router, version string, buildRevision
 			"checks": checks,
 		}
 		payload["database_detail"] = dbStatus
+		if deps != nil && deps.ServiceIdentity != nil {
+			payload["service_identity"] = deps.ServiceIdentity
+		}
 		if poolStatus != nil {
 			payload["ionos_shared_pool"] = poolStatus
 		}

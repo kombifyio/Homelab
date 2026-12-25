@@ -30,8 +30,9 @@ func prepareManagedGenerate(ctx context.Context, cfg StackKitLifecycleConfig, jo
 	if current.LeaseID != req.ManagedRuntimeLeaseID || current.ServerID == "" || current.ServerID != req.ManagedRuntimeServerID || current.Generation <= 0 || current.Rollout.StackKit != req.StackKit || current.Rollout.SpecPath != req.SpecPath {
 		return req, nil, fmt.Errorf("managed generation differs from the current runtime binding")
 	}
+	version := AddressedStackKitVersion(ctx, req.TenantID, req.AgentID, release)
 	var cachePreparation map[string]interface{}
-	if stackkitcommand.ReleaseAtLeast(release.Receipt().Version, stackkitcommand.MinSourceGenerationCachePreparationRelease) {
+	if stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinSourceGenerationCachePreparationRelease) {
 		if req.DryRun || req.Offline || req.TargetRelease != "" || len(req.CandidateSpecJSON) != 0 {
 			return req, nil, fmt.Errorf("source cache preparation cannot run with dry-run, offline, or replacement intent")
 		}
@@ -65,7 +66,7 @@ func prepareManagedGenerate(ctx context.Context, cfg StackKitLifecycleConfig, jo
 	// Older admitted CLIs retain strict current-authority preparation. Only a
 	// supporting release may inspect historical custody; never retry a denial
 	// through another mode.
-	sourceInspection := stackkitcommand.ReleaseAtLeast(release.Receipt().Version, stackkitcommand.MinSourceGenerationInspectionRelease)
+	sourceInspection := stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinSourceGenerationInspectionRelease)
 	planReq.sourceGenerationInspection = sourceInspection
 	command, result, err := sendStackKitLifecycleCommand(ctx, cfg.Sender, job.ID+"-inventory-plan", planReq, release, "")
 	if err != nil {

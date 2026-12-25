@@ -49,6 +49,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The original extension acceptance is unavailable", nil)
 	}
 	if checkpoint == nil {
+		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), run.tenantID, run.ownerID); refusal != nil {
+			return refusal
+		}
 		intent := run.request.Intent
 		if metadata, ok := base["metadata"].(map[string]any); ok {
 			if name, _ := metadata["name"].(string); name != "" {
@@ -73,6 +76,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			requests, err = h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, run.ownerID, run.tenantID), run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, base, projection.Spec)
 			if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 				return managedWikiInstallRefusal(e)
+			}
+			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+				return refusal
 			}
 			if err != nil {
 				return wizardExtendUnavailable(e, err.Error())
@@ -147,6 +153,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
 		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
+		}
 		if err != nil {
 			return wizardExtendUnavailable(e, "The accepted extension could not be dispatched; retry with the same Idempotency-Key")
 		}
@@ -157,6 +166,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		jobID, err := h.crud.orch.DispatchModernChange(e.Request.Context(), run.tenantID, run.ownerID, stack.ID, *checkpoint.Modern)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if err != nil {
 			return wizardExtendUnavailable(e, "The accepted extension could not be dispatched; retry with the same Idempotency-Key")

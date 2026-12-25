@@ -225,10 +225,16 @@ func refuseServiceAction(e *httpx.Event, cardID string, err error) error {
 // empty serviceKey (an update or backup) matches every mutating card of the
 // stack.
 func (h *serviceRuntimeHandlers) activeServiceMutationCard(ctx context.Context, tenantID, stackID, serviceKey, excludeCardID string) (string, error) {
-	if h.actionCards == nil || h.actionCards.Authority == nil {
+	return h.actionCards.activeMutationCard(ctx, tenantID, stackID, serviceKey, excludeCardID)
+}
+
+// activeMutationCard asks the card authority for the executing or verifying
+// card that changes this service key or, with an empty key, this stack.
+func (c *ServiceActionCards) activeMutationCard(ctx context.Context, tenantID, stackID, serviceKey, excludeCardID string) (string, error) {
+	if c == nil || c.Authority == nil {
 		return "", errors.New("governed action cards are unavailable")
 	}
-	finder, ok := h.actionCards.Authority.(interface {
+	finder, ok := c.Authority.(interface {
 		ActiveServiceMutationCard(context.Context, string, string, string, string) (string, error)
 	})
 	if !ok {

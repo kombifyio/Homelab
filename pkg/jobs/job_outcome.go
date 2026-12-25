@@ -178,6 +178,10 @@ func provisionFailureOutcome(job *Job, provisionErr *ProvisionError) outcome.Dec
 	}
 	failure := operationErr.Failure
 	extra["stackkit_reason_code"] = failure.ReasonCode
+	if failure.ReasonCode == stackKitReasonRuntimeConvergencePending {
+		// The server never ran the step: a new start continues there.
+		return jobFailedOutcome(job, "provision_failed", true, extra)
+	}
 	if failure.ReasonCode != StackKitReasonACMERateLimited || !failure.Retryable || failure.RetryAfter.IsZero() {
 		return jobFailedOutcome(job, "provision_failed", false, extra)
 	}
@@ -207,11 +211,11 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 	if failed.PlanAdmission {
 		decision.UserGuidance.Title = "StackKits could not admit the plan"
 		decision.UserGuidance.Body = "StackKits stopped during plan admission and did not run the requested operation. Use the reason code and job ID when contacting support."
-		if failed.Failure.ReasonCode == stackKitReasonRuntimeConvergencePending {
-			decision.UserGuidance.Title = "The Guard is still preparing StackKits"
-			decision.UserGuidance.Body = "The Guard reported that its StackKits runtime was not ready. Wait for the server's StackKits runtime to become ready. The requested operation did not start."
-			decision.UserGuidance.NextSteps = append([]outcome.Step{{ID: "wait-for-stackkits", Label: "Wait for the StackKits runtime to become ready", Kind: "note"}}, decision.UserGuidance.NextSteps...)
-		}
+	}
+	if failed.Failure.ReasonCode == stackKitReasonRuntimeConvergencePending {
+		decision.UserGuidance.Title = "The Guard is still preparing StackKits"
+		decision.UserGuidance.Body = "The Guard reported that its StackKits runtime was not ready. Wait for the server's StackKits runtime to become ready. The requested operation did not start."
+		decision.UserGuidance.NextSteps = append([]outcome.Step{{ID: "wait-for-stackkits", Label: "Wait for the StackKits runtime to become ready", Kind: "note"}}, decision.UserGuidance.NextSteps...)
 	}
 	if failed.Failure.ReasonCode == StackKitReasonServiceStopped {
 		decision.UserGuidance = &outcome.Guidance{

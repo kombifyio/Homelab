@@ -187,6 +187,13 @@ func jobDetailsFromStore(job controlplane.Job) map[string]any {
 		"updated_at":    job.UpdatedAt,
 		"started_at":    job.StartedAt,
 	}
+	// An agent's SSH receipt holds the command exactly as it ran and never one with
+	// a recognized credential, so the owner reads it as it is stored.
+	if result, ok := details["result"].(map[string]any); ok && job.Type == agentSSHJobType {
+		if command, ok := job.Result["command"].(string); ok {
+			result["command"] = command
+		}
+	}
 	if waitReason != "" {
 		details["wait_reason"] = waitReason
 	}
@@ -204,6 +211,9 @@ func jobDetailsFromStore(job controlplane.Job) map[string]any {
 }
 
 const publicJobMaxDepth = 12
+
+// agentSSHJobType is the type of the receipts of agent SSH sessions.
+const agentSSHJobType = "agent-terminal.ssh"
 
 func publicJobLogs(logs []map[string]any) []map[string]any {
 	if logs == nil {

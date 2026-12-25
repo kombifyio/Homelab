@@ -496,6 +496,30 @@ const (
 	// show` and `journalctl` with fixed argv and redacts every message on the
 	// node. Journal text is written by the unit: it is untrusted content.
 	StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL StackKitOperation = 103
+	// The home's own kombify.me address (agent capability
+	// stackkit.home-address.v1), for a homelab without a kombify account. Each
+	// runs one fixed `stackkit reach` argv in the node's own workspace, which
+	// the node names. The registration key never leaves that server: the answer
+	// is homelab.home-address/v1 with a state, a closed reason, the address and
+	// the e-mail address the confirmation went to.
+	//
+	// REQUEST registers the home for owner_email under the name stack_name and
+	// sends the confirmation mail; again it sends the mail again, and with
+	// another owner_email it withdraws the first request. STATUS reads whether
+	// the mail was confirmed and never sends one. OPEN makes the home reachable
+	// from the internet at that address: the Guard refuses it until the sign-in
+	// in front of the applications answers on the listener that would become
+	// public. WITHDRAW closes the way in and gives the address back.
+	StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST  StackKitOperation = 104
+	StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS   StackKitOperation = 105
+	StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN     StackKitOperation = 106
+	StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW StackKitOperation = 107
+	// `stackkit backup restore abandon <restore_operation_id>` (agent capability
+	// stackkit.backup-restore-abandon.v1): close one unfinished restore operation,
+	// which otherwise keeps StackKits from taking any new backup. It changes no
+	// data and no running application. Homelab names only operations of its own
+	// restore tests, never one a person started. Owner approval required.
+	StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON StackKitOperation = 108
 )
 
 // Enum value maps for StackKitOperation.
@@ -605,6 +629,11 @@ var (
 		101: "STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT",
 		102: "STACKKIT_OPERATION_HOME_RESTORE",
 		103: "STACKKIT_OPERATION_HOST_UNIT_JOURNAL",
+		104: "STACKKIT_OPERATION_HOME_ADDRESS_REQUEST",
+		105: "STACKKIT_OPERATION_HOME_ADDRESS_STATUS",
+		106: "STACKKIT_OPERATION_HOME_ADDRESS_OPEN",
+		107: "STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW",
+		108: "STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON",
 	}
 	StackKitOperation_value = map[string]int32{
 		"STACKKIT_OPERATION_UNSPECIFIED":                          0,
@@ -711,6 +740,11 @@ var (
 		"STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT":               101,
 		"STACKKIT_OPERATION_HOME_RESTORE":                         102,
 		"STACKKIT_OPERATION_HOST_UNIT_JOURNAL":                    103,
+		"STACKKIT_OPERATION_HOME_ADDRESS_REQUEST":                 104,
+		"STACKKIT_OPERATION_HOME_ADDRESS_STATUS":                  105,
+		"STACKKIT_OPERATION_HOME_ADDRESS_OPEN":                    106,
+		"STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW":                107,
+		"STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON":               108,
 	}
 )
 
@@ -3166,7 +3200,7 @@ type StackKitCommand struct {
 	// The CLI resolves the repository snapshot and fixed staging path from this
 	// anchor; callers cannot supply a raw repository id or destination path.
 	SnapshotAnchorId string `protobuf:"bytes,30,opt,name=snapshot_anchor_id,json=snapshotAnchorId,proto3" json:"snapshot_anchor_id,omitempty"`
-	// INIT only: the stack Owner's signed-in account email. StackKits requires a
+	// INIT and HOME_ADDRESS_REQUEST only: the stack Owner's account email. StackKits requires a
 	// real email for --owner-source=local on a fresh node (the PocketID owner);
 	// a node that already holds Owner custody keeps its established identity.
 	OwnerEmail           string `protobuf:"bytes,31,opt,name=owner_email,json=ownerEmail,proto3" json:"owner_email,omitempty"`
@@ -3417,8 +3451,17 @@ type StackKitCommand struct {
 	ApplicationComponentRef string `protobuf:"bytes,122,opt,name=application_component_ref,json=applicationComponentRef,proto3" json:"application_component_ref,omitempty"`
 	// HOST_UNIT_JOURNAL only: look-back window, 1 to 10080 minutes, 0 = default.
 	HostJournalSinceMinutes int32 `protobuf:"varint,123,opt,name=host_journal_since_minutes,json=hostJournalSinceMinutes,proto3" json:"host_journal_since_minutes,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// HOME_ADDRESS_WITHDRAW only: the home itself is being removed. Without it
+	// the Guard keeps the address of a home that is set up with it.
+	HomeRemoval bool `protobuf:"varint,124,opt,name=home_removal,json=homeRemoval,proto3" json:"home_removal,omitempty"`
+	// HOME_ADDRESS_REQUEST only: the language of the confirmation mail, one of
+	// the seven kombify languages, or empty for English.
+	MailLanguage string `protobuf:"bytes,125,opt,name=mail_language,json=mailLanguage,proto3" json:"mail_language,omitempty"`
+	// BACKUP_RESTORE_ABANDON only: the exact restore operation to close, named as
+	// StackKits names the one of a restore test (-restore, -restore-2 and so on).
+	RestoreOperationId string `protobuf:"bytes,126,opt,name=restore_operation_id,json=restoreOperationId,proto3" json:"restore_operation_id,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *StackKitCommand) Reset() {
@@ -4310,6 +4353,27 @@ func (x *StackKitCommand) GetHostJournalSinceMinutes() int32 {
 		return x.HostJournalSinceMinutes
 	}
 	return 0
+}
+
+func (x *StackKitCommand) GetHomeRemoval() bool {
+	if x != nil {
+		return x.HomeRemoval
+	}
+	return false
+}
+
+func (x *StackKitCommand) GetMailLanguage() string {
+	if x != nil {
+		return x.MailLanguage
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetRestoreOperationId() string {
+	if x != nil {
+		return x.RestoreOperationId
+	}
+	return ""
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.
@@ -6662,7 +6726,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"platformOs\x12#\n" +
 	"\rplatform_arch\x18\x03 \x01(\tR\fplatformArch\x12%\n" +
 	"\x0earchive_sha256\x18\x04 \x01(\tR\rarchiveSha256\x120\n" +
-	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\x840\n" +
+	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xfe0\n" +
 	"\x0fStackKitCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12A\n" +
@@ -6797,7 +6861,10 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x19owner_recovery_attempt_id\x18x \x01(\tR\x16ownerRecoveryAttemptId\x12>\n" +
 	"\x1bowner_recovery_confirmation\x18y \x01(\tR\x19ownerRecoveryConfirmation\x12:\n" +
 	"\x19application_component_ref\x18z \x01(\tR\x17applicationComponentRef\x12;\n" +
-	"\x1ahost_journal_since_minutes\x18{ \x01(\x05R\x17hostJournalSinceMinutes\"\xb4\x01\n" +
+	"\x1ahost_journal_since_minutes\x18{ \x01(\x05R\x17hostJournalSinceMinutes\x12!\n" +
+	"\fhome_removal\x18| \x01(\bR\vhomeRemoval\x12#\n" +
+	"\rmail_language\x18} \x01(\tR\fmailLanguage\x120\n" +
+	"\x14restore_operation_id\x18~ \x01(\tR\x12restoreOperationId\"\xb4\x01\n" +
 	"\x11RILExecutionProof\x12\x1b\n" +
 	"\tlease_jws\x18\x01 \x01(\tR\bleaseJws\x12\x1b\n" +
 	"\tclaim_jws\x18\x02 \x01(\tR\bclaimJws\x12!\n" +
@@ -7011,7 +7078,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1fTERRAMATE_OPERATION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TERRAMATE_OPERATION_RUN\x10\x01\x12\"\n" +
 	"\x1eTERRAMATE_OPERATION_SYNC_DRIFT\x10\x02\x12$\n" +
-	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xf8\"\n" +
+	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xd8$\n" +
 	"\x11StackKitOperation\x12\"\n" +
 	"\x1eSTACKKIT_OPERATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSTACKKIT_OPERATION_VALIDATE\x10\x01\x12\x1f\n" +
@@ -7117,7 +7184,12 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"'STACKKIT_OPERATION_OWNER_RECOVERY_WRITE\x10d\x12-\n" +
 	")STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT\x10e\x12#\n" +
 	"\x1fSTACKKIT_OPERATION_HOME_RESTORE\x10f\x12(\n" +
-	"$STACKKIT_OPERATION_HOST_UNIT_JOURNAL\x10g*|\n" +
+	"$STACKKIT_OPERATION_HOST_UNIT_JOURNAL\x10g\x12+\n" +
+	"'STACKKIT_OPERATION_HOME_ADDRESS_REQUEST\x10h\x12*\n" +
+	"&STACKKIT_OPERATION_HOME_ADDRESS_STATUS\x10i\x12(\n" +
+	"$STACKKIT_OPERATION_HOME_ADDRESS_OPEN\x10j\x12,\n" +
+	"(STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW\x10k\x12-\n" +
+	")STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON\x10l*|\n" +
 	"\x11StackKitDriftMode\x12#\n" +
 	"\x1fSTACKKIT_DRIFT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSTACKKIT_DRIFT_MODE_STANDARD\x10\x01\x12 \n" +

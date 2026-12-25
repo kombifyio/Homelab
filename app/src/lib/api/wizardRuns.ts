@@ -7,6 +7,12 @@
  * and fail closed without the Postgres control plane (503).
  */
 import { fetchApi, ApiRequestError } from "./client";
+import {
+  addressConfirmationOf,
+  addressRefusalOf,
+  confirmHomelabAddress,
+  type AddressEnrollment,
+} from "./homelabAddress";
 import type { LayoutRecommendationAcceptance } from "./layout";
 
 import { tr } from "#lib/i18n.svelte.js";
@@ -118,6 +124,8 @@ export interface WizardRunRequest {
    * recovery_passphrase_hash). First-run only; expansions omit it.
    */
   owner?: Record<string, unknown>;
+  /** Who confirmed the home's own kombify.me address; the server must name the same. */
+  home_address_email?: string;
   managed?: WizardRunManagedParams;
   remote?: WizardRunRemoteParams;
   substrate?: WizardRunSubstrateParams;
@@ -262,6 +270,9 @@ async function apiRequest<T>(
   return res.data;
 }
 
+/** Confirmations one submit goes through; each earlier failed try uses one. */
+const MAX_ADDRESS_ROUNDS = 5;
+
 /**
  * Execute a wizard run. Pass a stable idempotency key per semantic attempt:
  * the backend replays completed runs and resumes failed ones on the same key
@@ -276,14 +287,28 @@ export async function createWizardRun(
   // a bounded 5-minute projection budget. The client abort budget must stay
   // above that server budget so a slow but successful run is not orphaned
   // behind a fake timeout error (the idempotency key still replays it).
-  const run = await apiRequest<WizardRunResponseWire>(
-    "POST",
-    "/api/v1/wizard/runs",
-    JSON.stringify(req),
-    idempotencyKey ? { "X-Idempotency-Key": idempotencyKey } : undefined,
-    330_000,
-  );
-  return wizardRunResponseFromWire(run);
+  const send = (address_enrollment?: AddressEnrollment) =>
+    apiRequest<WizardRunResponseWire>(
+      "POST",
+      "/api/v1/wizard/runs",
+      JSON.stringify({ ...req, address_enrollment }),
+      idempotencyKey ? { "X-Idempotency-Key": idempotencyKey } : undefined,
+      330_000,
+    );
+  // A homelab on a server of one's own gets its kombify.me address under the
+  // person's account: confirm it with their session and send the run again. An
+  // earlier try may have given its enrollment up; the run then names the next.
+  let enrollment: AddressEnrollment | undefined;
+  for (let round = 0; ; round += 1) {
+    try {
+      return wizardRunResponseFromWire(await send(enrollment));
+    } catch (error) {
+      const confirmation = addressConfirmationOf(error);
+      if (!confirmation || round === MAX_ADDRESS_ROUNDS)
+        throw addressRefusalOf(error);
+      enrollment = await confirmHomelabAddress(confirmation);
+    }
+  }
 }
 
 /**

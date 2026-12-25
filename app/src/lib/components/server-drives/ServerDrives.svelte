@@ -9,7 +9,7 @@
     formatDateTime,
     formatNumber,
   } from "#lib/i18n.svelte.js";
-  import { parseApiError } from "#lib/api/errors.js";
+  import { homeChangeRefusalText, parseApiError } from "#lib/api/errors.js";
   import {
     changeServerDrive,
     getMediaFolder,
@@ -22,7 +22,14 @@
     type ServerDrivePhotos,
     type ServerDrives,
   } from "#lib/api/server-drives.js";
-  import { getHomelabIdentity } from "#lib/api/homelabIdentity.js";
+  import {
+    asOf,
+    NoCurrentAnswerError,
+    readUntilCurrent,
+  } from "#lib/api/current-answer.js";
+  import { getCurrentHomelabIdentity } from "#lib/api/homelabIdentity.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import OwnerRecoveryDialog from "#lib/components/wizard/owner/OwnerRecoveryDialog.svelte";
 
   let {
@@ -53,10 +60,14 @@
   const copyCheckMs = 30_000;
   // How long a copy asked for may take to show up as running.
   const copyStartMs = 5 * 60_000;
+  // An earlier state is shown while the server is asked again, which takes it
+  // up to two minutes; its answer is collected this often.
+  const refreshChecks = { everyMs: 3_000, rereads: 40 };
 
   let report = $state<ServerDrives | null>(null);
   let loading = $state(true);
-  let loadFailed = $state(false);
+  // Why the last check brought no current state; "" when it did.
+  let loadProblem = $state("");
   let localRefresh = $state(0);
   let busy = $state(false);
   let actionError = $state("");
@@ -100,25 +111,36 @@
       scope = server;
       if (!server) return;
       loading = true;
-      void getServerDrives(server).then(
+      const show = (value: ServerDrives) => {
+        report = value;
+        // From here on the server itself says whether a copy is running.
+        if (
+          value.copy?.running ||
+          value.copy?.state === "not-selected" ||
+          Date.now() - copyAskedAt > copyStartMs
+        ) {
+          copyAskedAfter = null;
+        }
+        loadProblem = "";
+      };
+      void readUntilCurrent(() => getServerDrives(server), {
+        ...refreshChecks,
+        wanted: () => current === request,
+        onEarlier: show,
+      }).then(
         (value) => {
-          if (current !== request) return;
-          report = value;
-          // From here on the server itself says whether a copy is running.
-          if (
-            value.copy?.running ||
-            value.copy?.state === "not-selected" ||
-            Date.now() - copyAskedAt > copyStartMs
-          ) {
-            copyAskedAfter = null;
-          }
-          loadFailed = false;
+          if (!value) return;
+          show(value);
           loading = false;
           if (value.copy?.recoverable === false) void loadRecoveryKey(server);
         },
-        () => {
+        (cause: unknown) => {
           if (current !== request) return;
-          loadFailed = true;
+          loadProblem =
+            cause instanceof NoCurrentAnswerError ||
+            reasonCode(cause) === "server_timeout"
+              ? tr("drives.problem.server_timeout")
+              : tr("drives.loadFailed");
           loading = false;
         },
       );
@@ -171,7 +193,7 @@
     if (!stackId || recoveryKey === "created" || settingUpRecovery) return;
     const current = ++recoveryRequest;
     try {
-      const { owner } = await getHomelabIdentity(stackId);
+      const { owner } = await getCurrentHomelabIdentity(stackId);
       // The key is made on the server that holds the recovery. A further
       // server of the homelab receives it later and seals a later copy to it.
       if (current !== recoveryRequest || owner.recovery?.server_id !== server)
@@ -197,6 +219,9 @@
     else localRefresh++;
   }
 
+  // The drives on the page are from before: a change or a new check is running,
+  // or the server did not answer.
+  const earlier = $derived(asOf(report, !loading && !loadProblem));
   const copy = $derived(report?.copy);
   const drives = $derived(report?.drives ?? []);
   const copying = $derived(
@@ -298,10 +323,29 @@
     return !!media?.folder && media.folder !== drive.media_folder;
   }
 
-  function failureText(error: unknown): string {
+  // Installed media apps change with the drive, and that changes the homelab.
+  // A drive for the backup never does, and finishing or taking back a change
+  // that failed half-way needs no plan.
+  function appsRefused(asking: Pending, drive: ServerDrive): boolean {
+    if (!$homeChangesRefused || !hasApps) return false;
+    if (asking.kind === "apps") return true;
+    if (asking.purpose !== "media") return false;
+    if (asking.kind === "erase") return true;
+    if (media?.change === "failed")
+      return $homeChangesRefused === "owner_decides";
+    return media?.folder === drive.media_folder;
+  }
+
+  function reasonCode(error: unknown): string | undefined {
     const details = parseApiError(error).details as
       { reason_code?: string } | undefined;
-    return problem(details?.reason_code ?? "other");
+    return details?.reason_code;
+  }
+
+  function failureText(error: unknown): string {
+    const refused = homeChangeRefusalText(error);
+    if (refused) return refused;
+    return problem(reasonCode(error) ?? "other");
   }
 
   // Points the media apps at a drive folder, or back with an empty folder.
@@ -523,10 +567,18 @@
 
     {#if loading && !report}
       <p class="mt-4 text-sm" role="status">{tr("drives.loading")}</p>
+    {:else if earlier}
+      <p
+        class="mt-4 text-xs text-muted-foreground"
+        role="status"
+        data-testid="server-drives-as-of"
+      >
+        {loading ? `${earlier} · ${tr("drives.loading")}` : earlier}
+      </p>
     {/if}
-    {#if loadFailed && !loading}
+    {#if loadProblem && !loading}
       <p class="mt-4 text-sm text-warning" role="alert">
-        {tr("drives.loadFailed")}
+        {loadProblem}
       </p>
     {/if}
     {#if report?.support === "offline"}
@@ -536,7 +588,7 @@
     {:else if report?.support === "update_required"}
       <p class="mt-4 text-sm" role="status">{tr("drives.updateRequired")}</p>
     {:else if report?.support === "available"}
-      {#if copy && !loadFailed}
+      {#if copy && !loadProblem}
         <div class="mt-4 border-t border-border pt-4" data-state={copy.state}>
           <p class="text-sm font-medium" role="status">
             {#if copying}
@@ -749,7 +801,9 @@
                 >
                   {tr(`drives.apps.${appsLine}`, { apps })}
                 </p>
-                {#if appsLine === "failed" || appsLine === "failedBack" || ((appsLine === "notYet" || appsLine === "laterNotYet") && !asking)}
+                {#if $homeChangesRefused === "owner_decides" && (appsLine === "failed" || appsLine === "failedBack")}
+                  <HomeChangeNote class="mt-2" />
+                {:else if appsLine === "failed" || appsLine === "failedBack" || ((appsLine === "notYet" || appsLine === "laterNotYet") && !asking)}
                   <Button
                     class="mt-2"
                     size="sm"
@@ -803,7 +857,11 @@
                       </p>
                     {/if}
                   {/if}
+                  {#if appsRefused(asking, drive)}
+                    <HomeChangeNote class="mt-1" />
+                  {/if}
                   <div class="mt-3 flex flex-wrap gap-2">
+                    {#if !appsRefused(asking, drive)}
                     <Button
                       variant={asking.kind === "erase"
                         ? "destructive"
@@ -820,6 +878,7 @@
                             : "drives.stop",
                       )}</Button
                     >
+                    {/if}
                     <Button
                       variant="ghost"
                       size="sm"

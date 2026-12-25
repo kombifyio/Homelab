@@ -102,6 +102,43 @@
       } catch (e) {
         /* localStorage unavailable: keep the dark-first default above. */
       }
+
+      // The reads that decide who is signed in start here, together, while the
+      // app's code is still loading; src/lib/api/read-share.ts hands each of
+      // them out once. A framed page gets its session from its host first, and
+      // the /auth/ pages change or hand on the session, so neither asks who is
+      // signed in.
+      if (typeof fetch === "function" && typeof AbortController === "function") {
+        var early = ["/api/v1/auth/mode", "/api/v2/auth/providers"];
+        var alone = false;
+        try {
+          alone = window.parent === window;
+        } catch (e) {}
+        if (alone && window.location.pathname.indexOf("/auth/") !== 0) {
+          early.push("/api/v2/whoami");
+        }
+        window.__homelabEarlyReads = { startedAt: Date.now(), reads: {} };
+        early.forEach(function (path) {
+          var abort = new AbortController();
+          var timer = setTimeout(function () {
+            abort.abort();
+          }, 10000);
+          var read = fetch(path, {
+            credentials: "include",
+            signal: abort.signal,
+          });
+          // A failed early read is repeated by the app, which reports it.
+          read.then(
+            function () {
+              clearTimeout(timer);
+            },
+            function () {
+              clearTimeout(timer);
+            },
+          );
+          window.__homelabEarlyReads.reads[path] = read;
+        });
+      }
     </script>
     <style>
       #homelab-initial-loading {

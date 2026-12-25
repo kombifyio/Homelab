@@ -88,6 +88,53 @@ var stackLockGuardedOperations = map[string]bool{
 	jobs.StackKitLifecyclePaperworkMove: true,
 }
 
+// operationsWithoutPlan are the stack operations every owner may run on their
+// own home: reading, backup and restore (workspace D-2026-12-21-17), undoing a
+// change, repairing the certificate, and the owner's own SSH access. Every
+// other operation changes the running home and needs a plan, except an upgrade
+// that brings a security fix for the server (operationNeedsPlan).
+var operationsWithoutPlan = map[string]bool{
+	jobs.StackKitLifecyclePlan:                  true,
+	jobs.StackKitLifecycleVerify:                true,
+	jobs.StackKitLifecycleDriftDetect:           true,
+	jobs.StackKitLifecycleNetworkStatus:         true,
+	jobs.StackKitLifecycleServiceLogs:           true,
+	jobs.StackKitLifecycleBackupRun:             true,
+	jobs.StackKitLifecycleBackupStatus:          true,
+	jobs.StackKitLifecycleBackupConfigure:       true,
+	jobs.StackKitLifecycleBackupRestore:         true,
+	jobs.StackKitLifecycleBackupRestoreActivate: true,
+	jobs.StackKitLifecycleBackupRestoreRecover:  true,
+	jobs.StackKitLifecycleBackupTargetRecipient: true,
+	jobs.StackKitLifecycleBackupTargetImport:    true,
+	jobs.StackKitLifecycleBackupTargetRebind:    true,
+	jobs.StackKitLifecycleRestoreDrill:          true,
+	jobs.StackKitLifecycleRollback:              true,
+	jobs.StackKitLifecyclePublicTLSRepair:       true,
+	jobs.StackKitLifecycleSSHTrustRecipient:     true,
+	jobs.StackKitLifecycleSSHTrustApply:         true,
+}
+
+func (h crudRouteHandlers) operationNeedsPlan(ctx context.Context, input jobs.StackKitLifecycleRequest) bool {
+	operation := strings.ToLower(strings.TrimSpace(input.Operation))
+	if operation == jobs.StackKitLifecycleUpgrade {
+		return !input.DryRun && !h.orch.StackKitsUpdateWithoutPlan(ctx, input.TenantID, input.OwnerID, strings.TrimSpace(input.AgentID), input.TargetRelease)
+	}
+	return !operationsWithoutPlan[operation]
+}
+
+const stackStatusRunning = "running"
+
+// HomeRuns reports a home that a rollout already brought up. Its first setup
+// needs no plan, a change of it does.
+func HomeRuns(stack *controlplane.Stack) bool {
+	if stack == nil {
+		return false
+	}
+	_, applied := jobs.DecodeStackKitRolloutBinding(stack.Config[jobs.StackKitRolloutBindingResultField])
+	return applied || strings.TrimSpace(stack.Status) == stackStatusRunning
+}
+
 // lockedStackServices returns the ids of the stack's locked services for an
 // operation that would mutate them. It fails closed: if the service projection
 // cannot be read, the operation is refused rather than run past an unknown
@@ -234,6 +281,13 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 			return httpx.BadRequest(e, "candidate_spec must be a StackSpec object")
 		}
 		input.CandidateSpecJSON = candidate
+	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil && h.operationNeedsPlan(e.Request.Context(), input) {
+		// Somebody else's home keeps its own answer.
+		if _, stackErr := h.findOwnedStoreStack(e, stackID); stackErr != nil {
+			return stackErr
+		}
+		return refusal
 	}
 	if len(input.CandidateSpecJSON) > 0 && h.stackStore != nil {
 		stack, stackErr := h.findOwnedStoreStack(e, stackID)

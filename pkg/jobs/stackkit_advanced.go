@@ -220,6 +220,9 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 	if prepare != nil {
 		prepare(command)
 	}
+	if stackkitcommand.IsLongAdvancedChange(command.Operation) {
+		command.TimeoutSeconds = advancedChangeTimeoutSeconds(ctx, d.request.TenantID, d.request.AgentID)
+	}
 	command.AdvancedCapability = capability.Raw
 	if validateErr := stackkitcommand.ValidateCommand(command); validateErr != nil {
 		return stackkitcommand.AdvancedOperationResult{}, nil, fmt.Errorf("build Advanced %s command: %w", catalogOperation, validateErr)
@@ -246,7 +249,7 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 				Operation: catalogOperation, ReasonCode: denial.ReasonCode, Message: denial.Message,
 			}
 		}
-		if step == stackKitStepChangeSetCreate && stackKitServerBusy(result) {
+		if (step == stackKitStepChangeSetCreate || step == stackKitStepRestoreDrill) && stackKitServerBusy(result) {
 			return stackkitcommand.AdvancedOperationResult{}, normalized, errStackKitServerBusy
 		}
 		return stackkitcommand.AdvancedOperationResult{}, normalized, fmt.Errorf("StackKits %s failed with exit code %d: %s", catalogOperation, result.ExitCode, strings.TrimSpace(result.Stderr))
@@ -461,6 +464,24 @@ func verifyExpectedSurvivalIdentity(expectedNode, expectedWorkload string, surv 
 	return nil
 }
 
+// advancedCapabilityMargin is the least time a capability must have left for
+// the step that follows a create to start with it.
+const advancedCapabilityMargin = time.Minute
+
+// createdChangeSet is a stored change set with the capability it is bound to.
+type createdChangeSet struct {
+	capability advancedissuer.Capability
+	result     stackkitcommand.AdvancedOperationResult
+	normalized map[string]interface{}
+}
+
+// advancedCreateRepeatable reports a create that a new capability can repeat:
+// it succeeded, or StackKits refused it only for its expired capability.
+func advancedCreateRepeatable(err error) bool {
+	var denied *AdvancedOperationDeniedError
+	return err == nil || errors.As(err, &denied) && denied.ReasonCode == "advanced_capability_expired"
+}
+
 func advancedResultMap(result stackkitcommand.AdvancedOperationResult) map[string]interface{} {
 	out := map[string]interface{}{advancedOperationField: result.Operation, resultStatusField: result.Status}
 	if result.ChangeSetID != "" {
@@ -586,9 +607,11 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 				command.DecisionReceipt, command.DecisionPrincipal = receipt, request.DecisionPrincipal
 			}
 		}
+		attempts, started := 0, time.Now()
 		attempt := func(number int) error {
 			id := commandID
 			normalized = nil
+			attempts, started = number, time.Now()
 			if number > 1 {
 				// The refused create did nothing. The capability of the wait's
 				// start may end before the later steps, so a new one is issued.
@@ -608,6 +631,24 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 			stepErr = whenServerIdle(ctx, cfg.serverBusy, attempt)
 		} else {
 			stepErr = attempt(1)
+		}
+		if step == stackKitStepChangeSetCreate && time.Since(started) > advancedissuer.DefaultTTL/2 && advancedCreateRepeatable(stepErr) {
+			// This create first took back an interrupted earlier change. Its
+			// capability is used up or too old for the next step, and a set
+			// only runs with the capability that created it.
+			first, firstErr := createdChangeSet{capability, admitted, normalized}, stepErr
+			previous := attempts
+			repeat := func(number int) error { return attempt(previous + number) }
+			if cfg.serverBusy != nil {
+				stepErr = whenServerIdle(ctx, cfg.serverBusy, repeat)
+			} else {
+				stepErr = repeat(1)
+			}
+			if stepErr != nil && firstErr == nil && ctx.Err() == nil && time.Until(first.capability.ExpiresAt) > advancedCapabilityMargin {
+				// The first set is stored and its capability still opens it.
+				capability, admitted, normalized, stepErr = first.capability, first.result, first.normalized, nil
+				summary["capability_id"] = capability.ID
+			}
 		}
 		if normalized != nil {
 			stepResults = append(stepResults, normalized)
@@ -733,6 +774,9 @@ func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 // belongs to every home and to no plan (D-2026-12-21-17). It first configures
 // that repository for the applied plan, which the drill's snapshot needs.
 func runAdvancedStackKitLifecycleJob(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) error {
+	if req.Operation == StackKitLifecycleRestoreDrill && req.ScheduledRestoreCheck {
+		return runScheduledRestoreCheck(ctx, cfg, job, q, req, release)
+	}
 	if req.Operation == StackKitLifecycleRestoreDrill {
 		job.setStep("stackkit_backup_configure")
 		q.UpdateProgress(job.ID, 20, "Configuring the owner-bound backup repository for the restore drill")
@@ -808,6 +852,9 @@ func configureStackKitBackupForDrill(ctx context.Context, sender StackKitCommand
 	if err != nil {
 		return fmt.Errorf("restore-drill backup configuration dispatch failed: %w", err)
 	}
+	if stackKitServerBusy(result) {
+		return errStackKitServerBusy
+	}
 	if err := requireSuccessfulNativeBackupStep("backup configure", result); err != nil {
 		return err
 	}
@@ -853,6 +900,10 @@ func (r *deployRollout) requireAdvancedRestoreDrill(release stackkitrelease.Rele
 	return nil
 }
 
+// RolloutDrillSuffix makes the command id of a rollout's restore drill from the
+// rollout's job.
+const RolloutDrillSuffix = "-restore-drill"
+
 // runAdvancedRestoreDrill runs the rollout's restore drill as the Advanced
 // restore.drill operation of the pinned release.
 func (r *deployRollout) runAdvancedRestoreDrill(ctx context.Context, request StackKitLifecycleRequest, release stackkitrelease.Release, planHash string) (map[string]interface{}, error) {
@@ -864,7 +915,7 @@ func (r *deployRollout) runAdvancedRestoreDrill(ctx context.Context, request Sta
 	if cfg.ManagedStackKitInventory == nil {
 		cfg.ManagedStackKitInventory = r.cfg.ManagedStackKitInventory
 	}
-	summary, err := runAdvancedStackKitLifecycle(ctx, cfg, release, r.job.ID+"-restore-drill", request)
+	summary, err := runAdvancedStackKitLifecycle(ctx, cfg, release, r.job.ID+RolloutDrillSuffix, request)
 	if err != nil {
 		return nil, err
 	}

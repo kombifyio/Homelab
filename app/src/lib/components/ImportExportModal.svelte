@@ -181,7 +181,7 @@
       <button
         onclick={() => (mode = "export")}
         data-kx="plate"
-        class="w-full p-4 text-left transition-colors hover:border-primary/50 hover:bg-primary/10"
+        class="w-full p-4 text-start transition-colors hover:border-primary/50 hover:bg-primary/10"
       >
         <div class="flex items-center gap-3">
           <svg
@@ -209,7 +209,7 @@
       <button
         onclick={() => (mode = "import")}
         data-kx="plate"
-        class="w-full p-4 text-left transition-colors hover:border-primary/50 hover:bg-primary/10"
+        class="w-full p-4 text-start transition-colors hover:border-primary/50 hover:bg-primary/10"
       >
         <div class="flex items-center gap-3">
           <svg

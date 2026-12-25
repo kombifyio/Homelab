@@ -46,6 +46,23 @@ type OwnApplicationRequest struct {
 	Checkpoint    string `json:"checkpoint,omitempty"`
 	ReviewDigest  string `json:"review_digest,omitempty"`
 	ReviewJobID   string `json:"review_job_id,omitempty"`
+	// SecurityUpdate is set by the control plane, never by a client: the
+	// update installs the version that fixes a known vulnerability.
+	SecurityUpdate bool `json:"security_update,omitempty"`
+}
+
+// WithoutPlan reports the steps every owner may run on their own server: the
+// backup (workspace D-2026-12-21-17), a security update, and undoing or closing
+// an update.
+func (o OwnApplicationRequest) WithoutPlan() bool {
+	switch o.Step {
+	case stackkitcommand.OwnApplicationBackup, stackkitcommand.OwnApplicationRollback,
+		stackkitcommand.OwnApplicationCheckpointRollback, stackkitcommand.OwnApplicationCheckpointDiscard:
+		return true
+	case stackkitcommand.OwnApplicationUpdate:
+		return o.SecurityUpdate
+	}
+	return false
 }
 
 func validateOwnApplicationRequest(req *StackKitLifecycleRequest) error {
@@ -192,7 +209,11 @@ func runOwnApplicationJob(ctx context.Context, cfg StackKitLifecycleConfig, job 
 		if cfg.ApplicationAuthorize == nil {
 			return NewConfigError(fmt.Errorf("application operate authority is unavailable"))
 		}
-		if err := cfg.ApplicationAuthorize(contextWithJobAuthorization(ctx, job), req.TenantID, req.OwnerID, o.ServerID); err != nil {
+		authorized := contextWithJobAuthorization(ctx, job)
+		if o.WithoutPlan() {
+			authorized = contextWithoutPlan(ctx, job)
+		}
+		if err = cfg.ApplicationAuthorize(authorized, req.TenantID, req.OwnerID, o.ServerID); err != nil {
 			job.replaceResult(ownApplicationFailure(base, o.Step, "denied", "application_operate_denied"))
 			return NewPermanentError(fmt.Errorf("application operate authority denied: %w", err))
 		}

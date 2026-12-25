@@ -1,5 +1,6 @@
 <script lang="ts">
   import { creation } from "./creation-controller.svelte.js";
+  import HomeAddressStatus from "#lib/components/HomeAddressStatus.svelte";
   import HostBaselineSummary from "#lib/components/HostBaselineSummary.svelte";
   import IdentitySetup from "#lib/components/wizard/owner/IdentitySetup.svelte";
   import OwnerAccessGuide from "#lib/components/wizard/owner/OwnerAccessGuide.svelte";
@@ -115,6 +116,9 @@
     route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
   />
   <IdentitySetup deploymentId={creation.stackId} />
+{/if}
+{#if creation.stackId && creation.homelabInstalled}
+  <HomeAddressStatus stackId={creation.stackId} />
 {/if}
 {#if profileOwner && !creation.degradedCompletion}
   <CreationProfileOwner />

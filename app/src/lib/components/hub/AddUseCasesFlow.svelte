@@ -14,6 +14,8 @@
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import CreationPageFrame from "#lib/components/wizard/CreationPageFrame.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { getKitDeployment } from "#lib/api/stacks.js";
   import { getHomelab } from "#lib/api/homelab.js";
   import { CANONICAL_USE_CASE_GOALS } from "#lib/wizard/standardBundle.js";
@@ -71,6 +73,7 @@
     }),
   );
   let homelabName = $state("");
+  let running = $state(false);
   let deferredGoals = $state<string[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
@@ -85,6 +88,7 @@
     try {
       const deployment = await getKitDeployment(stackId);
       homelabName = deployment?.name ?? "";
+      running = Boolean(deployment?.home_runs);
       // Profile wishes are non-executable. The owner starts one explicitly;
       // the ordinary wizard still checks catalog, placement and admission.
       const home = await getHomelab().catch(() => null);
@@ -163,6 +167,9 @@
         {tr("layout.addUseCases.subtitle")}
       </p>
     </header>
+    {#if $homeChangesRefused && running}
+      <HomeChangeNote />
+    {:else}
     {#if deferredGoals.length > 0}
       <section class="mb-6 rounded-lg border border-border p-4" aria-label={tr("layout.expansion.title")}>
         <h2 class="font-semibold">{tr("layout.expansion.title")}</h2>
@@ -206,5 +213,6 @@
         {/if}
       {/snippet}
     </CreationPageFrame>
+    {/if}
   {/if}
 </div>

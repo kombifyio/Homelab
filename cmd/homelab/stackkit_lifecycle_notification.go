@@ -7,6 +7,8 @@ import (
 	"time"
 
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
+	"github.com/kombifyio/homelab/pkg/appreleases"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/logger"
 )
@@ -15,6 +17,8 @@ const stackKitLifecycleNotificationTopic = "jobs.completed"
 
 type stackKitLifecycleNotificationOutbox interface {
 	Enqueue(context.Context, productnotifications.ProductEvent) error
+	ApplicationIdentity(ctx context.Context, tenantID, serviceID string) (name, image string, err error)
+	ApplicationChange(image, from, to string) appreleases.Change
 }
 
 // stackKitLifecycleNotifier projects only the canonical terminal job snapshot.
@@ -22,6 +26,9 @@ type stackKitLifecycleNotificationOutbox interface {
 // central Notifications service and the existing Homelab outbox.
 type stackKitLifecycleNotifier struct {
 	outbox stackKitLifecycleNotificationOutbox
+	// releaseChanges summarizes the released notes between two StackKits
+	// releases for the use cases of the job's home.
+	releaseChanges func(ctx context.Context, tenantID, ownerID, stackID, from, to string) (changes []string, security bool, changelogURL string)
 }
 
 func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job jobs.JobSnapshot) error {
@@ -46,11 +53,17 @@ func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job j
 			"has_owner", ownerID != "", "has_stackkit_id", stackKitID != "", "has_node_id", nodeID != "")
 		return nil
 	}
-	deepLink := "/dashboard"
 	completedAt := time.Now().UTC()
 	if job.CompletedAt != nil {
 		completedAt = job.CompletedAt.UTC()
 	}
+	if job.Type == jobs.JobTypeStackKitLifecycle && strings.EqualFold(stackKitNotificationString(job, "operation"), jobs.StackKitLifecycleUpgrade) {
+		return n.observeReleaseUpdate(ctx, job, productnotifications.ReleaseUpdateNotice{
+			TenantID: tenantID, OwnerID: ownerID, JobID: strings.TrimSpace(job.ID), StackID: kitDeploymentID,
+			StackKitID: stackKitID, NodeID: nodeID, State: state, CompletedAt: completedAt,
+		})
+	}
+	deepLink := "/dashboard"
 	subject, body := stackKitLifecycleNotificationCopy(stackKitID, operation, state)
 	payload := map[string]any{
 		"subject": subject, "body": body, "link_url": deepLink,
@@ -73,6 +86,31 @@ func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job j
 			SubjectRef: "stackkit:" + stackKitID, DeepLink: deepLink,
 			GroupKey: "kit_deployment:" + kitDeploymentID, Priority: priority,
 		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// observeReleaseUpdate says how the update of the home's software ended, only
+// as far as the node's result proves it.
+func (n stackKitLifecycleNotifier) observeReleaseUpdate(ctx context.Context, job jobs.JobSnapshot, notice productnotifications.ReleaseUpdateNotice) error {
+	if target, _ := job.Result[jobs.StackKitsTargetResultField].(map[string]any); target["outcome"] == "already_current" || job.Payload["dry_run"] == true {
+		return nil // Nothing ran: an earlier update had already finished.
+	}
+	outcome, _ := job.Result[jobs.UpgradeOutcomeResultField].(map[string]any)
+	from, _ := outcome["previous_release"].(string)
+	to, _ := outcome["target_release"].(string)
+	if to == "" {
+		to = stackKitNotificationString(job, "target_release")
+	}
+	notice.Home = jobs.UpgradeHomeState(job)
+	notice.From, notice.To = strings.TrimPrefix(from, "v"), strings.TrimPrefix(to, "v")
+	if notice.Home == controlplane.StackKitsHomeUpdated && n.releaseChanges != nil {
+		notice.Changes, notice.Security, notice.ChangelogURL = n.releaseChanges(ctx, notice.TenantID, notice.OwnerID, notice.StackID, from, to)
+	}
+	for _, event := range notice.Events() {
+		if err := n.outbox.Enqueue(ctx, event); err != nil {
 			return err
 		}
 	}

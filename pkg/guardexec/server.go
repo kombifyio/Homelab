@@ -331,7 +331,7 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 			return deny(CodeInvalidRequest, "%v", err)
 		}
 		// Admitted on a host in Guard recovery too: it only starts again what
-		// an interrupted backup stopped.
+		// an interrupted backup or application release stopped.
 		backend, ok := s.Backend.(interface {
 			InterruptedBackups(context.Context, string) (BackupInterruption, error)
 			ResumeBackup(context.Context, string) (BackupInterruption, error)

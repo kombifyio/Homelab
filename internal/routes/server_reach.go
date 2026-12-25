@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -131,7 +132,7 @@ func (h serverRuntimeHandlers) reachSetPublic(e *httpx.Event) error {
 	if request.Enabled {
 		gate := entitlementGateOrHosted(h.postureEntitlements)
 		if !gate.SignedGrant(e.Request.Context(), ServerMaintenanceEntitlement) {
-			return writeEntitlementDenial(e, "homelab.servers.reach.set", ServerMaintenanceEntitlement)
+			return tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 		}
 		var admitted bool
 		if agentID, admitted = freshPersonOrActingAgent(e.Request.Context(), gate, h.now().UTC(), serverReachStepUpMaxAge); !admitted {

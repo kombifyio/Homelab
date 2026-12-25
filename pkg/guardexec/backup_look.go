@@ -64,7 +64,7 @@ func (o *Observer) BackupStatus(ctx context.Context, params BackupStatusParams) 
 // repository with a recent snapshot, no warning, and a second copy that is
 // there or that the owner did not choose.
 func (l backupLook) holds(now time.Time) bool {
-	if since := now.Sub(l.At); since < 0 || since >= guardposture.BackupLookMaxAge || !l.Answer.Supported || l.Answer.ExitCode != 0 || l.Answer.BackupSetupFailed {
+	if since := now.Sub(l.At); since < 0 || since >= guardposture.BackupLookMaxAge || !l.Answer.Supported || l.Answer.ExitCode != 0 || l.Answer.BackupSetupFailed || l.Answer.BackupRunFailed {
 		return false
 	}
 	var status struct {

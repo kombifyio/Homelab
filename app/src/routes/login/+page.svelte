@@ -219,7 +219,8 @@
     emergencyBusy = true;
     try {
       await loginWithLocalSession(emergencyEmail, emergencyPassword);
-      await authStore.init();
+      // This page has settled as signed out before: the session is read again.
+      await authStore.refreshSession();
       await goto(
         hostNavigation ? withHostNavigation("/dashboard") : "/dashboard",
       );

@@ -87,6 +87,15 @@ func (s *HouseholdCommandSender) SendStackKitCommandForTenant(ctx context.Contex
 		return nil, err
 	}
 	defer tx.Rollback()
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT && command.HouseholdProjectionAction == "add" {
+		// The add names the person. An erasure of their account since this step
+		// began has made the binding anonymous, and nothing may name them again.
+		var live int
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM household_projection_bindings WHERE tenant_id=$1 AND action='add'
+   AND encode(sha256(convert_to(owner_subject_id||E'\n'||cloud_subject,'UTF8')),'hex')=$2 FOR SHARE`, tenant, key).Scan(&live); err != nil {
+			return nil, ErrHouseholdCommandUnresolved
+		}
+	}
 	var priorID, priorAgent, priorInstance string
 	var priorRevision uint64
 	var priorRaw []byte

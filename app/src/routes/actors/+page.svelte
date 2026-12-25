@@ -33,6 +33,8 @@
     edgeLoadErrorMessage,
     loadDevices,
     loadPeople,
+    PEOPLE_REREAD_MS,
+    PEOPLE_REREADS,
     sortDevices,
     type DeviceEntry,
     type PeopleEntry,
@@ -100,7 +102,6 @@
   let peopleRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let peopleRetryCount = 0;
   let mounted = false;
-  const maxPeopleRetries = 6;
 
   function ownerName(): string {
     return (
@@ -130,12 +131,12 @@
       if (
         result.state === "ready" &&
         result.refreshNeeded &&
-        peopleRetryCount < maxPeopleRetries
+        peopleRetryCount < PEOPLE_REREADS
       ) {
         peopleRetryCount += 1;
         peopleRetryTimer = setTimeout(
           () => void loadPeopleSection(true),
-          5_000,
+          PEOPLE_REREAD_MS,
         );
       }
     } catch {

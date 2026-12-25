@@ -207,7 +207,7 @@
                           <span class="font-medium">{check.type}</span>
                           {#if check.minVersion}
                             <span
-                              class="ml-2 text-xs px-1.5 py-0.5 bg-muted rounded text-foreground"
+                              class="ms-2 text-xs px-1.5 py-0.5 bg-muted rounded text-foreground"
                               >{tr("ui.creationRequirements.minVersion", { version: check.minVersion })}</span
                             >
                           {/if}

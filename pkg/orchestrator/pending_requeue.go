@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -29,10 +30,11 @@ const (
 	// directory cannot flood the queue.
 	maxPendingJobRequeuesPerBoot = 200
 
-	// pendingJobRecoveryWindow bounds how old a stranded pending job may be to
-	// be re-enqueued. A crash is followed by a restart within seconds; a job
-	// that has been pending longer was almost certainly superseded by a later
-	// dispatch and must not be resurrected behind the user's back.
+	// pendingJobRecoveryWindow bounds how long a pending job may have been
+	// without a process to be re-enqueued. A crash is followed by a restart
+	// within seconds; a job left alone for longer was almost certainly
+	// superseded by a later dispatch and must not be resurrected behind the
+	// user's back, unless it waited and changes nothing (pendingJobKeeps).
 	pendingJobRecoveryWindow = time.Hour
 )
 
@@ -61,16 +63,35 @@ func redactedJobPayloadForRecovery(payload map[string]any) map[string]any {
 	redacted := make([]string, 0, len(jobRecoveryRedactedPayloadKeys))
 	for key, value := range payload {
 		if isJobRecoveryRedactedKey(key) {
-			redacted = append(redacted, key)
+			// An absent credential takes nothing from the job: it resumes.
+			if !absentPayloadValue(value) {
+				redacted = append(redacted, key)
+			}
 			continue
 		}
 		out[key] = value
+	}
+	if payload[jobs.ScheduledRestoreCheckKey] == true {
+		// Nothing is stripped here. The mark keeps every boot pass from taking the
+		// test up again: also that of an earlier revision, which would run it
+		// without the check for room and without telling the schedule. Each
+		// revision skips a marked job, whenever it boots, and the schedule itself
+		// closes a test that never began (backupjobs.RestoreChecker).
+		redacted = append(redacted, jobs.ScheduledRestoreCheckKey)
 	}
 	if len(redacted) > 0 {
 		sort.Strings(redacted)
 		out[jobRecoveryRedactionMarkerKey] = redacted
 	}
 	return out
+}
+
+func absentPayloadValue(value any) bool {
+	if value == nil {
+		return true
+	}
+	reflected := reflect.ValueOf(value)
+	return reflected.Kind() == reflect.Pointer && reflected.IsNil()
 }
 
 func isJobRecoveryRedactedKey(key string) bool {
@@ -121,10 +142,16 @@ func pendingJobMaxAttempts(jobType jobs.JobType) int {
 //   - a handler is registered for its type, so the queue cannot terminalize
 //     it as unknown,
 //   - it is the stack's newest job and is inside the recovery window, so a
-//     later dispatch supersedes it instead of racing it.
+//     later dispatch supersedes it instead of racing it. A job that waited is
+//     superseded only by a later setup or removal or a later finished change,
+//     and it has no window when it only reads or copies the home,
+//   - it does not wait for something with a recovery of its own,
+//   - no process holds it any more, and this one won the claim on it.
 //
-// The per-stack execution claim remains the single-flight authority: a job
-// another replica already picked up is deferred by the queue, not duplicated.
+// A job past the recovery window is ended instead when it would change or stop
+// something, or when nothing can continue it: the owner starts it again.
+// The pass runs at startup and again with every reclaim pass: at a rolling
+// release the previous process still holds its jobs when the new one starts.
 func (o *Orchestrator) RequeuePendingJobs(ctx context.Context) (int, error) {
 	if o == nil || o.jobStore == nil || o.queue == nil {
 		return 0, nil
@@ -165,7 +192,9 @@ func (o *Orchestrator) RequeuePendingJobs(ctx context.Context) (int, error) {
 			break
 		}
 	}
-	o.log.Info("pending_jobs_requeued", "requeued", requeued, "skipped", skipped)
+	if requeued > 0 {
+		o.log.Info("pending_jobs_requeued", "requeued", requeued, "skipped", skipped)
+	}
 	return requeued, nil
 }
 
@@ -188,7 +217,6 @@ func (o *Orchestrator) requeueTenantPendingJobs(ctx context.Context, tenantID st
 }
 
 func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID string, now time.Time, rows []controlplane.Job, checkRecoveryWindow bool) (int, int) {
-	var err error
 	requeued := 0
 	skipped := 0
 	for index := range rows {
@@ -205,76 +233,39 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 		if existing, queued := o.queue.Get(row.ID); queued && !existing.Snapshot().PersistenceSuppressed {
 			continue
 		}
-		row, err = o.hydratePendingOriginalRestore(ctx, row)
-		if err != nil {
-			skipped++
-			o.log.Warn("pending_original_restore_proof_unavailable", "job_id", rows[index].ID, "error", err)
-			continue
-		}
-		if redacted := jobRecoveryRedactedKeys(row.Payload); len(redacted) > 0 {
-			skipped++
-			o.log.Warn("pending_job_requeue_skipped_redacted",
-				"job_id", row.ID, "stack_id", row.StackID, "type", row.Type,
-				"redacted_keys", strings.Join(redacted, ","))
-			continue
-		}
-		if len(row.Payload) == 0 {
-			skipped++
-			o.log.Warn("pending_job_requeue_skipped_no_payload",
-				"job_id", row.ID, "stack_id", row.StackID, "type", row.Type)
-			continue
-		}
-		if err := o.validatePendingPartialInitRetry(ctx, row); err != nil {
-			skipped++
-			o.log.Warn("pending_job_requeue_skipped_native_retry_binding", "job_id", row.ID, "stack_id", row.StackID, "error", err)
-			continue
-		}
-		if checkRecoveryWindow && row.CreatedAt.Before(now.Add(-pendingJobRecoveryWindow)) {
-			skipped++
-			o.log.Warn("pending_job_requeue_skipped_stale",
-				"job_id", row.ID, "stack_id", row.StackID, "type", row.Type,
-				"created_at", row.CreatedAt.UTC().Format(time.RFC3339))
-			continue
-		}
-		jobType := jobs.JobType(strings.TrimSpace(row.Type))
-		if !o.queue.HasHandler(jobType) {
-			skipped++
-			o.log.Warn("pending_job_requeue_skipped_unknown_type",
-				"job_id", row.ID, "stack_id", row.StackID, "type", row.Type)
-			continue
-		}
-		superseded, supersedeErr := o.pendingJobIsSuperseded(ctx, tenantID, row)
-		if supersedeErr != nil {
-			o.log.Warn("pending_job_supersede_check_failed",
-				"job_id", row.ID, "stack_id", row.StackID, "error", supersedeErr)
-			continue
-		}
-		if superseded {
+		if pendingJobHasOwnRecovery(row) {
 			skipped++
 			continue
 		}
-		payload := make(map[string]any, len(row.Payload))
-		for key, value := range row.Payload {
-			payload[key] = value
+		// The process that holds a job keeps writing its row, so the last write
+		// and not the age says how long the job has been alone.
+		stale := checkRecoveryWindow && row.UpdatedAt.Before(now.Add(-pendingJobRecoveryWindow))
+		if stale && !pendingJobKeeps(row) {
+			skipped++
+			o.endStalePendingJob(ctx, tenantID, row)
+			continue
 		}
-		job := &jobs.Job{
-			ID:          row.ID,
-			Type:        jobType,
-			TargetType:  targetTypeStack,
-			TargetID:    row.StackID,
-			Payload:     payload,
-			Result:      row.Result,
-			MaxAttempts: pendingJobMaxAttempts(jobType),
-		}
-		if automatic {
-			err = job.BindTenantID(tenantID)
-			if err == nil {
-				err = o.enqueueReservedJob(job, tenantID)
+		row, verdict := o.pendingJobRunnable(ctx, tenantID, row)
+		if verdict != pendingJobRuns {
+			skipped++
+			if stale && verdict == pendingJobOver {
+				o.endStalePendingJob(ctx, tenantID, row)
 			}
-		} else {
-			err = o.enqueueWithSync(job, tenantID)
+			continue
 		}
-		if err != nil {
+		if !automatic {
+			claimErr := o.jobStore.ClaimPendingJob(ctx, pendingJobClaim(tenantID, row))
+			if errors.Is(claimErr, controlplane.ErrConflict) {
+				// Another process holds the job. A later pass looks again.
+				skipped++
+				continue
+			}
+			if claimErr != nil {
+				o.log.Warn("pending_job_claim_failed", "job_id", row.ID, "stack_id", row.StackID, "error", claimErr)
+				continue
+			}
+		}
+		if err := o.requeuePendingJob(ctx, tenantID, row, automatic); err != nil {
 			o.log.Warn("pending_job_requeue_failed", "job_id", row.ID, "stack_id", row.StackID, "error", err)
 			continue
 		}
@@ -282,6 +273,180 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 		o.log.Info("pending_job_requeued", "job_id", row.ID, "stack_id", row.StackID, "type", row.Type)
 	}
 	return requeued, skipped
+}
+
+func pendingJobClaim(tenantID string, row controlplane.Job) controlplane.PendingJobClaim {
+	return controlplane.PendingJobClaim{TenantID: tenantID, JobID: row.ID, StackID: row.StackID, StartedAt: row.StartedAt}
+}
+
+// pendingJobHasOwnRecovery reports a job that waits for a provider, a server or
+// its Guard. The recovery of exactly that wait continues it from its durable
+// checkpoint; the plain payload here would start it over.
+func pendingJobHasOwnRecovery(row controlplane.Job) bool {
+	if isManagedProviderDecommissionRecovery(row) {
+		return true
+	}
+	if !pendingJobWaits(row) {
+		return false
+	}
+	if isManagedProviderProvisionRecovery(row) {
+		return true
+	}
+	_, err := managedRolloutResumeKind(row)
+	return err == nil
+}
+
+func pendingJobWaits(row controlplane.Job) bool {
+	wait, waiting := row.Result["job_wait"].(map[string]any)
+	return waiting && stringFromAny(wait["state"]) == string(jobs.JobStateWaiting)
+}
+
+// pendingJobKeeps reports a job that runs however long no process held it: it
+// waited and only reads or copies the home, or it replays a provider wait from
+// its own checkpoint. Everything else belongs to a moment that is over. The
+// owner has used the home since, and a restore, a stop or an app change would
+// come without a new request.
+func pendingJobKeeps(row controlplane.Job) bool {
+	return isManagedProviderProvisionRecovery(row) ||
+		(pendingJobWaits(row) && jobs.ChangesNothingOnHome(jobs.JobType(row.Type), row.Payload, row.Result))
+}
+
+type pendingJobVerdict int
+
+const (
+	// pendingJobLater: something is missing that a later pass can find.
+	pendingJobLater pendingJobVerdict = iota
+	pendingJobRuns
+	// pendingJobOver: no later pass can run the row either. Its credential was
+	// never stored, it has no payload, or a later job took its place.
+	pendingJobOver
+)
+
+// pendingJobRunnable reports whether the durable row is enough to run the job
+// again, and returns the row it runs from. A job that is not stays as it is
+// until the recovery window ends it: until then the person can repeat the
+// request that carries what the row lacks.
+func (o *Orchestrator) pendingJobRunnable(ctx context.Context, tenantID string, row controlplane.Job) (controlplane.Job, pendingJobVerdict) {
+	refuse := func(verdict pendingJobVerdict, reason string, err error) (controlplane.Job, pendingJobVerdict) {
+		// Every pass sees the row again; one line per process is enough.
+		if _, noted := o.pendingRefusals.LoadOrStore(row.ID+"\x00"+reason, struct{}{}); !noted {
+			o.log.Warn("pending_job_requeue_skipped", "reason", reason, "job_id", row.ID, "stack_id", row.StackID, "type", row.Type, "error", err)
+		}
+		return row, verdict
+	}
+	if !o.queue.HasHandler(jobs.JobType(strings.TrimSpace(row.Type))) {
+		return refuse(pendingJobLater, "unknown_type", nil)
+	}
+	if isManagedProviderProvisionRecovery(row) {
+		// The replay reads the lease and the operation from the checkpoint and
+		// the setup from the home, never from the payload.
+		return row, pendingJobRuns
+	}
+	hydrated, err := o.hydratePendingOriginalRestore(ctx, row)
+	if err != nil {
+		return refuse(pendingJobLater, "original_restore_proof_unavailable", err)
+	}
+	row = hydrated
+	if redacted := jobRecoveryRedactedKeys(row.Payload); len(redacted) > 0 {
+		return refuse(pendingJobOver, "redacted", fmt.Errorf("redacted keys: %s", strings.Join(redacted, ",")))
+	}
+	if len(row.Payload) == 0 {
+		return refuse(pendingJobOver, "no_payload", nil)
+	}
+	if err = o.validatePendingPartialInitRetry(ctx, row); err != nil {
+		return refuse(pendingJobLater, "native_retry_binding", err)
+	}
+	superseded, err := o.pendingJobIsSuperseded(ctx, tenantID, row)
+	if err != nil {
+		o.log.Warn("pending_job_supersede_check_failed", "job_id", row.ID, "stack_id", row.StackID, "error", err)
+		return row, pendingJobLater
+	}
+	if superseded {
+		return row, pendingJobOver
+	}
+	return row, pendingJobRuns
+}
+
+func (o *Orchestrator) requeuePendingJob(ctx context.Context, tenantID string, row controlplane.Job, automatic bool) error {
+	if isManagedProviderProvisionRecovery(row) {
+		// The process ended while it replayed a provider wait.
+		return o.rehydrateProviderProvisionWait(ctx, tenantID, row)
+	}
+	jobType := jobs.JobType(strings.TrimSpace(row.Type))
+	payload := make(map[string]any, len(row.Payload))
+	for key, value := range row.Payload {
+		payload[key] = value
+	}
+	job := &jobs.Job{
+		ID:         row.ID,
+		Type:       jobType,
+		TargetType: targetTypeStack,
+		TargetID:   row.StackID,
+		Priority:   row.Priority,
+		Payload:    payload,
+		Result:     row.Result,
+		Step:       row.Step,
+		Progress:   row.Progress,
+		Message:    row.Message,
+		Logs:       rehydratedJobLogs(row.Logs),
+		// The store accepts progress only from the execution the row names.
+		StartedAt:   row.StartedAt,
+		MaxAttempts: pendingJobMaxAttempts(jobType),
+	}
+	if automatic {
+		if err := job.BindTenantID(tenantID); err != nil {
+			return err
+		}
+		return o.enqueueReservedJob(job, tenantID)
+	}
+	return o.enqueueWithSync(job, tenantID)
+}
+
+// endStalePendingJob ends a job that will not run any more. Nothing else ever
+// would: while the row stays pending the home or the service counts as busy and
+// every later change is refused. The store refuses a job that a process still
+// holds, and releases the home only when this is the home's newest setup or
+// removal.
+func (o *Orchestrator) endStalePendingJob(ctx context.Context, tenantID string, row controlplane.Job) {
+	switch jobs.JobType(row.Type) {
+	case jobs.JobTypeBackup, jobs.JobTypeDriftCheck, jobs.JobTypeModernLinkRenew:
+		// Their schedules start the next one and settle what was left.
+		return
+	}
+	if !o.queue.HasHandler(jobs.JobType(strings.TrimSpace(row.Type))) {
+		// No queue runs this type. Its row waits for the request that wrote it,
+		// like the order of one more managed server, which the owner's next try
+		// continues under the same key. Ended, it would refuse that try for good.
+		return
+	}
+	request := controlplane.EndPendingJobRequest{
+		PendingJobClaim: pendingJobClaim(tenantID, row),
+		Error:           "Not started before Homelab restarted",
+		ErrorDetails:    "The action waited when Homelab stopped, and more than an hour passed before Homelab could go on with it. Nothing was changed. Start it again if you still want it.",
+	}
+	_, admitted := row.Result[controlplane.RestoreActivationAdmissionResultKey]
+	if row.StartedAt != nil || admitted {
+		request.Error = "Interrupted when Homelab restarted"
+		request.ErrorDetails = "The action had started and waited when Homelab stopped, and more than an hour passed before Homelab could go on with it. Check the server, then start it again if you still want it."
+	}
+	err := o.jobStore.EndPendingJob(ctx, request)
+	switch {
+	case err == nil:
+		o.log.Warn("stale_pending_job_ended", "job_id", row.ID, "stack_id", row.StackID, "type", row.Type, "created_at", row.CreatedAt.UTC().Format(time.RFC3339))
+	case !errors.Is(err, controlplane.ErrConflict):
+		o.log.Warn("stale_pending_job_end_failed", "job_id", row.ID, "stack_id", row.StackID, "error", err)
+	}
+}
+
+// releaseInterruptedProvisioning marks a home whose setup a restart ended as
+// failed. Its status still says "provisioning", which refuses every new try.
+func (o *Orchestrator) releaseInterruptedProvisioning(ctx context.Context, tenantID string, job jobs.JobSnapshot) {
+	if o.jobStore == nil || job.State != jobs.JobStateCancelled || (job.Type != jobs.JobTypeDeploy && job.Type != jobs.JobTypeProvision) {
+		return
+	}
+	if err := o.jobStore.ReleaseInterruptedStack(ctx, tenantID, job.TargetID, job.ID); err != nil {
+		o.log.Warn("interrupted_provisioning_release_failed", "job_id", job.ID, "stack_id", job.TargetID, "error", err)
+	}
 }
 
 // Hydrate only a copied admission from its exact original row. The stored
@@ -339,7 +504,11 @@ func (o *Orchestrator) hydratePendingOriginalRestore(ctx context.Context, row co
 // pendingJobIsSuperseded reports whether a newer dispatch exists for the same
 // stack. The check is order-independent: the list contract's ordering must not
 // decide recovery, and a same-instant sibling is left to the per-stack
-// execution claim instead of being judged here.
+// execution claim instead of being judged here. A job that waited would have
+// run after its later siblings too, so one that still waits, or that only reads
+// or copies the home, does not replace it. A later setup or removal does, and so
+// does a later change that is finished: the home is no longer the one the older
+// job was meant for. An automatic update gives way to any later job.
 func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID string, row controlplane.Job) (bool, error) {
 	if strings.TrimSpace(row.StackID) == "" {
 		return false, nil
@@ -354,14 +523,57 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 	if len(recent) == 0 {
 		return true, nil
 	}
+	_, restoring := row.Result[jobs.RestoreActivationCheckpointResultKey]
+	keepsItsPlace := (restoring || pendingJobWaits(row)) && row.Payload["automatic_policy_authorized"] != true
+	onlyReads := jobs.ChangesNothingOnHome(jobs.JobType(row.Type), row.Payload, row.Result)
+	listed := false
 	for index := range recent {
 		candidate := recent[index]
 		if candidate.ID == row.ID {
+			listed = true
 			continue
 		}
-		if candidate.CreatedAt.After(row.CreatedAt) {
+		if !candidate.CreatedAt.After(row.CreatedAt) {
+			continue
+		}
+		if !keepsItsPlace || replacesHomeSetup(candidate) {
 			return true, nil
 		}
+		if onlyReads {
+			continue
+		}
+		changed, err := o.finishedHomeChange(ctx, tenantID, candidate)
+		if err != nil || changed {
+			return changed, err
+		}
 	}
-	return false, nil
+	// So much happened since that the page no longer reaches back to the row: a
+	// later change may be behind it, so a change does not run.
+	return keepsItsPlace && !onlyReads && !listed && len(recent) >= pendingJobPage, nil
+}
+
+func replacesHomeSetup(job controlplane.Job) bool {
+	switch jobs.JobType(job.Type) {
+	case jobs.JobTypeProvision, jobs.JobTypeDeploy, jobs.JobTypeDestroy:
+		return true
+	default:
+		return false
+	}
+}
+
+// finishedHomeChange reports a completed job that changed the home. The list of
+// a stack's jobs leaves the operation out, so a lifecycle job is read in full.
+func (o *Orchestrator) finishedHomeChange(ctx context.Context, tenantID string, job controlplane.Job) (bool, error) {
+	if !strings.EqualFold(strings.TrimSpace(job.State), string(jobs.JobStateCompleted)) {
+		return false, nil
+	}
+	if jobs.JobType(job.Type) == jobs.JobTypeStackKitLifecycle {
+		full, err := o.jobWithPayload(ctx, tenantID, job.ID)
+		if err != nil {
+			return false, err
+		}
+		job = *full
+	}
+	// Without the result: it says what is left to do, and this job is done.
+	return !jobs.ChangesNothingOnHome(jobs.JobType(job.Type), job.Payload, nil), nil
 }

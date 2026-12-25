@@ -379,6 +379,12 @@ func (r *modernLinkRenewalRun) prepare(ctx context.Context) (string, string, str
 		{NodeRef: link.HomeNodeRef, ServerID: link.HomeServerID, Capabilities: homeAgent.StackKitCapabilities},
 		{NodeRef: link.CloudNodeRef, ServerID: link.CloudServerID, Capabilities: cloudAgent.StackKitCapabilities},
 	}
+	// Each step runs on the release its own server has.
+	for _, agentID := range []string{link.HomeAgentID, link.CloudAgentID} {
+		if version = AddressedStackKitVersion(ctx, r.tenantID, agentID, *release); stackkitcommand.ModernLinkPreflight(version, nil) != nil {
+			break
+		}
+	}
 	if err := stackkitcommand.ModernLinkPreflight(version, nodes); err != nil {
 		var refusal *stackkitcommand.ModernLinkRefusal
 		if errors.As(err, &refusal) && len(refusal.Servers) != 0 {

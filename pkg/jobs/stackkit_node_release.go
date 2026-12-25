@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/grpcserver"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -106,6 +107,9 @@ type NodeStackKitRelease struct {
 	// governed restart relies on in the installed release's signed executable
 	// (stackkitcommand.InstalledReleaseRestartCapability).
 	RestartQualified bool
+	// LongAdvancedChange says that the node's Guard admits
+	// stackkitcommand.AdvancedChangeCommandTimeout.
+	LongAdvancedChange bool
 	// Observed is the release a deployed node last reported as installed, also
 	// while it names no update or the one before the published release.
 	Observed *agentpb.StackKitReleasePin
@@ -163,8 +167,17 @@ func ReadNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (Nod
 // measured the restart's guarantees in that release's own executable. The Guard
 // measures them again before it starts the command.
 func NodeQualifiesRestartRelease(ctx context.Context, tenantID, agentID string, release *agentpb.StackKitReleasePin) bool {
-	node, ok := ReadNodeStackKitRelease(ctx, tenantID, agentID)
-	return ok && node.RestartQualified && proto.Equal(node.Installed, release)
+	node, _ := ReadNodeStackKitRelease(ctx, tenantID, agentID)
+	return node.RestartQualified && release != nil && (proto.Equal(node.Installed, release) || proto.Equal(node.Observed, release))
+}
+
+// advancedChangeTimeoutSeconds is how long an Advanced change may run on the node. A
+// Guard that does not report the longer limit refuses it.
+func advancedChangeTimeoutSeconds(ctx context.Context, tenantID, agentID string) int32 {
+	if node, _ := ReadNodeStackKitRelease(ctx, tenantID, agentID); node.LongAdvancedChange {
+		return int32(stackkitcommand.AdvancedChangeCommandTimeout / time.Second)
+	}
+	return int32(stackKitAdvancedMutationCommandTimeout / time.Second)
 }
 
 // AddressNodeStackKitRelease points a command at the release its node runs
@@ -173,12 +186,13 @@ func NodeQualifiesRestartRelease(ctx context.Context, tenantID, agentID string, 
 // governed upgrade, so the node keeps the CLI that compiled its stored plan,
 // and the upgrade itself runs on that CLI. A release the worker's recorded
 // target serves is not reported as withheld and keeps the command's pin. Any
-// other mismatch keeps the target pin, which the node refuses. The exceptions
-// are the drift check, which is due right after a restart of Homelab, and the
-// reads of readsHomeOnly: a node names a newly published release up to five
-// minutes later. They go to the release the node last reported, older or newer
-// than the pin, when Homelab withholds its own from that node; the node still
-// refuses any release it does not run.
+// other mismatch keeps the target pin, which the node refuses.
+//
+// A node names a newly published release only up to five minutes after Homelab
+// has it. Until then a command goes to the release the node last reported,
+// older or newer than the pin, when Homelab withholds its own from that node:
+// the same address the command has once the node has named the update. The node
+// still refuses any release it does not run.
 //
 // It fails closed ahead of that addressing when the node's own CLI predates
 // the bootstrap-level cutover while the command targets a cutover release:
@@ -222,11 +236,6 @@ func addressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, c
 		return nil
 	}
 	node, err := (*reader)(ctx, tenantID, agentID)
-	installed, available := node.Installed, node.UpdateAvailable
-	if (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_DRIFT_DETECT || readsHomeOnly(command.Operation)) && node.Observed != nil &&
-		(node.Serves == "" || stackKitReleaseTag(node.Serves) != stackKitReleaseTag(command.Release.Version)) {
-		installed, available = node.Observed, command.Release.Version
-	}
 	if err != nil {
 		if allowedOverUnknownPlan(command.Operation) {
 			return nil
@@ -236,10 +245,11 @@ func addressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, c
 	if node.Unfinished != "" && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE && !allowedOverUnknownPlan(command.Operation) {
 		return fmt.Errorf("%w (%s)", ErrStackKitsUpgradeUnfinished, node.Unfinished)
 	}
+	target := command.Release
+	installed, _ := node.reported(target)
 	if installed == nil {
 		return nil
 	}
-	target := command.Release
 	// Fail closed on any reported pre-cutover node CLI BEFORE release-addressing
 	// shortcuts so an outdated CLI cannot receive a bootstrapLevel spec even
 	// when UpdateAvailable is empty or the command carries a pre-cutover pin.
@@ -252,16 +262,47 @@ func addressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, c
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE && !command.DryRun && UpgradeNeedsTargetCLI(installed.Version) {
 		return fmt.Errorf("%w (%s)", ErrUpgradeNeedsTargetCLI, stackKitReleaseTag(installed.Version))
 	}
-	if available == "" {
-		return nil
+	command.Release = proto.Clone(node.addressed(target)).(*agentpb.StackKitReleasePin)
+	// The sender read the node before it built the command, so the node can have
+	// changed in between. The other limits of a release are checked by
+	// stackkitcommand.ValidateCommand behind every sender.
+	if command.DecisionReceipt != "" && !DecisionReceiptSupported(command.Release.Version) {
+		return fmt.Errorf("%w (runs %s, needs %s or later)", ErrDecisionReceiptNodeUnsupported, stackKitReleaseTag(command.Release.Version), DecisionReceiptMinimumStackKitsRelease)
 	}
-	if stackKitReleaseTag(available) != stackKitReleaseTag(target.Version) ||
+	return nil
+}
+
+// reported is the release the node reports as installed and the one Homelab
+// withholds from it, as far as they decide where a command for target goes.
+func (n NodeStackKitRelease) reported(target *agentpb.StackKitReleasePin) (installed *agentpb.StackKitReleasePin, withheld string) {
+	if n.Observed != nil && (n.Serves == "" || stackKitReleaseTag(n.Serves) != stackKitReleaseTag(target.Version)) {
+		return n.Observed, target.Version
+	}
+	return n.Installed, n.UpdateAvailable
+}
+
+// addressed is the one release a command for target goes to on this node: its
+// own while Homelab withholds target from it, target otherwise. Everything that
+// decides what the command may contain asks the same rule
+// (AddressedStackKitVersion).
+func (n NodeStackKitRelease) addressed(target *agentpb.StackKitReleasePin) *agentpb.StackKitReleasePin {
+	installed, withheld := n.reported(target)
+	if installed == nil || withheld == "" || stackKitReleaseTag(withheld) != stackKitReleaseTag(target.Version) ||
 		stackKitReleaseTag(installed.Version) == stackKitReleaseTag(target.Version) ||
 		installed.PlatformOs != target.PlatformOs || installed.PlatformArch != target.PlatformArch {
-		return nil
+		return target
 	}
-	command.Release = proto.Clone(installed).(*agentpb.StackKitReleasePin)
-	return nil
+	return installed
+}
+
+// AddressedStackKitVersion is the version a command to the agent's node runs
+// on, which is the target release unless the node keeps its own CLI
+// (AddressNodeStackKitRelease). What a command may contain follows this
+// version, never the target's.
+func AddressedStackKitVersion(ctx context.Context, tenantID, agentID string, target stackkitrelease.Release) string {
+	pin := grpcserver.StackKitReleasePinFor(target)
+	node, _ := ReadNodeStackKitRelease(ctx, tenantID, agentID)
+	return stackKitReleaseTag(node.addressed(pin).Version)
 }
 
 // allowedOverUnknownPlan names the operations that may reach a node whose plan
@@ -297,6 +338,7 @@ func backsUpLastApply(operation agentpb.StackKitOperation) bool {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_STATUS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return true
 	default:
@@ -321,7 +363,7 @@ func requireBootstrapLevelCutoverCLI(installedVersion, targetVersion string) err
 // executes; here there is none left, and only the newer command backs the home
 // up, from its last signed Apply. The swap applies nothing to the home.
 func StackKitsRefusesHome(installed, published, backupReason string) bool {
-	return semver.IsValid(stackKitReleaseTag(installed)) && !PocketID3UpgradeHeld(installed, published) &&
+	return semver.IsValid(stackKitReleaseTag(installed)) && semver.Compare(stackKitReleaseTag(published), stackKitReleaseTag(installed)) > 0 && !PocketID3UpgradeHeld(installed, published) &&
 		stackkitcommand.BackupBlockedByDescription(backupReason)
 }
 
@@ -427,7 +469,7 @@ func withdrawUnansweredUpgrade(ctx context.Context, recorder controlplane.Worker
 	if err != nil || !ok {
 		return err
 	}
-	prior.Outcome, prior.JobID, prior.RecordedAt = controlplane.StackKitsTargetFailed, jobID, time.Time{}
+	prior.Outcome, prior.JobID, prior.RecordedAt, prior.Home = controlplane.StackKitsTargetFailed, jobID, time.Time{}, ""
 	return recorder.RecordWorkerStackKitsTarget(recordCtx, req.TenantID, req.AgentID, prior)
 }
 
@@ -483,6 +525,7 @@ func recordStackKitsTarget(ctx context.Context, recorder controlplane.WorkerStac
 	}
 	target := controlplane.WorkerStackKitsTarget{Version: version, Outcome: outcome, ApprovedBy: req.OwnerID, JobID: jobID}
 	if outcome == controlplane.StackKitsTargetFailed {
+		target.Home = failedUpgradeHomeState(result)
 		// The node may already run the target CLI: keep which release the home
 		// is on until an upgrade succeeded.
 		prior, ok, err := cliFirstTarget(ctx, recorder, req)
@@ -525,6 +568,24 @@ func approvedStackKitsUpgradeTarget(requested string, release stackkitrelease.Re
 }
 
 var stackKitTargetVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// failedUpgradeHomeState is what the node proved about the home in the answer
+// of a failed upgrade; empty when it proved nothing.
+func failedUpgradeHomeState(result *agentpb.StackKitResult) string {
+	if result == nil {
+		return ""
+	}
+	var document map[string]interface{}
+	if json.Unmarshal(result.CommandResultJson, &document) == nil {
+		if transaction := findUpgradeTransaction(document, 0); transaction != nil {
+			return upgradeHomeState(transaction, false)
+		}
+	}
+	if stackKitResultTimedOut(result) {
+		return controlplane.StackKitsHomeUnfinished
+	}
+	return upgradeRefusalHomeState(typedStackKitFailureFromResult(result).ReasonCode)
+}
 
 // upgradeResultVersion is the release `stackkit upgrade --json` resolved.
 func upgradeResultVersion(result *agentpb.StackKitResult) string {

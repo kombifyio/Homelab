@@ -645,11 +645,8 @@ func TestGuardReachAndServerOwnerFGAEd25519Readiness(t *testing.T) {
 
 		t.Setenv(servicecall.EnvEd25519PrivateKey, kid+"=not-a-key")
 		serviceauth.ResetForTest()
-		for _, sec := range []string{"", sharedSecret} {
-			_, err := serverownerfga.NewClient(serverownerfga.ClientConfig{BaseURL: upstream.URL, ServiceAuthSecret: sec})
-			if !errors.Is(err, servicecall.ErrInvalidKeyMaterial) {
-				t.Fatalf("expected ErrInvalidKeyMaterial (secret set=%t), got %v", sec != "", err)
-			}
+		if _, err := serverownerfga.NewClient(serverownerfga.ClientConfig{BaseURL: upstream.URL}); !errors.Is(err, servicecall.ErrInvalidKeyMaterial) {
+			t.Fatalf("expected ErrInvalidKeyMaterial, got %v", err)
 		}
 	})
 }

@@ -144,7 +144,7 @@
      federation bundle can sit there without pushing any line); narrow screens
      flow with the page. -->
 <div
-  class="flex flex-1 flex-col gap-3 lg:min-h-0 lg:overflow-y-auto -ml-3.5 pl-3.5 lg:pr-1 md:-ml-[22px] md:pl-[22px]"
+  class="flex flex-1 flex-col gap-3 lg:min-h-0 lg:overflow-y-auto -ms-3.5 ps-3.5 lg:pe-1 md:-ms-[22px] md:ps-[22px]"
   data-testid="dashboard-complete"
 >
   <div
@@ -250,7 +250,7 @@
                      a thin line in the left gutter carrying the deployment's
                      name. Peripheral context only: it never indents a line. -->
                 <div
-                  class="federation-bundle absolute inset-y-0 -left-3.5 flex w-3.5 flex-col items-center gap-1.5 py-1.5 md:-left-[22px] md:w-[22px]"
+                  class="federation-bundle absolute inset-y-0 -start-3.5 flex w-3.5 flex-col items-center gap-1.5 py-1.5 md:-start-[22px] md:w-[22px]"
                   data-testid="federation-bundle"
                 >
                   <span class="w-0.5 flex-1 rounded-sm"></span>

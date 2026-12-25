@@ -48,7 +48,7 @@
           : tr("wizard.smartHome.container")}
     </p>
     {#if recommendation.requirements.length}
-      <ul class="list-disc pl-5 space-y-1">
+      <ul class="list-disc ps-5 space-y-1">
         {#each recommendation.requirements as requirement (requirement)}
           <li>{requirementLabel(requirement)}</li>
         {/each}

@@ -23,6 +23,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/logger"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/pairingtoken"
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
@@ -79,7 +80,17 @@ type agentBinaryDownloadAttempt struct {
 	resetAt     time.Time
 }
 
+// An agent fetches one release as a few dozen slices as fast as its line
+// allows; the burst holds the largest artifact.
+const (
+	agentArtifactRateRPS   = 40
+	agentArtifactRateBurst = 300
+)
+
 type agentBinaryDownloadGuard struct {
+	// requests bounds the requests of each signed-in server. Servers behind one
+	// address never share it, and nobody reaches it without a valid sign-in.
+	requests *middleware.RateLimiter
 	mu       sync.Mutex
 	attempts map[string]agentBinaryDownloadAttempt
 	slots    chan struct{}
@@ -87,6 +98,7 @@ type agentBinaryDownloadGuard struct {
 
 func newAgentBinaryDownloadGuard() *agentBinaryDownloadGuard {
 	return &agentBinaryDownloadGuard{
+		requests: middleware.NewRateLimiter(agentArtifactRateRPS, agentArtifactRateBurst),
 		attempts: make(map[string]agentBinaryDownloadAttempt),
 		slots:    make(chan struct{}, agentBinaryMaxConcurrent),
 	}
@@ -602,8 +614,25 @@ func logAgentBinaryTransfer(
 // a new enrollment or the exact persistent credential of an already enrolled
 // runtime agent. Runtime credentials are never searched globally: the caller
 // must supply the non-secret tenant and runtime-agent identity, and the normal
-// worker authentication path proves the stored token hash and placement.
+// worker authentication path proves the stored token hash and placement. The
+// signed-in caller's request rate is bounded here, for every artifact route.
 func (h workerRouteHandlers) authorizeAgentBinary(
+	e *httpx.Event,
+	rawToken string,
+	now time.Time,
+) (agentBinaryAuthorization, bool, error) {
+	authorization, authorized, err := h.authenticateAgentBinary(e, rawToken, now)
+	if err != nil || !authorized {
+		return authorization, authorized, err
+	}
+	if guard := h.binaryDownloadGuard; guard != nil && guard.requests != nil && !guard.requests.Allow(authorization.tokenHash) {
+		e.Response.Header().Set("Retry-After", "1")
+		return agentBinaryAuthorization{}, false, httpx.Error(e, http.StatusTooManyRequests, ksapi.ErrCodeRateLimited, "Too many requests. Please slow down and try again.", nil)
+	}
+	return authorization, true, nil
+}
+
+func (h workerRouteHandlers) authenticateAgentBinary(
 	e *httpx.Event,
 	rawToken string,
 	now time.Time,

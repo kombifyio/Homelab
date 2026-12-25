@@ -21,8 +21,8 @@ import (
 // Blocked reasons of the executor. They are stable: Cloud shows them to the
 // operator and the person.
 const (
-	// ReasonLiveResources: an active lease, a provisioned server or an app
-	// workload at a provider still exists.
+	// ReasonLiveResources: an active lease, a provisioned server, an app
+	// workload at a provider or an off-site copy of a home still exists.
 	// Homelab decommissions provider resources first (an erase admits the
 	// governed decommission of the subject's managed leases and stays blocked
 	// until provider absence is proven); erasure never deletes the rows that
@@ -37,19 +37,20 @@ const (
 	// its migration is not applied), so refs cannot be resolved and Homelab
 	// refuses to claim that it holds nothing.
 	ReasonDirectoryUnwired = "homelab_subject_directory_unwired"
+	// ReasonNotWithdrawn: a public address or a certificate of the person's homes
+	// is not taken back yet. Only their rows say what to take back, so nothing is
+	// deleted before.
+	ReasonNotWithdrawn = "homelab_addresses_not_withdrawn"
 )
 
-// reasonTenantReferenced is the retained reason of a tenant that other rows
-// still need although nobody else is known in it.
-const reasonTenantReferenced = "tenant_still_referenced"
-
-// reasonTenantRecord is the retained reason of records in a tenant of others
-// that name the person as who acted, for example who approved a change. They
-// are the tenant's history. datasetRetained reports how many there are, because
-// contract.Retained has no count.
+// datasetRetained is what stays without a known end: a tenant that other rows
+// still need although nobody else is known in it, and records in a tenant of
+// others that name the person as who acted, for example who approved a change.
+// contract.Retained needs an end date, and nothing ends these at a date, so they
+// are datasets with their number of rows and never appear there.
 const (
-	reasonTenantRecord = "shared_tenant_record"
-	datasetRetained    = "retained"
+	datasetRetained = "retained"
+	datasetExported = "exported"
 )
 
 const (
@@ -131,8 +132,7 @@ type TableRows struct {
 	Evidence bool
 	// Binding marks account binding and audit rows that a reset keeps. Household
 	// projection bindings are binding too: a reset keeps them, and an erase
-	// blocks while any live row or tombstone remains (the store returns
-	// IncompleteError rather than reporting them erased).
+	// leaves them to the account routine.
 	Binding bool
 }
 
@@ -140,7 +140,7 @@ type TableRows struct {
 type Inventory struct {
 	Tables []TableRows
 	// LiveResources counts active leases, provisioned servers, app workloads at
-	// a provider and the stores of lost servers that are not emptied yet.
+	// a provider and the off-site stores of homes that are not emptied yet.
 	LiveResources int64
 }
 
@@ -180,6 +180,13 @@ type SubjectDecommissioner interface {
 	DecommissionErasedSubject(ctx context.Context, p Principal, requestID string) ([]string, error)
 }
 
+// SubjectWithdrawer takes back what a third party still publishes for the
+// person's homes in one tenant: their public addresses and certificates. It is
+// safe to repeat.
+type SubjectWithdrawer interface {
+	WithdrawErasedSubject(ctx context.Context, p Principal) error
+}
+
 // StoreExecutor implements Executor over a Directory and a Store.
 type StoreExecutor struct {
 	Directory Directory
@@ -187,6 +194,9 @@ type StoreExecutor struct {
 	// Decommissioner removes the subject's managed provider resources when an
 	// erase finds them live. Without it an erase only reports them blocked.
 	Decommissioner SubjectDecommissioner
+	// Withdrawer takes back public addresses and certificates before the rows
+	// that name them are deleted. Without it nothing is published for a person.
+	Withdrawer SubjectWithdrawer
 	// EvidenceRetention is how long provider execution evidence (capacity
 	// reservations, recovery candidates, mutation receipts) is kept after an
 	// erasure. Erasure is blocked until it is configured.
@@ -231,29 +241,42 @@ func (e *StoreExecutor) resolve(ctx context.Context, ref string) ([]Principal, e
 	return out, nil
 }
 
-// Export checks whether Homelab holds data for the subject.
+// ExportCounter counts the rows the account export answers with, per table.
+type ExportCounter interface {
+	ExportRows(ctx context.Context, p Principal) (map[string]int64, error)
+}
+
+// Export says what Homelab holds for the subject. The rows themselves do not
+// travel in the receipt: Cloud reads them as the signed-in person
+// (AccountExporter) and puts them into the one archive of the account.
 func (e *StoreExecutor) Export(ctx context.Context, subjectRef string) (Outcome, error) {
 	ctx = context.WithValue(ctx, processorInventoryKind{}, true)
 	principals, err := e.resolve(ctx, subjectRef)
 	if err != nil {
 		return Outcome{}, err
 	}
-	var held bool
+	counter, ok := e.Store.(ExportCounter)
+	if !ok {
+		return Outcome{}, BlockedError{Reason: "homelab_export_delivery_unavailable"}
+	}
+	held := map[string]int64{}
 	for _, p := range principals {
-		inv, err := e.Store.Inventory(ctx, p)
+		rows, err := counter.ExportRows(ctx, p)
 		if err != nil {
 			return Outcome{}, atStage(stageInventory, err)
 		}
-		for _, t := range inv.Tables {
-			if t.Rows > 0 {
-				held = true
-			}
+		for table, n := range rows {
+			held[table] += n
 		}
 	}
-	if !held {
+	var out Outcome
+	for _, table := range slices.Sorted(maps.Keys(held)) {
+		out.Datasets = append(out.Datasets, contract.Dataset{ID: table, Action: datasetExported, Rows: held[table], Store: "postgres:kombify_runtime"})
+	}
+	if len(out.Datasets) == 0 {
 		return Outcome{}, ErrNothingHeld
 	}
-	return Outcome{}, BlockedError{Reason: "homelab_export_delivery_unavailable"}
+	return out, nil
 }
 
 // Erase deletes the subject's control-plane rows. Live provider resources block
@@ -264,9 +287,9 @@ func (e *StoreExecutor) Export(ctx context.Context, subjectRef string) (Outcome,
 // Redelivery is safe: a finished erasure leaves no erasable row and resolves
 // to nothing held, and a lease already handed to provider control is not
 // admitted again. A tenant that stays although nobody else is known in it is
-// reported as retained, because the id of a personal tenant embeds the subject,
-// and the log names the tables that keep it. Records of a tenant with other
-// people are reported as retained, with their number as a dataset.
+// reported as a retained dataset, because the id of a personal tenant embeds the
+// subject, and the log names the tables that keep it. So are the records of a
+// tenant with other people. Neither has a retained_until.
 func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string) (Outcome, error) {
 	if e.EvidenceRetention <= 0 {
 		return Outcome{}, BlockedError{Reason: ReasonEvidenceRetention}
@@ -297,6 +320,11 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 		return Outcome{}, BlockedError{Reason: ReasonLiveResources}
 	}
 
+	for i, h := range all {
+		if err := e.withdraw(ctx, i, h.p, requestID); err != nil {
+			return Outcome{}, err
+		}
+	}
 	var out Outcome
 	now := e.now().UTC()
 	evidence := map[string]bool{}
@@ -309,7 +337,7 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 	}
 	// Also without a row in the inventory: the directory entry that led here
 	// says the tenant may still have to go, or why it stays.
-	tenantKept := false
+	tenantKept := int64(0)
 	records := map[string]int64{}
 	for i, h := range all {
 		erased, err := e.Store.Erase(ctx, h.p)
@@ -317,7 +345,7 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 			return Outcome{}, atStage(stageDelete, err)
 		}
 		if erased.TenantKept {
-			tenantKept = true
+			tenantKept++
 			// As in decommissionLive: never the tenant id.
 			slog.Warn("datasubject_erase_tenant_kept",
 				"request_id", requestID, "principal", i, "tables", strings.Join(erased.TenantHolders, ","))
@@ -338,22 +366,14 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 			ID: table, Reason: "provider_execution_evidence", RetainedUntil: now.Add(e.EvidenceRetention),
 		})
 	}
-	if tenantKept {
-		// The contract needs an instant, and no other end is known than that of
-		// the provider evidence. Nothing deletes the tenant by itself then: its
-		// directory entry stays, so the next erasure request takes it up again.
-		out.Retained = append(out.Retained, contract.Retained{
-			ID: tenantTable, Reason: reasonTenantReferenced, RetainedUntil: now.Add(e.EvidenceRetention),
-		})
-	}
 	didDelete := len(out.Datasets) > 0
+	if tenantKept > 0 {
+		// Nothing deletes the tenant by itself: its directory entry stays, so
+		// the next erasure request takes it up again.
+		records[tenantTable] += tenantKept
+	}
 	for _, table := range slices.Sorted(maps.Keys(records)) {
 		out.Datasets = append(out.Datasets, contract.Dataset{ID: table, Action: datasetRetained, Rows: records[table], Store: "postgres:kombify_runtime"})
-		// The contract needs an instant. As for the tenant above, nothing
-		// deletes these records by itself then.
-		out.Retained = append(out.Retained, contract.Retained{
-			ID: table, Reason: reasonTenantRecord, RetainedUntil: now.Add(e.EvidenceRetention),
-		})
 	}
 	sort.Slice(out.Retained, func(i, j int) bool { return out.Retained[i].ID < out.Retained[j].ID })
 	if len(out.Datasets) == 0 && len(out.Retained) == 0 {
@@ -391,6 +411,22 @@ func (e *StoreExecutor) decommissionLive(ctx context.Context, live []Principal, 
 		slog.Info("datasubject_erase_decommission_admitted",
 			"request_id", requestID, "principal", i, "admitted", len(admitted))
 	}
+}
+
+// withdraw blocks the request while something is still published for the person.
+func (e *StoreExecutor) withdraw(ctx context.Context, i int, p Principal, requestID string) error {
+	if e.Withdrawer == nil {
+		return nil
+	}
+	err := e.Withdrawer.WithdrawErasedSubject(ctx, p)
+	if err == nil {
+		return nil
+	}
+	// As in decommissionLive: never the tenant id, and not the error's text,
+	// because it can name an address of the person.
+	slog.Error("datasubject_erase_withdrawal_failed",
+		"request_id", requestID, "principal", i, "refusals", refusalReasons(err), "error_class", failureClass(err))
+	return BlockedError{Reason: ReasonNotWithdrawn}
 }
 
 // Reset deletes the subject's Homelab content and keeps the account: the
@@ -451,7 +487,10 @@ func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string)
 		}
 	}
 	if deletable {
-		for _, h := range all {
+		for i, h := range all {
+			if err := e.withdraw(ctx, i, h.p, requestID); err != nil {
+				return Outcome{}, err
+			}
 			deleted, err := e.Store.Reset(ctx, h.p)
 			if err != nil {
 				return Outcome{}, atStage(stageReset, err)

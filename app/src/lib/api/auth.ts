@@ -5,6 +5,7 @@
  */
 
 import { ApiRequestError, fetchApi, post } from "./client";
+import { earlyReadOr } from "./read-share";
 import {
   SESSION_RENEWAL_ERROR_CODE,
   fetchWithSessionRenewal,
@@ -251,18 +252,22 @@ async function readV2WhoAmI(response: Response): Promise<V2WhoAmIResponse> {
  */
 export async function getV2WhoAmI(): Promise<V2WhoAmIResponse> {
   return readV2WhoAmI(
-    await fetchWithSessionRenewal(sendV2WhoAmI, {
-      viaGateway: false,
-      url: "/api/v2/whoami",
-      method: "GET",
-      pendingMessage: tr("sessionRenewal.pending"),
-    }),
+    await fetchWithSessionRenewal(
+      () => earlyReadOr("/api/v2/whoami", sendV2WhoAmI),
+      {
+        viaGateway: false,
+        url: "/api/v2/whoami",
+        method: "GET",
+        pendingMessage: tr("sessionRenewal.pending"),
+      },
+    ),
   );
 }
 
 /**
  * One session read that never starts a renewal: the renewal's own probe and
- * the completion of a login exchange use it.
+ * the completion of a login exchange use it. Both ask about a cookie that just
+ * changed, so it never takes the early answer of the page load.
  */
 export async function probeV2WhoAmI(): Promise<V2WhoAmIResponse> {
   return readV2WhoAmI(await sendV2WhoAmI());
@@ -303,12 +308,14 @@ export function isV2WhoAmINoSession(err: unknown): boolean {
 }
 
 export async function getV2AuthProviders(): Promise<V2AuthProviderInfo[]> {
-  const response = await fetch("/api/v2/auth/providers", {
-    credentials: "include",
-    // A hang is a fault, not an answer: the caller repeats the read and must
-    // not be held here forever.
-    signal: AbortSignal.timeout(V2_SESSION_READ_TIMEOUT_MS),
-  });
+  const response = await earlyReadOr("/api/v2/auth/providers", () =>
+    fetch("/api/v2/auth/providers", {
+      credentials: "include",
+      // A hang is a fault, not an answer: the caller repeats the read and must
+      // not be held here forever.
+      signal: AbortSignal.timeout(V2_SESSION_READ_TIMEOUT_MS),
+    }),
+  );
   if (!response.ok) {
     throw new ApiRequestError(`V2 auth providers failed: ${response.status}`, {
       status: response.status,

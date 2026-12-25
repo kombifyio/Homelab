@@ -158,8 +158,8 @@
   .pause {
     display: grid;
     gap: 10px;
-    border-left: 2px solid var(--warning);
-    padding-left: 16px;
+    border-inline-start: 2px solid var(--warning);
+    padding-inline-start: 16px;
   }
   header {
     display: flex;

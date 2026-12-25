@@ -1,6 +1,6 @@
 <script lang="ts">
   import { creation } from "./creation-controller.svelte.js";
-  import { getLocale, tr } from "#lib/i18n.svelte.js";
+  import { formatPercent, getLocale, tr } from "#lib/i18n.svelte.js";
   import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
   import GroupedTaskList from "#lib/components/ui/GroupedTaskList.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
@@ -178,7 +178,7 @@
         {/if}
       </span>
       <span class="text-primary font-mono" aria-hidden="true"
-        >{creation.overallProgress}%</span
+        >{formatPercent(creation.overallProgress)}</span
       >
     </div>
     <div

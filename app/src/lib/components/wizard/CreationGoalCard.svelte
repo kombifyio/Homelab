@@ -9,6 +9,7 @@
     setupChanges,
     setupFlowFromCatalog,
     useCaseCopyText,
+    useCaseLabels,
     useCaseSetupLabels,
     UseCaseArt,
     UseCaseCardCompact,
@@ -625,6 +626,7 @@
     description={goalDescription(card)}
     planState={selected ? "included" : "available"}
     layout="tile"
+    labels={useCaseLabels(getLocale())}
     {visual}
     {controls}
     {details}
@@ -728,7 +730,7 @@
     position: absolute;
     z-index: 3;
     top: calc(18px + var(--goal-art-height) - 10px);
-    left: 32px;
+    inset-inline-start: 32px;
     width: calc(100% - 94px);
     transform: translateY(-100%);
     color: white;
@@ -750,7 +752,7 @@
     position: absolute;
     z-index: 3;
     top: 28px;
-    right: 30px;
+    inset-inline-end: 30px;
   }
   .goal-card :global(.kf-uc-select) {
     color: white;
@@ -998,7 +1000,7 @@
       position: absolute;
       z-index: 3;
       top: 28px;
-      left: 30px;
+      inset-inline-start: 30px;
       background: color-mix(in oklab, var(--warning, #d97706) 30%, var(--card));
     }
     /* The rail names the current step. */
@@ -1010,7 +1012,7 @@
       position: absolute;
       z-index: 3;
       top: 28px;
-      right: 72px;
+      inset-inline-end: 72px;
     }
     .goal-card.guided .detail-story a {
       box-sizing: border-box;

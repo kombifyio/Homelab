@@ -117,12 +117,15 @@ func (s *PostgresCustodyStore) ForgetReadAccess(ctx context.Context, store Forme
 	})
 }
 
-// RetireFormerStoresOfOwner makes every former store of a person's homes due
-// now and ends the restores that need one. Erasing an account keeps no copies for
-// later and orders no server.
-func (s *PostgresCustodyStore) RetireFormerStoresOfOwner(ctx context.Context, tenantID, ownerID string) error {
+// RetireStoresOfOwner makes every off-site store of a person's homes due now,
+// the stores of lost servers too, and ends the restores that need one. Erasing
+// an account keeps no copies for later and orders no server. The sweep empties
+// the stores; until then their rows are all that names the buckets.
+func (s *PostgresCustodyStore) RetireStoresOfOwner(ctx context.Context, tenantID, ownerID string) error {
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE stack_backup_stores SET `+OwnerAccessEnded+` WHERE tenant_id = $1
+		if _, err := tx.ExecContext(ctx, `UPDATE stack_backup_stores SET `+OwnerAccessEnded+`,
+				wipe_after = CASE WHEN wiped_at IS NULL THEN LEAST(wipe_after, now()) ELSE wipe_after END
+			WHERE tenant_id = $1
 			AND stack_id IN (SELECT s.id FROM stacks s WHERE s.tenant_id = $1 AND s.owner_subject_id = $2)`, tenantID, ownerID); err != nil {
 			return err
 		}
@@ -133,7 +136,7 @@ func (s *PostgresCustodyStore) RetireFormerStoresOfOwner(ctx context.Context, te
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("retire the former backup stores of an erased person: %w", err)
+		return fmt.Errorf("retire the backup stores of an erased person: %w", err)
 	}
 	return nil
 }

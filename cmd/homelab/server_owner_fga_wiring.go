@@ -83,15 +83,11 @@ func bootServerOwnerFGAProjection(cfg *config.Config, boot *v2Boot, log *logger.
 		log.Error("server_owner_fga_projection_config_invalid", "error", err)
 		return nil, nil
 	}
-	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	if !serviceauth.CanSign(secret) {
-		log.Warn("server_owner_fga_projection_disabled", "reason", "service_auth_signing_unavailable")
+	if !serviceauth.CanSign("") {
+		log.Warn("server_owner_fga_projection_disabled", "reason", "SERVICE_AUTH_ED25519_PRIVATE_KEY missing")
 		return nil, nil
 	}
-	client, err := serverownerfga.NewClient(serverownerfga.ClientConfig{
-		BaseURL:           baseURL,
-		ServiceAuthSecret: secret,
-	})
+	client, err := serverownerfga.NewClient(serverownerfga.ClientConfig{BaseURL: baseURL})
 	if err != nil {
 		log.Error("server_owner_fga_projection_config_invalid", "error", err)
 		return nil, nil

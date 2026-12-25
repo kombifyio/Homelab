@@ -172,6 +172,9 @@ func (r *JobExecutionReclaimer) runPass(ctx context.Context) {
 	if err := r.recoverAutomaticUpdates(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		r.reportError(err)
 	}
+	if _, err := r.orch.RequeuePendingJobs(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		r.reportError(err)
+	}
 }
 
 // ReclaimOnce runs one full bounded reconciliation pass across the due tenants.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -64,7 +65,7 @@ func (a wizardExistingServers) resolve(ctx context.Context, req stacks.WizardExi
 	if err != nil {
 		return nil, err
 	}
-	if worker.Type == "substrate" || !worker.Approved || !workerAssignmentStatusAllowed(worker.Status) ||
+	if worker.Type == "substrate" || !workerWaitsForItsOwner(ctx, *worker, req.OwnerID) && (!worker.Approved || !workerAssignmentStatusAllowed(worker.Status)) ||
 		(worker.StackID != "" && worker.StackID != req.StackID) ||
 		!orchestrator.GuardRuntimeDeployEligible(*server, time.Now().UTC()) {
 		return nil, controlplane.ErrConflict
@@ -138,6 +139,13 @@ func (a wizardExistingServers) PublicIPv4(ctx context.Context, req stacks.Wizard
 	return address, ok, nil
 }
 
+// workerWaitsForItsOwner reports a server its owner connected without a
+// homelab. It waits for them, and no page asks: choosing it for a homelab is
+// the answer. An agent's choice is none.
+func workerWaitsForItsOwner(ctx context.Context, worker controlplane.Worker, ownerID string) bool {
+	return !preenrollment.AgentCall(ctx) && !worker.Approved && strings.EqualFold(strings.TrimSpace(worker.Status), "pending") && ownerID != "" && worker.OwnerSubjectID == ownerID
+}
+
 func (a wizardExistingServers) Assign(ctx context.Context, req stacks.WizardExistingServerRequest) error {
 	worker, err := a.resolve(ctx, req)
 	if err != nil {
@@ -149,6 +157,11 @@ func (a wizardExistingServers) Assign(ctx context.Context, req stacks.WizardExis
 	}
 	if stack.OwnerSubjectID != req.OwnerID || stack.TenantID != req.TenantID {
 		return controlplane.ErrNotFound
+	}
+	if workerWaitsForItsOwner(ctx, *worker, req.OwnerID) {
+		if worker, err = a.operations.workerStore.ApproveWorker(ctx, req.TenantID, worker.ID, req.OwnerID, time.Now().UTC()); err != nil {
+			return err
+		}
 	}
 	_, err = a.operations.assignCanonicalWorker(ctx, req.TenantID, req.OwnerID, req.StackID, req.SpecNodeID, *worker)
 	return err

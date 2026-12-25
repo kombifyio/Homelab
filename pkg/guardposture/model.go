@@ -24,6 +24,9 @@ type SecurityRecord struct {
 // BackupRecord is the latest backup and restore-drill observation of one Guard.
 type BackupRecord struct {
 	PhotoLibraries []PhotoLibrary
+	// PhotosUnusable: this server has photo libraries, but what was reported
+	// about them could not be used. It is not the same as none.
+	PhotosUnusable bool
 	Status         string
 	ReasonCode     string
 	Ready          bool

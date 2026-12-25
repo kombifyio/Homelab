@@ -3,6 +3,7 @@ package stacks
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/config"
@@ -29,7 +32,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 )
 
 func TestRequireStackAuthAcceptsSignedEdgeIdentity(t *testing.T) {
@@ -383,19 +388,23 @@ func TestPrivilegedRouteDecisionIsTheOwnersAlone(t *testing.T) {
 	if _, ok := specv2.IsPrivilegedRouteSettlement(committed, settledAndRenamed); ok {
 		t.Fatal("a settlement with another change passed as a settlement")
 	}
-	// A settled stack whose identity policy loses and regains its opt-in, and
-	// a new public route on an opted-in policy, both publish privileged reach.
+	// Outside such a legacy policy nothing is a decision: neither the opt-in the
+	// kit writes nor a new administration route on a policy that has it.
 	identityBase := map[string]any{"access": map[string]any{"identity": map[string]any{"exposure": "public", "privilege": "sign-in", "authentication": "human"}}}
 	identityOptIn := map[string]any{"access": map[string]any{"identity": map[string]any{"exposure": "public", "privilege": "sign-in", "authentication": "human", "ownerRemoteOptIn": true}}}
-	if choices := specv2.ClassifyPrivilegedRouteSettlement(identityBase, identityOptIn); choices["identity"] != specv2.PrivilegedRouteKeepRemote {
-		t.Fatalf("identity administration opt-in not classified: %v", choices)
+	if choices := specv2.ClassifyPrivilegedRouteSettlement(identityBase, identityOptIn); len(choices) != 0 {
+		t.Fatalf("the kit's own opt-in asked the owner: %v", choices)
 	}
 	newPublicRoute := map[string]any{"access": keepRemote["access"], "routes": map[string]any{
 		"cloud-hub-public":   map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"},
 		"cloud-admin-second": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "admin2.example.test", "exposure": "public"},
 	}}
-	if choices := specv2.ClassifyPrivilegedRouteSettlement(keepRemote, newPublicRoute); choices["cloud-public-admin"] != specv2.PrivilegedRouteKeepRemote {
-		t.Fatalf("new public route on an opted-in policy not classified: %v", choices)
+	if choices := specv2.ClassifyPrivilegedRouteSettlement(keepRemote, newPublicRoute); len(choices) != 0 {
+		t.Fatalf("a new administration route asked the owner: %v", choices)
+	}
+	// Opening administration the owner keeps local-only is a decision.
+	if choices := specv2.ClassifyPrivilegedRouteSettlement(localOnly, keepRemote); choices["cloud-public-admin"] != specv2.PrivilegedRouteKeepRemote {
+		t.Fatalf("opening local-only administration asked nobody: %v", choices)
 	}
 	normalizedLocalOnly := cloneTestSpec(localOnly)
 	normalizedLocalOnly["access"].(map[string]any)["cloud-public-admin"].(map[string]any)["ownerRemoteOptIn"] = false
@@ -421,8 +430,8 @@ func TestPrivilegedRouteDecisionIsTheOwnersAlone(t *testing.T) {
 		{"agent changes nothing about access", config.ModeSaaS, &agent, renamed, ""},
 		{"self-hosted owner narrows", config.ModeSelfHosted, nil, localOnly, ""},
 		{"self-hosted cannot verify keeping remote", config.ModeSelfHosted, nil, keepRemote, reasonPrivilegedRouteStepUpUnavailable},
-		{"agent opts identity administration in", config.ModeSaaS, &agent, identityOptIn, reasonPrivilegedRoutePersonOnly},
-		{"agent publishes an opted-in policy on a new route", config.ModeSaaS, &agent, newPublicRoute, reasonPrivilegedRoutePersonOnly},
+		{"agent carries the kit's own opt-in", config.ModeSaaS, &agent, identityOptIn, ""},
+		{"agent settles a legacy policy with a new route", config.ModeSaaS, &agent, newPublicRoute, reasonPrivilegedRoutePersonOnly},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -463,7 +472,7 @@ func signedInContext(t *testing.T) context.Context {
 	req.Header.Set(commonedgeauth.HeaderOrgID, "tenant-1")
 	req.Header.Set(commonedgeauth.HeaderPrincipalType, middleware.PrincipalTypeUser)
 	edgeauthtest.Sign(t, req, edgeauthtest.Config{Version: commonedgeauth.EdgeSignatureVersionV9, Secret: secret, KeyID: "primary",
-		At: time.Now(), Nonce: fmt.Sprintf("privileged-route-%d", time.Now().UnixNano()), SignedPath: req.URL.RequestURI()})
+		At: time.Now(), Nonce: rand.Text(), SignedPath: req.URL.RequestURI()})
 	e := &httpx.Event{Request: req, Response: httptest.NewRecorder()}
 	edge := middleware.EdgeIdentityConfig{Mode: config.ModeSaaS, EdgeAuthSecret: secret}
 	if err := middleware.EdgeIdentityMiddlewareWithConfig(edge)(e); err != nil {
@@ -1198,4 +1207,251 @@ func TestUnwindRouteReportsAFailureAfterTheClaimAsSuch(t *testing.T) {
 	if _, queued := orch.Queue().Get("move-ok-unwind-1"); queued {
 		t.Fatal("a job that could not be read back was enqueued")
 	}
+}
+
+type fakeRoutingLeases []vmlease.Lease
+
+func (f fakeRoutingLeases) ListByTenant(context.Context, string) ([]vmlease.Lease, error) {
+	return f, nil
+}
+
+type fakeRoutingDispatch struct{ requests []stackrouting.RolloutRequest }
+
+func (f *fakeRoutingDispatch) DispatchRoutingRollout(_ context.Context, req stackrouting.RolloutRequest) (*stackrouting.RolloutResult, error) {
+	f.requests = append(f.requests, req)
+	return &stackrouting.RolloutResult{JobID: fmt.Sprintf("job-%d", len(f.requests))}, nil
+}
+
+// Cloud reads the owner's home for a domain and attaches with exactly that
+// answer; a home that is set up keeps its address (platform-k27lv4).
+func TestCloudDomainHandoverNamesOneHomeAndKeepsFixedAddresses(t *testing.T) {
+	const secret, domain = "cloud-handover-test-secret", "example.com"
+	t.Setenv("STACK_CONTROL_PLANE_SECRET", secret)
+	now := time.Now().UTC()
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"iss": cloudServiceIssuer, "aud": cloudServiceAudience, "sub": "auth0|owner", "org_id": "tenant-1",
+		"scopes": []string{stackDomainAttachScope}, "exp": now.Add(time.Minute).Unix(),
+	}).SignedString([]byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackAt := func(id, owner, status, base string) controlplane.CreateStackRequest {
+		return controlplane.CreateStackRequest{ID: id, TenantID: "tenant-1", OwnerSubjectID: owner, Name: id, Status: status,
+			Config: map[string]any{"stack_spec_v2": map[string]any{"network": map[string]any{"domain": map[string]any{"base": base}}}}}
+	}
+	for name, tc := range map[string]struct {
+		stacks []controlplane.CreateStackRequest
+		status int
+		reason string
+	}{
+		"no home":              {nil, http.StatusNotFound, "home_pending"},
+		"another owner's home": {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|other", "pending", "kombify.me")}, http.StatusNotFound, "home_pending"},
+		"one home":             {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "pending", "kombify.me")}, http.StatusOK, ""},
+		"home at this address": {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "running", domain)}, http.StatusOK, ""},
+		"home that is set up":  {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "running", "abc.kombify.me")}, http.StatusConflict, "home_address_fixed"},
+		"home that failed":     {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "error", "kombify.me")}, http.StatusConflict, "home_address_fixed"},
+		"several homes": {[]controlplane.CreateStackRequest{
+			stackAt("s1", "auth0|owner", "pending", "kombify.me"), stackAt("s2", "auth0|owner", "pending", "kombify.me"),
+		}, http.StatusConflict, "home_choice_required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			var leases fakeRoutingLeases
+			for _, req := range tc.stacks {
+				if _, err := store.CreateStack(t.Context(), req); err != nil {
+					t.Fatal(err)
+				}
+				leases = append(leases, vmlease.Lease{
+					ID: vmlease.LeaseID("lease-" + req.ID), Subject: vmlease.Subject{Kind: vmlease.SubjectUser, ID: req.OwnerSubjectID, OrgID: "tenant-1"},
+					Resource: vmlease.ResourceRef{ProviderID: "centron-managed"}, BillingMode: vmlease.BillingModeSubscription,
+					LifecycleClass: vmlease.LifecycleClassSubscription, RestartPolicy: vmlease.RestartPolicyOnUnexpectedStop, RecreatePolicy: vmlease.RecreatePolicyManual,
+					DesiredState: vmlease.DesiredStateRunning, ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour),
+					Metadata: map[string]string{"stack_id": req.ID, "runtime_lane": "monthly-runtime", "role": "foundation", "runtime_public_ip": "203.0.113.7"},
+				})
+			}
+			dispatch := &fakeRoutingDispatch{}
+			h := crudRouteHandlers{stackStore: store, serverStore: store, routingStore: stackrouting.NewMemoryStore(), routingLeases: leases, routingDispatch: dispatch}
+			call := func(method, path, body string, headers map[string]string, handler func(*httpx.Event) error) (int, map[string]any) {
+				req := httptest.NewRequest(method, path, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", "application/json")
+				for key, value := range headers {
+					req.Header.Set(key, value)
+				}
+				rec := httptest.NewRecorder()
+				if err := handler(&httpx.Event{Request: req, Response: rec}); err != nil {
+					t.Fatal(err)
+				}
+				var out map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+					t.Fatalf("body %q: %v", rec.Body.String(), err)
+				}
+				return rec.Code, out
+			}
+			status, out := call(http.MethodGet, "/api/internal/stacks/domain-target?domain="+domain, "", nil, h.stackDomainTarget)
+			if status != tc.status {
+				t.Fatalf("status = %d %v, want %d", status, out, tc.status)
+			}
+			if tc.reason != "" {
+				failure, _ := out["error"].(map[string]any)
+				details, _ := failure["details"].(map[string]any)
+				if details[detailsKeyReasonCode] != tc.reason {
+					t.Fatalf("error = %v, want %s", failure, tc.reason)
+				}
+				if tc.reason == "home_address_fixed" {
+					body := fmt.Sprintf(`{"stack_id":"s1","server_id":%q,"lease_id":"lease-s1","domain":%q,"dns_provider":"external","source":"byod"}`,
+						runtimeidentity.LeaseServerID("lease-s1"), domain)
+					if status, out = call(http.MethodPost, "/api/internal/stacks/domain-attach", body, map[string]string{"Idempotency-Key": "k"}, h.attachDomainToStack); status != http.StatusConflict {
+						t.Fatalf("attach = %d %v", status, out)
+					}
+					if _, err := h.routingStore.Get(t.Context(), "tenant-1", "s1"); !errors.Is(err, stackrouting.ErrNotFound) || len(dispatch.requests) != 0 {
+						t.Fatalf("a refused domain was saved or rolled out: %v %v", err, dispatch.requests)
+					}
+				}
+				return
+			}
+			target, _ := out["data"].(map[string]any)
+			if target["ingress_ip"] != "203.0.113.7" || target["stack_id"] != "s1" {
+				t.Fatalf("target = %v", target)
+			}
+			target["domain"], target["dns_provider"], target["source"] = domain, "external", "byod"
+			body, _ := json.Marshal(target)
+			headers := map[string]string{"Idempotency-Key": "k", "If-Match": `"0"`}
+			if status, out = call(http.MethodPost, "/api/internal/stacks/domain-attach", string(body), headers, h.attachDomainToStack); status != http.StatusAccepted {
+				t.Fatalf("attach = %d %v", status, out)
+			}
+			if status, out = call(http.MethodGet, "/api/internal/stacks/domain-target?domain="+domain, "", nil, h.stackDomainTarget); status != http.StatusOK {
+				t.Fatalf("read after attach = %d %v", status, out)
+			}
+			if target, _ = out["data"].(map[string]any); target["rollout_job_id"] != "job-1" || target["revision"] != float64(1) || target["rollout_status"] != stackrouting.RolloutPending || len(dispatch.requests) != 1 {
+				t.Fatalf("after attach: %v, %d rollouts", target, len(dispatch.requests))
+			}
+			// A failed rollout is told as such and may be asked for again; only a
+			// new key starts it.
+			if _, err := h.routingStore.MarkRolloutFinished(t.Context(), "tenant-1", "s1", 1, "job-1", stackrouting.RolloutFailed, stackrouting.ReasonRolloutFailed); err != nil {
+				t.Fatal(err)
+			}
+			if status, out = call(http.MethodGet, "/api/internal/stacks/domain-target?domain="+domain, "", nil, h.stackDomainTarget); status != http.StatusOK {
+				t.Fatalf("read after a failed rollout = %d %v", status, out)
+			}
+			if target, _ = out["data"].(map[string]any); target["rollout_status"] != stackrouting.RolloutFailed {
+				t.Fatalf("after a failed rollout: %v", target)
+			}
+			headers = map[string]string{"Idempotency-Key": "k", "If-Match": `"1"`}
+			if status, out = call(http.MethodPost, "/api/internal/stacks/domain-attach", string(body), headers, h.attachDomainToStack); len(dispatch.requests) != 1 {
+				t.Fatalf("the same key started a second rollout: %d %v", status, out)
+			}
+			headers["Idempotency-Key"] = "k2"
+			if status, out = call(http.MethodPost, "/api/internal/stacks/domain-attach", string(body), headers, h.attachDomainToStack); status != http.StatusAccepted || len(dispatch.requests) != 2 {
+				t.Fatalf("retry with a new key = %d %v, %d rollouts", status, out, len(dispatch.requests))
+			}
+		})
+	}
+}
+
+// changingRoutingStore answers one read and then lets another request save first.
+type changingRoutingStore struct {
+	stackrouting.Store
+	between func()
+}
+
+func (s *changingRoutingStore) Get(ctx context.Context, tenantID, stackID string) (*stackrouting.DesiredState, error) {
+	state, err := s.Store.Get(ctx, tenantID, stackID)
+	if between := s.between; between != nil {
+		s.between = nil
+		between()
+	}
+	return state, err
+}
+
+// A saved domain fixes no address: until a rollout accepted it the owner may
+// correct it (platform-k27lv4).
+func TestRoutingDomainCanBeCorrectedUntilARolloutAcceptedIt(t *testing.T) {
+	now := time.Now().UTC()
+	setup := func(t *testing.T) (stackrouting.Service, *fakeRoutingDispatch, func(domain, key string, rollout bool) (*stackrouting.View, error)) {
+		store := controlplane.NewMemoryStore()
+		if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{ID: "s1", TenantID: "tenant-1", OwnerSubjectID: "auth0|owner", Name: "s1", Status: "pending",
+			Config: map[string]any{"stack_spec_v2": map[string]any{"network": map[string]any{"domain": map[string]any{"base": "kombify.me"}}}}}); err != nil {
+			t.Fatal(err)
+		}
+		dispatch := &fakeRoutingDispatch{}
+		service := stackrouting.Service{Stacks: store, Servers: store, Store: stackrouting.NewMemoryStore(), Dispatcher: dispatch, Leases: fakeRoutingLeases{{
+			ID: "lease-s1", Subject: vmlease.Subject{Kind: vmlease.SubjectUser, ID: "auth0|owner", OrgID: "tenant-1"},
+			Resource: vmlease.ResourceRef{ProviderID: "centron-managed"}, BillingMode: vmlease.BillingModeSubscription,
+			LifecycleClass: vmlease.LifecycleClassSubscription, RestartPolicy: vmlease.RestartPolicyOnUnexpectedStop, RecreatePolicy: vmlease.RecreatePolicyManual,
+			DesiredState: vmlease.DesiredStateRunning, ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour),
+			Metadata: map[string]string{"stack_id": "s1", "runtime_lane": "monthly-runtime", "role": "foundation", "runtime_public_ip": "203.0.113.7"},
+		}}}
+		put := func(domain, key string, rollout bool) (*stackrouting.View, error) {
+			return service.Ensure(t.Context(), stackrouting.Principal{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner"}, "s1", stackrouting.EnsureInput{
+				ServerID: runtimeidentity.LeaseServerID("lease-s1"), LeaseID: "lease-s1", Domain: domain, EnsureRollout: rollout,
+				Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+			}, stackrouting.MutationOptions{IdempotencyKey: key})
+		}
+		return service, dispatch, put
+	}
+
+	t.Run("corrected before any rollout, fixed after one", func(t *testing.T) {
+		service, dispatch, put := setup(t)
+		if view, err := put("a.example", "k1", false); err != nil || view.Desired.Revision != 1 {
+			t.Fatalf("save a.example = %+v, %v", view, err)
+		}
+		if view, err := put("b.example", "k2", false); err != nil || view.Desired.Revision != 2 || view.Desired.Domain != "b.example" || len(dispatch.requests) != 0 {
+			t.Fatalf("correct to b.example = %+v, %v, %d rollouts", view, err, len(dispatch.requests))
+		}
+		if view, err := put("b.example", "k3", true); err != nil || view.Rollout.Status != stackrouting.RolloutPending {
+			t.Fatalf("roll out b.example = %+v, %v", view, err)
+		}
+		if _, err := service.Store.MarkRolloutFinished(t.Context(), "tenant-1", "s1", 2, "job-1", stackrouting.RolloutCompleted, ""); err != nil {
+			t.Fatal(err)
+		}
+		for _, domain := range []string{"c.example", "x.kombify.me", "kombify.me"} {
+			if _, err := put(domain, "k-"+domain, false); !errors.Is(err, stackrouting.ErrHomeAddressFixed) {
+				t.Fatalf("%s after the rollout = %v, want fixed", domain, err)
+			}
+		}
+	})
+	t.Run("a running home is not moved by a routing nobody rolled out", func(t *testing.T) {
+		service, dispatch, put := setup(t)
+		if _, err := put("a.example", "k1", false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.Stacks.(*controlplane.MemoryStore).UpdateStackRuntime(t.Context(), "tenant-1", "s1", controlplane.RuntimeUpdate{Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := put("a.example", "k2", true); !errors.Is(err, stackrouting.ErrHomeAddressFixed) || len(dispatch.requests) != 0 {
+			t.Fatalf("roll out the saved domain on a running home = %v, %d rollouts, want fixed and none", err, len(dispatch.requests))
+		}
+	})
+	t.Run("a routing saved in between wins", func(t *testing.T) {
+		service, _, put := setup(t)
+		routing := service.Store
+		changing := &changingRoutingStore{Store: routing}
+		changing.between = func() {
+			if _, err := put("a.example", "k1", false); err != nil {
+				t.Error(err)
+			}
+		}
+		service.Store = changing
+		_, err := service.Ensure(t.Context(), stackrouting.Principal{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner"}, "s1", stackrouting.EnsureInput{
+			ServerID: runtimeidentity.LeaseServerID("lease-s1"), LeaseID: "lease-s1", Domain: "b.example",
+			Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+		}, stackrouting.MutationOptions{IdempotencyKey: "k2"})
+		if !errors.Is(err, stackrouting.ErrRevisionConflict) {
+			t.Fatalf("second save = %v, want a revision conflict", err)
+		}
+		if state, err := routing.Get(t.Context(), "tenant-1", "s1"); err != nil || state.Domain != "a.example" || state.Revision != 1 {
+			t.Fatalf("stored = %+v, %v", state, err)
+		}
+	})
+	t.Run("a home keeps its domain while its server is replaced", func(t *testing.T) {
+		service, _, put := setup(t)
+		if _, err := put("a.example", "k1", true); err != nil {
+			t.Fatal(err)
+		}
+		service.Leases = fakeRoutingLeases{}
+		if _, err := service.FindHomeForDomain(t.Context(), stackrouting.Principal{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner"}, "a.example"); !errors.Is(err, stackrouting.ErrHomePending) {
+			t.Fatalf("home without its server = %v, want pending", err)
+		}
+	})
 }

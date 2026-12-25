@@ -153,6 +153,8 @@ export interface CreationFrameOptions {
   nodeAlternative?: Snippet;
   /** The person's existing servers, offered on the Server step. */
   homelab?: HomelabServerSelection;
+  /** The connected server a new homelab is set up on, when it is known. */
+  targetServerId?: string;
 }
 
 function cloneConfig(value?: StackConfig): StackConfig | null {
@@ -1526,10 +1528,10 @@ export class CreationFrame {
    * a kombify VPS gets its managed address, a Basement Kit stays at home, or
    * kombify Cloud gives a Basement Kit on the person's own server a kombify.me
    * address (pkg/specv2 `projectFoundDomain` and `RequiresInstallZone`,
-   * internal/routes/stacks/wizard_install_zone.go). A self-hosted Homelab
-   * cannot register one. Since access on the go is the standard, Create asks
-   * first instead of sending a run that is refused. This holds for every
-   * founding run, on a new or an already enrolled server.
+   * internal/routes/stacks/wizard_install_zone.go). Without kombify Cloud the
+   * person's connected server registers one itself, so such a homelab needs its
+   * server first. Since access on the go is the standard, Create asks first
+   * instead of sending a run that is refused.
    */
   get remoteAccessNeedsAddress(): boolean {
     const { network } = this.config;
@@ -1538,14 +1540,65 @@ export class CreationFrame {
     if (usableBaseDomain(network.domainBase ?? "")) return false;
     return !(
       normalizeRunKitSlug(this.config) === "basement-kit" &&
-      (network.accessMode === "home" || this.managedAddressAvailable)
+      (network.accessMode === "home" ||
+        this.context.auth.lane === "saas" ||
+        Boolean(this.options.targetServerId))
     );
   }
 
-  /** Only kombify Cloud registers a kombify.me address for a person's own server. */
+  /**
+   * A kombify.me address needs nothing but the person: kombify Cloud registers
+   * it, and without kombify Cloud the home does, confirmed with one mail.
+   */
   get managedAddressAvailable(): boolean {
-    return this.context.auth.lane === "saas";
+    return (
+      this.context.auth.lane === "saas" ||
+      normalizeRunKitSlug(this.config) === "basement-kit"
+    );
   }
+
+  /**
+   * The server whose home gets its own kombify.me address before it is created,
+   * or "" when this creation needs none (kombify Cloud, an own domain, only at
+   * home).
+   */
+  get homeAddressServer(): string {
+    const { network } = this.config;
+    if (
+      this.process.run !== "found" ||
+      this.context.auth.lane === "saas" ||
+      normalizeRunKitSlug(this.config) !== "basement-kit" ||
+      managedCloudAddress(this.config) ||
+      network.accessMode === "home" ||
+      usableBaseDomain(network.domainBase ?? "")
+    )
+      return "";
+    return this.options.targetServerId ?? "";
+  }
+
+  /**
+   * Where the confirmation mail goes: the address the person chose on the mail
+   * page, the one entered for the sign-in, or the account's own. The placeholder of a computer without an account is
+   * nobody's; without an address the mail page asks for one.
+   */
+  get homeAddressEmail(): string {
+    const chosen = this.config.network.homeAddressEmail?.trim();
+    if (chosen) return chosen;
+    const entered = this.config.owner.email.trim();
+    if (entered) return entered;
+    const account = this.context.auth.signedInAccount.email.trim();
+    return account.toLowerCase().endsWith(".invalid") ? "" : account;
+  }
+
+  /**
+   * The corrected address is the one the person signs in with, too. The draft
+   * keeps it, so a reopened program does not ask the first one again.
+   */
+  useOwnerEmail = (email: string) => {
+    this.userEdited = true;
+    this.config.network.homeAddressEmail = email;
+    this.config.owner.email = email;
+  };
 
   /** Only a Basement Kit can stay at home without a domain of its own. */
   get homeAccessOnlyAvailable(): boolean {

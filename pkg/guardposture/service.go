@@ -305,13 +305,16 @@ func (s *Service) securityRecord(report *SecurityReport, now time.Time) (Securit
 }
 
 func backupRecord(report *BackupReport, now time.Time) BackupRecord {
+	// A warning next to a backup that was read says nothing against its photos.
 	var rows []PhotoLibrary
-	if report.Status == ObservationObserved && report.ReasonCode == "" {
+	unusable := false
+	if report.Status == ObservationObserved {
 		rows = ValidPhotoLibraries(report.PhotoLibraries)
+		unusable = PhotoLibrariesUnusable(report.PhotoLibraries)
 	}
 	return BackupRecord{
-		PhotoLibraries: rows,
-		Status:         report.Status, ReasonCode: report.ReasonCode, Ready: report.Ready,
+		PhotoLibraries: rows, PhotosUnusable: unusable,
+		Status: report.Status, ReasonCode: report.ReasonCode, Ready: report.Ready,
 		SnapshotState: report.SnapshotState, LastSnapshotAt: report.LastSnapshotAt,
 		RestoreState: report.RestoreState, LastRestoreAt: report.LastRestoreAt, ReportedAt: now,
 		DriveCopy: report.DriveCopy,

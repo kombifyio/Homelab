@@ -10,6 +10,7 @@ import {
   type FeatureFlag,
   type FeaturesResponse,
   type FeatureCategory,
+  type HomeChangesRefusal,
   type RiskLevel,
 } from "#lib/api/features.js";
 import { ApiRequestError } from "#lib/api/client.js";
@@ -43,6 +44,7 @@ interface FeaturesState {
   security: FeatureFlag[];
   beta: FeatureFlag[];
   ux: FeatureFlag[];
+  homeChanges: HomeChangesRefusal | null;
   loading: boolean;
   error: string | null;
   /** Classification of `error` so the UI can offer retry vs not-entitled. */
@@ -57,6 +59,7 @@ const DEFAULT_STATE: FeaturesState = {
   security: [],
   beta: [],
   ux: [],
+  homeChanges: null,
   loading: false,
   error: null,
   errorKind: null,
@@ -177,6 +180,7 @@ function createFeaturesStore() {
           security: data.security || [],
           beta: data.beta || [],
           ux: data.ux || [],
+          homeChanges: data.home_changes ?? null,
           loading: false,
           lastUpdated: new Date(),
           ready: true,
@@ -188,6 +192,9 @@ function createFeaturesStore() {
             : tr("ui.features.failedToLoadFeatures");
         state.update((s) => ({
           ...s,
+          // An old refusal is no answer: somebody may have chosen a plan since.
+          // The buttons show, and the server decides.
+          homeChanges: null,
           loading: false,
           error: message,
           errorKind: classifyFeaturesError(err),
@@ -248,6 +255,15 @@ function createFeaturesStore() {
 
 // Export singleton store
 export const features = createFeaturesStore();
+
+/**
+ * Why this account cannot change its running homelab, known before the person
+ * starts; null when nothing stands in the way or nothing is known.
+ */
+export const homeChangesRefused: Readable<HomeChangesRefusal | null> = derived(
+  features,
+  ($features) => $features.homeChanges,
+);
 
 // Convenience function for loading features
 // (kept backward-compatible while allowing callers to force refresh)

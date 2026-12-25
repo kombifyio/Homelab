@@ -76,6 +76,8 @@ type SecurityReport struct {
 // BackupReport is the minimal, parsed backup and restore-drill evidence of one
 // observation: timestamps, states and opaque scoped references.
 type BackupReport struct {
+	// PhotoLibraries is the list ForwardedPhotoLibraries made: also a list that
+	// cannot be used says that there is one.
 	PhotoLibraries []PhotoLibrary `json:"photo_libraries,omitempty"`
 	Status         string         `json:"status"`
 	ReasonCode     string         `json:"reason_code,omitempty"`
@@ -166,7 +168,7 @@ func (r *Report) Validate(now time.Time) error {
 	if r.Backup != nil {
 		reason := r.Backup.ReasonCode
 		if r.Backup.Status == ObservationObserved &&
-			(stackkitcommand.RetainedBackupWarning(reason) || reason == stackkitcommand.BackupConfigurationStale) {
+			(stackkitcommand.RetainedBackupWarning(reason) || reason == stackkitcommand.BackupConfigurationStale || reason == stackkitcommand.BackupRunFailed) {
 			reason = ""
 		}
 		if err := validateObservation(r.Backup.Status, reason, false); err != nil {

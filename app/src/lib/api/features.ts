@@ -23,10 +23,15 @@ export interface FeatureFlag {
   category: FeatureCategory;
 }
 
+/** Why this account cannot change a running homelab; the refused change carries the same code. */
+export type HomeChangesRefusal = "plan_required" | "owner_decides";
+
 export interface FeaturesResponse {
   security: FeatureFlag[];
   beta: FeatureFlag[];
   ux: FeatureFlag[];
+  /** Absent when nothing stands in the way, and always on a self-hosted Homelab. */
+  home_changes?: HomeChangesRefusal;
 }
 
 /**

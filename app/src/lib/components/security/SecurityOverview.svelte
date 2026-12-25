@@ -333,7 +333,7 @@
                     {/if}</span
                   >
                 {/if}
-                <span class="w-36 shrink-0 text-right text-xs" data-testid="security-advisory-fix">
+                <span class="w-36 shrink-0 text-end text-xs" data-testid="security-advisory-fix">
                   {#if row.fix}
                     <span class="font-medium text-foreground"
                       >{tr("security.advisories.fix", { version: row.fix.version })}</span

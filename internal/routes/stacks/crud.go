@@ -111,9 +111,9 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	// delegates an exact stack/server/lease tuple to revisioned routing desired state.
 	r.POST("/api/internal/stacks/domain-attach", h.attachDomainToStack)
 
-	// GET /api/internal/stacks/{id}/ingress - main-node IP for the managed-domain
-	// lifecycle reconciler (service-JWT auth; 404 ingress_pending while provisioning).
-	r.GET("/api/internal/stacks/{id}/ingress", h.stackIngress)
+	// GET /api/internal/stacks/domain-target - the owner's home for one domain, with
+	// the exact tuple domain-attach requires and its address (service-JWT auth).
+	r.GET("/api/internal/stacks/domain-target", h.stackDomainTarget)
 
 	// GET /api/v1/jobs/stats - Get job queue statistics
 	r.GET("/api/v1/jobs/stats", h.jobStats)

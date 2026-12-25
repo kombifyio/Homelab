@@ -63,7 +63,7 @@
 >
   <button
     type="button"
-    class="group flex w-full min-w-0 items-center gap-3 rounded-lg text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary {comfortable
+    class="group flex w-full min-w-0 items-center gap-3 rounded-lg text-start transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary {comfortable
       ? 'min-h-14 px-2 py-2'
       : 'min-h-11 px-2 py-1.5'} {selected ? 'bg-muted' : ''}"
     aria-pressed={selected}

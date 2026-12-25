@@ -369,6 +369,42 @@ func TestManagedRolloutCompletesDegradedWhenStackKitsReportsADegradedApply(t *te
 	}
 }
 
+// A unit StackKits could not classify reaches the error report with its own
+// failure message, redacted, so an unknown_failure stays diagnosable.
+func TestIncompleteApplyReportsTheUnitFailureMessage(t *testing.T) {
+	proof := runtimeActionProof("stackkit_rollout", map[string]interface{}{
+		"status": "completed_degraded",
+		"command_result": map[string]interface{}{"data": map[string]interface{}{
+			"outcomes": map[string]interface{}{"overall": "completed_degraded", "units": []interface{}{
+				map[string]interface{}{"subject": map[string]interface{}{"workloadRef": "photos"}, "outcome": "applied"},
+				map[string]interface{}{
+					"subject": map[string]interface{}{"workloadRef": "media"}, "outcome": "failed",
+					"failure": map[string]interface{}{"class": "unknown_failure", "message": "not a named component"},
+				},
+				map[string]interface{}{
+					"subject": map[string]interface{}{"workloadRef": "files", "requirementId": "files-runtime"},
+					"outcome": "failed", "failure": map[string]interface{}{
+						"class": "unknown_failure", "code": "executor-failed",
+						"message": "compose up files: pull https://registry.example/cloudreve failed for owner@example.com",
+					},
+				},
+			}},
+		}},
+	}, "applied")
+	components := []interface{}{map[string]interface{}{"component": "files", "reason_code": "unknown_failure"}}
+	failure := applyUnitFailures(proof, components)
+	if !strings.HasPrefix(failure, "files [executor-failed]: compose up files") || strings.Contains(failure, "media") {
+		t.Fatalf("apply failure = %q, want only the named files unit with its code and message", failure)
+	}
+	reported := stringFromInterface(safeJobCorrelationContext(map[string]interface{}{applyFailureField: failure})[applyFailureField])
+	if !strings.Contains(reported, "compose up files") || strings.Contains(reported, "owner@example.com") || strings.Contains(reported, "registry.example") {
+		t.Fatalf("reported apply failure = %q, want the message with address and URL redacted", reported)
+	}
+	if applyUnitFailures(runtimeActionProof("stackkit_rollout", map[string]interface{}{"status": "applied"}, "applied"), components) != "" {
+		t.Fatal("an Apply without incomplete units reported a unit failure")
+	}
+}
+
 // The origin certificate install only writes the certificate: the repair must
 // dispatch apply again, bound to the node's re-planned generation and the
 // stack's recorded StackSpec, so the node seals its degraded Apply.

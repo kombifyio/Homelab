@@ -149,7 +149,7 @@
     >
     <div class="passkey-path">
       <span></span><Fingerprint size={65} strokeWidth={1.1} /><span
-      ></span><ArrowRight size={18} />
+      ></span><ArrowRight size={18} class="rtl:rotate-180" />
     </div>
     <span class="device-label"
       ><House size={24} />{tr("wizard.login.passkey.home")}</span

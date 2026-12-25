@@ -13,6 +13,9 @@ import (
 
 // The preview has the same owner and tenant boundary as maintenance itself.
 // Failure to read inventory is never serialized as a verified empty impact.
+// The newest restore point of the server and its age stand beside the impact.
+// It does not undo the maintenance: it tells whether the application data has
+// a recent copy. It decides nothing here.
 func (h serverRuntimeHandlers) maintenanceImpact(e *httpx.Event) error {
 	server, ownerID, err := h.ownedMaintenanceServer(e)
 	if err != nil {
@@ -34,7 +37,9 @@ func (h serverRuntimeHandlers) maintenanceImpact(e *httpx.Event) error {
 		return httpx.NotFound(e, "Server not found")
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
-	return httpx.Success(e, http.StatusOK, impact)
+	return httpx.Success(e, http.StatusOK, serverMaintenanceImpactView{
+		ServerMaintenanceImpact: impact, RestorePoint: h.restorePointOf(e.Request.Context(), *server),
+	})
 }
 
 // ownedMaintenanceServer writes every refusal itself and then returns a
@@ -49,7 +54,7 @@ func (h serverRuntimeHandlers) ownedMaintenanceServer(e *httpx.Event) (*controlp
 		return nil, "", err
 	}
 	if !h.maintenance.entitlements.SignedGrant(e.Request.Context(), ServerMaintenanceEntitlement) {
-		return nil, "", writeServerMaintenanceDenial(e, http.StatusForbidden, maintenanceReasonEntitlement, nil)
+		return nil, "", tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	serverID := strings.TrimSpace(e.Request.PathValue("serverId"))
 	if serverID == "" {

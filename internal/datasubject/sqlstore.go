@@ -118,8 +118,10 @@ var accountBindingTables = map[string]bool{
 }
 
 // householdBindingTable is visible only to a verified owner or the household
-// worker. The retention trigger refuses DELETE, so erasure reports the rows
-// and does not claim they are gone.
+// worker, so the store never counts or deletes its rows itself. An erase leaves
+// them to the account routine, which deletes them after the subject's stacks
+// (migration 258; before it the routine answers with a block). A reset keeps
+// them.
 const householdBindingTable = "household_projection_bindings"
 
 // SQLStore is the Postgres Store over the kombify_runtime database. Every
@@ -213,9 +215,10 @@ func subjectTables(ctx context.Context, tx *sql.Tx) ([]ownerTable, error) {
 // neither the lease nor its unattached server row is live. An app workload at a
 // provider counts until its release is recorded with the provider's evidence of
 // absence. The runtime login cannot read those tables, so the account routine
-// counts them; what it cannot read fails the check and is never "none". The store
-// of a lost server a home was restored from counts until the sweep has emptied
-// it: its row goes with the stack, and nothing would name the bucket after that.
+// counts them; what it cannot read fails the check and is never "none". An
+// off-site store of a home, also the one of a lost server the home was restored
+// from, counts until the sweep has emptied it: its row goes with the stack, and
+// nothing would name the bucket after that.
 func liveResources(ctx context.Context, tx *sql.Tx, tables []ownerTable, p Principal, onRead func()) (int64, error) {
 	_, total, blocked, err := accountErase(ctx, tx, p, true)
 	if err != nil {
@@ -237,8 +240,10 @@ func liveResources(ctx context.Context, tx *sql.Tx, tables []ownerTable, p Princ
 		case "techstack_vm_leases":
 			query = `SELECT count(*) FROM techstack_vm_leases l WHERE ` + tc.owned() + ` AND l.desired_state <> 'absent' AND NOT ` + retiredLease
 		case "stacks":
-			query = `SELECT count(*) FROM stack_home_restores r JOIN stacks s ON s.tenant_id = r.tenant_id AND s.id = r.stack_id
-				WHERE s.owner_subject_id = $1 AND r.store_wiped_at IS NULL`
+			query = `SELECT (SELECT count(*) FROM stack_home_restores r JOIN stacks s ON s.tenant_id = r.tenant_id AND s.id = r.stack_id
+				          WHERE s.owner_subject_id = $1 AND r.store_wiped_at IS NULL)
+				      + (SELECT count(*) FROM stack_backup_stores b JOIN stacks s ON s.tenant_id = b.tenant_id AND s.id = b.stack_id
+				          WHERE s.owner_subject_id = $1 AND b.wiped_at IS NULL)`
 		default:
 			continue
 		}
@@ -355,19 +360,13 @@ func (s *SQLStore) deleteOwnedRows(ctx context.Context, p Principal, reset bool)
 	if live > 0 {
 		return Erased{}, BlockedError{Reason: ReasonLiveResources}
 	}
-	// Household rows are invisible to the counts below. Read them before any
-	// delete: a remaining binding or tombstone blocks the erase, and a reset
-	// keeps both. The account routine checks again in this transaction.
-	coverage, err := coverageInventory(ctx, tx, p)
+	// The rows of the subject's stacks, servers and workers that name them only
+	// by a plain column. Their ids are gone after the deletes below.
+	dependents, err := collectDependents(ctx, tx, p)
 	if err != nil {
 		return Erased{}, err
 	}
 	onRead()
-	if !reset {
-		if blocked := householdBlocked(coverage); len(blocked) > 0 {
-			return Erased{}, &IncompleteError{Tables: blocked}
-		}
-	}
 	var erasable []ownerTable
 	for _, tc := range tables {
 		if tc.name == householdBindingTable {
@@ -389,6 +388,9 @@ func (s *SQLStore) deleteOwnedRows(ctx context.Context, p Principal, reset bool)
 		return Erased{}, &IncompleteError{Tables: provider.blocked}
 	}
 	deleted := provider.deleted
+	if err := dependents.erase(ctx, tx, p, deleted); err != nil {
+		return Erased{}, err
+	}
 	// A table the login cannot delete from is never attempted; the check below
 	// reports it when it still holds the subject's rows.
 	var pending []ownerTable
@@ -694,23 +696,109 @@ func mergeCoverage(inv *Inventory, rows []coverageRow) {
 	}
 }
 
-func householdBlocked(rows []coverageRow) []string {
-	var blocked []string
-	for _, row := range rows {
-		if row.rows <= 0 {
+// dependentTables name a stack, server or worker by a plain column, without a
+// foreign key that takes the row along. Without this list the command history,
+// alerts, policies and enrollments of a deleted server stay in a tenant that
+// other people still use. In the tenant of one person alone the account routine
+// clears everything (migration 258). $1 is the tenant, $2 the stacks, $3 the
+// servers and $4 the workers of the subject. Referencing tables come first.
+//
+// The login has no DELETE on app_update_policy_claims, guard_key_custody,
+// home_assistant_operations and home_assistant_recovery_keys.
+var dependentTables = []struct{ name, where string }{
+	{"ril_heal_events", `server_id = ANY($3) OR server_id IN (SELECT id FROM ril_servers WHERE tenant_id = $1 AND stack_id = ANY($2))`},
+	{"ril_workflow_runs", `server_id = ANY($3) OR server_id IN (SELECT id FROM ril_servers WHERE tenant_id = $1 AND stack_id = ANY($2))`},
+	{"ril_commands", `server_id = ANY($3) OR server_id IN (SELECT id FROM ril_servers WHERE tenant_id = $1 AND stack_id = ANY($2))`},
+	{"ril_servers", `id = ANY($3) OR stack_id = ANY($2)`},
+	{"typed_agent_commands", `agent_id = ANY($4)`},
+	{"techstack_agent_enrollments", `agent_id = ANY($4)`},
+	{"guard_command_round_trips", `agent_id = ANY($4)`},
+	{"guard_repair_policies", `worker_id = ANY($4)`},
+	{"guard_repair_policy_versions", `worker_id = ANY($4)`},
+	{"guard_telemetry_cursors", `worker_id = ANY($4)`},
+	{"guard_drive_health_outbox", `server_id = ANY($3)`},
+	{"guard_drive_health", `server_id = ANY($3) OR worker_id = ANY($4)`},
+	{"guard_posture_repairs", `server_id = ANY($3) OR worker_id = ANY($4)`},
+	{"monitoring_alert_states", `server_id = ANY($3)`},
+	{"security_update_policies", `server_id = ANY($3)`},
+	{"user_notice_admissions", `stack_id = ANY($2)`},
+	{"advanced_capability_issuances", `stack_id = ANY($2)`},
+	{"advanced_trust_bindings", `stack_id = ANY($2)`},
+	{"stack_applied_states", `stack_id = ANY($2) OR server_id = ANY($3)`},
+	{"wallet_items", `stack_id = ANY($2)`},
+	{"agent_commands", `stack_id = ANY($2) OR worker_id = ANY($4)`},
+}
+
+// ownedResources are the ids the dependent rows are found by.
+type ownedResources struct{ stacks, servers, workers []string }
+
+func collectDependents(ctx context.Context, tx *sql.Tx, p Principal) (ownedResources, error) {
+	var out ownedResources
+	for _, src := range []struct {
+		table string
+		ids   *[]string
+	}{{"stacks", &out.stacks}, {"servers", &out.servers}, {"workers", &out.workers}} {
+		owned := ownerTable{name: src.table}.owned()
+		ids, err := stringColumn(ctx, tx, `SELECT id FROM `+ident("public", src.table)+` WHERE tenant_id = $2 AND `+owned, p.Subject, p.TenantID)
+		if err != nil {
+			return ownedResources{}, err
+		}
+		*src.ids = ids
+	}
+	return out, nil
+}
+
+// stringColumn returns the first column of a query; never nil without an error.
+func stringColumn(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (o ownedResources) erase(ctx context.Context, tx *sql.Tx, p Principal, deleted map[string]int64) error {
+	if len(o.stacks)+len(o.servers)+len(o.workers) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(dependentTables))
+	for _, t := range dependentTables {
+		names = append(names, t.name)
+	}
+	deletable, err := stringColumn(ctx, tx, `SELECT n FROM unnest($1::text[]) n
+		WHERE to_regclass(format('public.%I', n)) IS NOT NULL AND has_table_privilege(format('public.%I', n), 'DELETE')`, names)
+	if err != nil {
+		return err
+	}
+	for _, t := range dependentTables {
+		if !slices.Contains(deletable, t.name) {
 			continue
 		}
-		switch row.kind {
-		case "household_live":
-			blocked = append(blocked, householdBindingTable+":live_binding")
-		case "household_tombstone":
-			blocked = append(blocked, householdBindingTable+":retained_tombstone")
-		case "household_other":
-			blocked = append(blocked, householdBindingTable+":unclassified_binding")
+		// The CTE names every parameter once, so each statement has all four.
+		res, err := tx.ExecContext(ctx, `WITH ids AS (SELECT $2::text[] AS stacks, $3::text[] AS servers, $4::text[] AS workers)
+			DELETE FROM `+ident("public", t.name)+` USING ids WHERE tenant_id = $1 AND (`+t.where+`)`,
+			p.TenantID, o.stacks, o.servers, o.workers)
+		if err != nil {
+			return fmt.Errorf("%s: %w", t.name, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			deleted[t.name] += n
 		}
 	}
-	sort.Strings(blocked)
-	return blocked
+	return nil
 }
 
 // accountErase returns what the account routine deleted, whether it kept the

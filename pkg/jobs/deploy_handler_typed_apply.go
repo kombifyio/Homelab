@@ -97,7 +97,7 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 	if err := bindEarlierSettlements(ctx, r.cfg.StackKitLifecycle.PrivilegedRouteSettlements, r.job.ID, &baseRequest, *release); err != nil {
 		return nil, err
 	}
-	homeRestore, err := r.pendingHomeRestore(ctx, &baseRequest, release.Receipt().Version)
+	homeRestore, err := r.pendingHomeRestore(ctx, &baseRequest, AddressedStackKitVersion(ctx, baseRequest.TenantID, baseRequest.AgentID, *release))
 	if err != nil {
 		return nil, err
 	}
@@ -353,14 +353,29 @@ func CaptureStackOwnerEmail(ctx context.Context, payload map[string]interface{},
 // ChooseStackOwnerEmail puts the Owner the person entered in the wizard before
 // the account that starts the rollout. A Homelab without a kombify account runs
 // as the computer itself, whose placeholder address is nobody's.
+//
+// An owner who entered none is known by the address they confirmed the home's
+// own kombify.me address with, before the placeholder of the computer.
 func ChooseStackOwnerEmail(payload map[string]interface{}, config map[string]interface{}) {
-	owner, _ := config["owner"].(map[string]interface{})
-	if payload == nil || owner == nil || strings.TrimSpace(stringFromMap(owner, "source")) != "local" ||
-		strings.TrimSpace(stringFromMap(owner, "bootstrapMode")) == "none" {
+	if payload == nil {
 		return
 	}
-	if email := strings.TrimSpace(stringFromMap(owner, "email")); stackkitcommand.ValidOwnerEmail(email) {
-		payload[StackOwnerEmailPayloadKey] = email
+	owner, _ := config["owner"].(map[string]interface{})
+	if owner == nil {
+		// A stored homelab keeps what the person entered under user_config.
+		entered, _ := config["user_config"].(map[string]interface{})
+		owner, _ = entered["owner"].(map[string]interface{})
+	}
+	if owner != nil && strings.TrimSpace(stringFromMap(owner, "source")) == "local" && strings.TrimSpace(stringFromMap(owner, "bootstrapMode")) != "none" {
+		if email := strings.TrimSpace(stringFromMap(owner, "email")); stackkitcommand.ValidOwnerEmail(email) {
+			payload[StackOwnerEmailPayloadKey] = email
+			return
+		}
+	}
+	current := strings.TrimSpace(stringFromMap(payload, StackOwnerEmailPayloadKey))
+	if confirmed := strings.TrimSpace(stringFromMap(config, HomeAddressEmailConfigKey)); stackkitcommand.ValidOwnerEmail(confirmed) &&
+		(current == "" || strings.HasSuffix(strings.ToLower(current), ".invalid")) {
+		payload[StackOwnerEmailPayloadKey] = confirmed
 	}
 }
 
@@ -720,6 +735,9 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 		if err := renewCustomerRegistryPull(registryCtx, lifecycle, jobID, request, release, registryOutcome); err != nil {
 			return registryOutcome, err
 		}
+		// A home that already holds its registration applies without a new one,
+		// so a failed renewal is reported and Apply decides.
+		meRegistration, meErr := deliverMeRegistration(registryCtx, lifecycle, jobID, request, release)
 		result, _, err := dispatchTypedStackKitOperation(ctx, sender, jobID, request, release, func(command *agentpb.StackKitCommand) {
 			command.ExpectedPlanHash = nodePlanHash
 		})
@@ -738,6 +756,18 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 		}
 		normalized[StackKitModeField] = StackKitModeAdvanced
 		normalized["generation_target"] = generationTarget
+		if meErr != nil {
+			if meRegistration == nil {
+				meRegistration = map[string]interface{}{}
+			}
+			meRegistration["error"] = meErr.Error()
+			if err != nil {
+				err = fmt.Errorf("%w; the home's kombify.me registration was not delivered: %w", err, meErr)
+			}
+		}
+		if meRegistration != nil {
+			normalized[MeRegistrationResultField] = meRegistration
+		}
 		if originCertificate != nil {
 			normalized[OriginCertificateResultField] = originCertificate
 		}
@@ -1069,11 +1099,18 @@ func dispatchTypedStackKitOperation(
 	return lastResult, lastID, fmt.Errorf("typed StackKits %s exhausted runtime-convergence retries", request.Operation)
 }
 
+// stackKitRuntimeConvergencePending recognizes a Guard that did not run the
+// command because its server is still catching up: its runtime is not ready, or
+// it runs another StackKits release than the command names because it has not
+// reported its own yet. Both pass within a minute or two, and the command sent
+// again is addressed to what the server reports by then.
 func stackKitRuntimeConvergencePending(result *agentpb.StackKitResult) bool {
 	if result == nil || result.Success {
 		return false
 	}
-	return strings.Contains(strings.ToLower(result.Stderr), "runtime convergence is pending")
+	stderr := strings.ToLower(result.Stderr)
+	return strings.Contains(stderr, "runtime convergence is pending") ||
+		strings.Contains(stderr, "command release does not match the locally verified release")
 }
 
 func waitForTypedStackKitRuntimeRetry(ctx context.Context) error {

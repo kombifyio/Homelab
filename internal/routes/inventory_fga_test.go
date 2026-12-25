@@ -2,12 +2,18 @@ package routes
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,9 +21,14 @@ import (
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/rilactionexecution"
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agent/postureagent"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardexec"
 	"github.com/kombifyio/homelab/pkg/guardposture"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 
 	"github.com/kombifyio/homelab/pkg/config"
@@ -25,6 +36,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/orchestrator"
+	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
+	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -957,7 +973,8 @@ func TestInventoryOwnerOperatesOwnServerWithoutAServerGrant(t *testing.T) {
 		t.Fatalf("the owner without the signed entitlement got %v", err)
 	}
 	household := inventoryScope{tenantID: householdOwnerTenantID("owner-1"), ownerID: "member-1", householdOwnerID: "owner-1"}
-	if err := authorizeOwnerServerOperate(signed, policy, store, household, "server-1"); !isInventoryDenied(err) {
+	var denied *inventoryError
+	if err := authorizeOwnerServerOperate(signed, policy, store, household, "server-1"); !errors.As(err, &denied) || denied.reasonCode != tenantguard.ReasonOwnerDecides {
 		t.Fatalf("a household member without a grant got %v", err)
 	}
 }
@@ -1588,7 +1605,12 @@ func TestServerUnitJournalAdmissionAndBounds(t *testing.T) {
 			Dispatcher: dispatcher, Workers: store, Entitlements: journalEntitlement{granted: granted}})}
 		event, recorder := registryRouteStoreTestEvent(http.MethodGet, "/api/v1/servers/server-1/host/unit-journal?"+query, owner, "tenant-1", nil)
 		event.Request.SetPathValue("serverId", "server-1")
-		if err := h.hostUnitJournal(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+		err := h.hostUnitJournal(event)
+		var refusal *httpx.APIError
+		if errors.As(err, &refusal) {
+			return refusal.Status, refusal.Message
+		}
+		if err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
 			t.Fatal(err)
 		}
 		return recorder.Code, recorder.Body.String()
@@ -1624,5 +1646,1084 @@ func TestServerUnitJournalAdmissionAndBounds(t *testing.T) {
 	dispatcher.err = &jobs.HostOperationRefusal{Code: "unit_not_found", Message: "unit x.service is not-found"}
 	if code, body := read("owner-1", "unit=x.service", true); code != http.StatusConflict || !strings.Contains(body, `"reason_code":"unit_not_found"`) {
 		t.Errorf("Guard refusal: %d %s", code, body)
+	}
+}
+
+// undoHost is one server's host behind the governed card path: the card store,
+// the launcher that runs an admitted card through the real StackKitDispatcher,
+// the Guard that answers its command, and the two Guard reads.
+type undoHost struct {
+	actions.Authority
+	HostOperationsDispatcher
+	mu       sync.Mutex
+	cards    map[string]*actions.GovernedCard
+	states   map[string]string
+	reads    int
+	sent     []string
+	readErr  error
+	dispatch *rilactionexecution.StackKitDispatcher
+}
+
+const undoHostContractHash = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+// newUndoHost pins a stand-in release whose executable declares the host
+// primitives, as the real one does, and builds the dispatcher on it.
+func newUndoHost(t *testing.T, states map[string]string) *undoHost {
+	t.Helper()
+	root := t.TempDir()
+	binary := `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.ril-primitive-hash.v2"]}:end-stackkit.binary-capabilities`
+	for _, object := range []string{"unit", "container"} {
+		for _, verb := range []string{"start", "stop", "restart"} {
+			binary += "\nstackkit.ril-primitive-contract/v2:" + verb + "-host-" + object + ":" + undoHostContractHash + ":end-stackkit.ril-primitive-contract"
+		}
+	}
+	pin, err := json.Marshal(map[string]any{
+		"schemaVersion": stackkitrelease.PinSchemaVersion, "kit": "basement-kit", "version": "v0.65.4",
+		"platform":      map[string]string{"os": runtime.GOOS, "arch": runtime.GOARCH},
+		"archiveSha256": strings.Repeat("a", 64), "indexSha256": strings.Repeat("b", 64),
+		"binarySha256": fmt.Sprintf("%x", sha256.Sum256([]byte(binary))), "binaryPath": filepath.Join(root, "stackkit"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"stackkit": []byte(binary), "stackkits-release-pin.json": pin} {
+		if err := os.WriteFile(filepath.Join(root, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOMELAB_STACKKIT_RELEASE_PIN", filepath.Join(root, "stackkits-release-pin.json"))
+	t.Setenv("HOMELAB_STACKKIT_RELEASE_CACHE", root)
+	t.Setenv("HOMELAB_STACKKIT_RELEASE_BUNDLE", "")
+	t.Setenv("HOMELAB_STACKKIT_TARGET_METADATA_DIR", "")
+	t.Setenv("HOMELAB_RIL_QUEUE_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	host := &undoHost{cards: map[string]*actions.GovernedCard{}, states: states}
+	host.dispatch, err = rilactionexecution.NewStackKitDispatcher(rilactionexecution.StackKitDispatcherConfig{
+		Sender: host, Authority: undoHostAuthority{}, ProofGateway: undoHostAuthority{}, Lifecycle: host, StackKitsTargets: undoHostAuthority{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return host
+}
+
+// undoHostAuthority admits every dispatch: authority is not what this proves.
+type undoHostAuthority struct {
+	rilactionexecution.DispatchAuthority
+	controlplane.WorkerStackKitsTargetRecorder
+}
+
+func (undoHostAuthority) OwnerFor(context.Context, rilaction.Request, string) (string, error) {
+	return "owner-1", nil
+}
+
+func (undoHostAuthority) IssuedLease(context.Context, rilaction.Request, string) (guardreach.RILAuthorityResult, error) {
+	return guardreach.RILAuthorityResult{Allowed: true, Lease: "lease", Receipt: json.RawMessage(`{}`), Effect: json.RawMessage(`{}`)}, nil
+}
+
+func (undoHostAuthority) RILAuthority(_ context.Context, _, _, _, _, _, executionID, fence string) (guardreach.RILAuthorityResult, error) {
+	return guardreach.RILAuthorityResult{Allowed: true, Claim: "claim", ExecutionID: executionID, Fence: fence, LeaseID: "lease-1"}, nil
+}
+
+func (undoHostAuthority) WithWorker(ctx context.Context, request rilaction.Request, _ string, _ *agentpb.RILExecutionProof, send func(context.Context, string) error) error {
+	return send(ctx, request.Target.RuntimeInstanceRef)
+}
+
+func (u *undoHost) RILLifecycleEffects() jobs.RILLifecycleEffects { return jobs.RILLifecycleEffects{} }
+
+// SendStackKitCommandForTenant is the Guard: it runs the one typed command and
+// answers with its receipt. The caller holds the lock.
+func (u *undoHost) SendStackKitCommandForTenant(_ context.Context, _, _ string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	unit := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION
+	after, kind := "running", "container"
+	switch {
+	case unit && command.HostAction == "stop":
+		after, kind = "inactive", "unit"
+	case unit:
+		after, kind = "active", "unit"
+	case command.HostAction == "stop":
+		after = "exited"
+	}
+	receipt := &stackkitcommand.HostActionReceipt{Target: command.HostTarget, Action: command.HostAction, StateBefore: u.states[command.HostTarget], StateAfter: after}
+	u.states[command.HostTarget] = after
+	u.sent = append(u.sent, command.HostAction+"-host-"+kind+" "+command.HostTarget)
+	raw, err := json.Marshal(map[string]any{"schemaVersion": stackkitcommand.CommandResultVersion, "command": stackkitcommand.ResultCommandName(command.Operation), "status": "success",
+		"data": stackkitcommand.HostOperationData{SchemaVersion: stackkitcommand.HostOperationsSchema, Receipt: receipt}})
+	return &agentpb.StackKitResult{CommandId: command.CommandId, CommandResultSchemaVersion: stackkitcommand.CommandResultVersion, EventsSchemaVersion: stackkitcommand.RolloutEventVersion, Success: true, Release: command.Release, CommandResultJson: raw}, err
+}
+
+func (u *undoHost) SendStackKitCommand(context.Context, string, *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	return nil, errors.New("only tenant-scoped commands reach a Guard")
+}
+
+func (u *undoHost) Get(_ context.Context, tenantID, ownerID, cardID string) (*actions.GovernedCard, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	card := u.cards[cardID]
+	if card == nil || card.TenantID != tenantID || card.OwnerSubjectID != ownerID {
+		return nil, actions.ErrCardNotFound
+	}
+	copied := *card
+	return &copied, nil
+}
+
+func (u *undoHost) List(context.Context, string, string) ([]actions.GovernedCard, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []actions.GovernedCard
+	for _, card := range u.cards {
+		out = append(out, *card)
+	}
+	return out, nil
+}
+
+func (u *undoHost) Create(ctx context.Context, input actions.CreateGovernedCard) (*actions.GovernedCard, error) {
+	u.mu.Lock()
+	// The store derives the target from the server's current worker.
+	input.Template.Target = rilaction.TargetBinding{Scope: input.Template.Target.Scope, SiteRef: input.ServerID, NodeRef: "main", RuntimeInstanceRef: "agent-1", ExecutionChannelRef: "agent-1"}
+	input.Template.Primitive.ContractHash = undoHostContractHash
+	u.cards[input.ID] = &actions.GovernedCard{ID: input.ID, TenantID: input.TenantID, OwnerSubjectID: input.OwnerSubjectID, ServerID: input.ServerID,
+		Title: input.Title, Status: "awaiting_approval", Template: input.Template, CreatedAt: time.Now().UTC()}
+	u.mu.Unlock()
+	return u.Get(ctx, input.TenantID, input.OwnerSubjectID, input.ID)
+}
+
+func (u *undoHost) Admit(ctx context.Context, input actions.BeginExecution) (*actions.GovernedCard, bool, error) {
+	u.mu.Lock()
+	u.cards[input.CardID].Status = "executing"
+	u.mu.Unlock()
+	card, err := u.Get(ctx, input.TenantID, input.OwnerSubjectID, input.CardID)
+	return card, true, err
+}
+
+func (u *undoHost) Execute(ctx context.Context, input actions.BeginExecution) (*actions.GovernedCard, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	card := u.cards[input.CardID]
+	profile, _ := primitives.For(card.Template.Primitive)
+	from := time.Now().UTC().Add(-time.Second)
+	issued, until, digest := from.Format(time.RFC3339Nano), from.Add(4*time.Minute).Format(time.RFC3339Nano), "sha256:"+strings.Repeat("d", 64)
+	evidence, err := u.dispatch.Execute(ctx, rilaction.Request{APIVersion: rilaction.APIVersionV1Alpha1, ActionCardID: card.ID, ExecutionID: input.ExecutionID, TraceID: input.TraceID,
+		TenantID: card.TenantID, StackID: card.Template.StackID, Primitive: card.Template.Primitive, ResolvedPlanHash: card.Template.ResolvedPlanHash,
+		Approval: rilaction.ApprovalBinding{ReceiptRef: "approval:1", ReceiptHash: digest, Decision: "approved", Class: rilaction.ApprovalClassAgentEquipment, ApprovedAt: issued, ValidUntil: until},
+		Grant:    rilaction.GrantBinding{BindingRef: "grant:1", BindingHash: digest, Audience: "stackkits", Scopes: []string{profile.GrantScope}, GrantedAt: issued, ValidUntil: until},
+		Target:   card.Template.Target, Inputs: card.Template.Inputs, EvidenceSinkRef: card.Template.EvidenceSinkRef, IssuedAt: issued, ValidUntil: until,
+		Nonce: "nonce-0123456789abcdef", IdempotencyKey: input.IdempotencyKey}, digest)
+	ended := time.Now().UTC()
+	card.Status, card.Evidence, card.CompletedAt = "completed", &evidence, &ended
+	if err != nil {
+		card.Status, card.ErrorCode = "failed", err.Error()
+	}
+	return card, err
+}
+
+func (u *undoHost) AppliedPlanHash(context.Context, *controlplane.Stack, string) (string, error) {
+	return "sha256:" + strings.Repeat("a", 64), nil
+}
+
+func (u *undoHost) PrepareStackKitLifecycleCommand(context.Context, jobs.StackKitLifecycleRequest) (jobs.StackKitLifecycleRequest, error) {
+	return jobs.StackKitLifecycleRequest{}, errors.New("no host action prepares a lifecycle command")
+}
+
+func (u *undoHost) ReadUnitJournal(_ context.Context, _ jobs.HostOperationTarget, unit string, _, _ int32) (stackkitcommand.HostOperationData, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.reads++
+	if u.readErr != nil {
+		return stackkitcommand.HostOperationData{}, u.readErr
+	}
+	return stackkitcommand.HostOperationData{Journal: &stackkitcommand.HostUnitJournal{Unit: unit, ActiveState: u.states[unit]}}, nil
+}
+
+func (u *undoHost) ListContainers(context.Context, jobs.HostOperationTarget, int32) (stackkitcommand.HostOperationData, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.reads++
+	return stackkitcommand.HostOperationData{Containers: []stackkitcommand.HostContainer{{ID: strings.Repeat("c", 64), Name: "plex", State: u.states["plex"]}}}, nil
+}
+
+// A completed start or stop names the state before and after on its card and
+// is undone once, by the inverse action as a card of its own. Everything that
+// is not that exact change any more is refused by name and sends nothing.
+func TestHostActionUndo(t *testing.T) {
+	ctx, now := t.Context(), time.Now().UTC()
+	store := controlplane.NewMemoryStore()
+	stack, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"server-1", "server-2"} {
+		if _, err := store.UpsertServerRuntime(ctx, controlplane.ServerRuntime{ID: id, TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: stack.ID,
+			WorkerID: "agent-1", LifecycleState: "active", ConnectionState: "connected", LastHeartbeatAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heartbeat := func(capabilities ...string) {
+		t.Helper()
+		if _, err := store.UpsertWorkerHeartbeat(ctx, controlplane.Worker{ID: "agent-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Status: "active",
+			Capabilities: map[string]any{"stackkit_capabilities": append([]string{"stackkit", stackkitcommand.HostOperateCapability}, capabilities...)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heartbeat(stackkitcommand.HostInspectCapability, stackkitcommand.HostUnitJournalCapability)
+	host := newUndoHost(t, map[string]string{"nginx.service": "active", "cron.service": "active", "plex": "exited"})
+	cards := &ServiceActionCards{Authority: host, Launcher: host, Lifecycle: host, Background: func(ctx context.Context) context.Context { return ctx }}
+	h := serverRuntimeHandlers{store: store, now: time.Now, policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true}),
+		hostOps: newServerHostOperationsHandlers(&ServerHostOperationsRouteConfig{Dispatcher: host, Workers: store, Entitlements: journalEntitlement{granted: true}, ActionCards: cards, Stacks: store})}
+	keys := 0
+	post := func(handler httpx.HandlerFunc, owner, server, key string, body map[string]any) (int, map[string]any) {
+		t.Helper()
+		event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/", owner, "tenant-1", body)
+		event.Request = event.Request.WithContext(middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementOperate))
+		event.Request.SetPathValue("serverId", server)
+		if key == "" {
+			keys++
+			key = fmt.Sprint("key-", keys)
+		}
+		event.Request.Header.Set("Idempotency-Key", key)
+		if err := handler(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+			t.Fatal(err)
+		}
+		var answer struct {
+			Data  map[string]any `json:"data"`
+			Error struct {
+				Message string         `json:"message"`
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+			t.Fatalf("%d %s", recorder.Code, recorder.Body)
+		}
+		if answer.Data == nil {
+			answer.Data = map[string]any{"message": answer.Error.Message}
+			for key, value := range answer.Error.Details {
+				answer.Data[key] = value
+			}
+		}
+		return recorder.Code, answer.Data
+	}
+	// completed waits for the background run and reads the card as REST, the
+	// CLI and get_action_card do.
+	completed := func(code int, answer map[string]any) (string, string) {
+		t.Helper()
+		id, _ := answer["action_card_id"].(string)
+		if code != http.StatusAccepted || id == "" {
+			t.Fatalf("not admitted: %d %v", code, answer)
+		}
+		for range 500 {
+			if card, err := host.Get(ctx, "tenant-1", "owner-1", id); err == nil && card.Status == "completed" {
+				break
+			} else if err == nil && card.Status == "failed" {
+				t.Fatalf("the action failed: %s", card.ErrorCode)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		event, recorder := registryRouteStoreTestEvent(http.MethodGet, "/v1/ril/action-cards/"+id, "owner-1", "tenant-1", nil)
+		event.Request.SetPathValue("cardId", id)
+		if err := (governedActionHandler{config: GovernedActionRouteConfig{Authority: host, Servers: store}}).get(event); err != nil {
+			t.Fatal(err)
+		}
+		return id, recorder.Body.String()
+	}
+	act := func(object, verb string) (string, string) {
+		t.Helper()
+		if strings.HasSuffix(object, ".service") {
+			return completed(post(h.hostSystemdAction, "owner-1", "server-1", "", map[string]any{"unit": object, "action": verb}))
+		}
+		return completed(post(h.hostContainerAction, "owner-1", "server-1", "", map[string]any{"container": object, "action": verb}))
+	}
+	undo := func(card string) (int, map[string]any) {
+		t.Helper()
+		return post(h.hostActionUndo, "owner-1", "server-1", "", map[string]any{"card_id": card})
+	}
+	refused := func(name, reason, card string) {
+		t.Helper()
+		before := len(host.sent)
+		if code, answer := undo(card); code != http.StatusConflict || answer["reason_code"] != reason || len(host.sent) != before {
+			t.Errorf("%s: %d %v, sent %v", name, code, answer, host.sent[before:])
+		}
+	}
+
+	stopped, body := act("nginx.service", "stop")
+	if !strings.Contains(body, `"state-before-active"`) || !strings.Contains(body, `"state-after-inactive"`) || strings.Contains(body, "undo_of") {
+		t.Errorf("card of the stop: %s", body)
+	}
+	for name, call := range map[string][2]string{"another owner": {"owner-2", "server-1"}, "another server": {"owner-1", "server-2"}, "unknown card": {"owner-1", "server-1"}} {
+		card := stopped
+		if name == "unknown card" {
+			card = "card-unknown"
+		}
+		if code, _ := post(h.hostActionUndo, call[0], call[1], "", map[string]any{"card_id": card}); code != http.StatusNotFound {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	host.cards["card-foreign"] = &actions.GovernedCard{ID: "card-foreign", TenantID: "tenant-1", OwnerSubjectID: "owner-2", ServerID: "server-1", Status: "completed"}
+	if code, _ := undo("card-foreign"); code != http.StatusNotFound {
+		t.Errorf("card of another owner: %d", code)
+	}
+
+	// Undo of a stop starts the unit again, and a retry reads the same undo.
+	arguments := map[string]any{"card_id": stopped}
+	undone, body := completed(post(h.hostActionUndo, "owner-1", "server-1", "undo-1", arguments))
+	if !strings.Contains(body, `"undo_of":"`+stopped+`"`) || !strings.Contains(body, `"start-host-unit"`) || !strings.Contains(body, `"state-after-active"`) || undone == stopped {
+		t.Errorf("card of the undo: %s", body)
+	}
+	if code, answer := post(h.hostActionUndo, "owner-1", "server-1", "undo-1", arguments); code != http.StatusAccepted || answer["action_card_id"] != undone || answer["undo_of"] != stopped || len(host.sent) != 2 {
+		t.Errorf("retry: %d %v, sent %v", code, answer, host.sent)
+	}
+	refused("undone twice", hostUndoReasonAlreadyUndone, stopped)
+	if completed(undo(undone)); host.states["nginx.service"] != "inactive" {
+		t.Errorf("undo of the undo left %s", host.states["nginx.service"])
+	}
+	refused("an undo that was undone", hostUndoReasonAlreadyUndone, undone)
+
+	started, body := act("plex", "start")
+	if !strings.Contains(body, `"state-before-exited"`) || !strings.Contains(body, `"state-after-running"`) {
+		t.Errorf("card of the start: %s", body)
+	}
+	host.states["plex"] = "paused"
+	refused("changed since", hostUndoReasonStateChanged, started)
+	host.states["plex"] = "running"
+	if completed(undo(started)); host.sent[len(host.sent)-1] != "stop-host-container plex" {
+		t.Errorf("undo of a start sent %v", host.sent)
+	}
+
+	nothing := func(name, reason, state, card string) {
+		t.Helper()
+		before := len(host.sent)
+		if code, answer := undo(card); code != http.StatusOK || answer["status"] != "nothing_to_undo" || answer["reason_code"] != reason || answer["current_state"] != state || len(host.sent) != before {
+			t.Errorf("%s: %d %v", name, code, answer)
+		}
+	}
+	restarted, _ := act("nginx.service", "restart")
+	nothing("restart", hostUndoReasonRestart, "active", restarted)
+	idle, _ := act("nginx.service", "start")
+	nothing("start of a running unit", hostUndoReasonNoChange, "active", idle)
+
+	// Seeded: the RIL request contract admits no "@" in a reference, so a
+	// template instance does not get this far through the dispatcher today.
+	instance := *host.cards[stopped]
+	instance.ID, instance.Template.Inputs = "card-instance", []rilaction.Input{primitives.Input(primitives.InputHostUnitRef, "app@1.service")}
+	host.cards[instance.ID] = &instance
+	reads := host.reads
+	refused("template instance", hostUndoReasonInstance, instance.ID)
+	if host.reads != reads {
+		t.Error("the refused template instance reached the server")
+	}
+
+	// Stopped, started and stopped again on purpose: the state is the one the
+	// first stop left, but that stop is not the last word any more.
+	first, _ := act("cron.service", "stop")
+	act("cron.service", "start")
+	second, _ := act("cron.service", "stop")
+	refused("a newer action", hostUndoReasonStateChanged, first)
+	if completed(undo(second)); host.states["cron.service"] != "active" {
+		t.Errorf("undo of the newest stop left %s", host.states["cron.service"])
+	}
+	// The newer action can name the same container by its id.
+	host.states["plex"] = "exited"
+	first, _ = act("plex", "start")
+	id := strings.Repeat("c", 12)
+	host.states[id] = "running"
+	act(id, "stop")
+	act(id, "start")
+	refused("a newer action by container id", hostUndoReasonStateChanged, first)
+
+	last, _ := act("nginx.service", "stop")
+	host.cards["card-undo"] = &actions.GovernedCard{ID: "card-undo", TenantID: "tenant-1", OwnerSubjectID: "owner-1", ServerID: "server-1", Status: "executing", Template: actions.ActionTemplate{UndoOf: last}}
+	refused("an undo is running", hostUndoReasonRunning, last)
+	delete(host.cards, "card-undo")
+	host.cards["card-service"] = &actions.GovernedCard{ID: "card-service", TenantID: "tenant-1", OwnerSubjectID: "owner-1", ServerID: "server-1", Status: "completed",
+		Template: actions.ActionTemplate{Primitive: rilaction.PrimitiveBinding{ID: "stop-service", OperationClass: "runtime-service-stop"}}}
+	refused("a managed service action", hostUndoReasonNotHostAction, "card-service")
+	codes := host.cards[last].Evidence.SummaryCodes
+	host.cards[last].Evidence.SummaryCodes = []string{"host-unit-stop-succeeded", "state-after-inactive", "state-before-unknown"}
+	refused("a state neither verb restores", hostUndoReasonNotRestorable, last)
+	host.cards[last].Evidence.SummaryCodes = codes
+	host.cards[last].Template.Target.RuntimeInstanceRef = "agent-0"
+	refused("another machine", hostUndoReasonServerReplaced, last)
+	host.cards[last].Template.Target.RuntimeInstanceRef = "agent-1"
+	host.readErr = context.DeadlineExceeded
+	sent := len(host.sent)
+	if code, answer := undo(last); code != http.StatusServiceUnavailable || answer["reason_code"] != hostOpsReasonNotConnected || !strings.Contains(fmt.Sprint(answer["message"]), "nothing was changed") || len(host.sent) != sent {
+		t.Errorf("unreadable state: %d %v", code, answer)
+	}
+	host.readErr = nil
+	heartbeat(stackkitcommand.HostInspectCapability)
+	refused("a Guard that cannot tell the state", hostOpsReasonCapabilityMissing, last)
+	host.cards[last].Evidence.SummaryCodes = []string{"host-unit-stop-succeeded"}
+	refused("a card without states", hostUndoReasonStateUnrecorded, last)
+	host.cards[last].Status = "failed"
+	refused("not completed", hostUndoReasonNotCompleted, last)
+
+	// Only the undo route may say what a card undoes.
+	event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/v1/ril/action-cards", "owner-1", "tenant-1", map[string]any{
+		"server_id": "server-1", "title": "x", "action": map[string]any{"stack_id": "stack-1", "undo_of": stopped}})
+	if err := (governedActionHandler{config: GovernedActionRouteConfig{Authority: host}}).create(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusBadRequest {
+		t.Errorf("a caller recorded an undo: %d", recorder.Code)
+	}
+}
+
+// restorePointCards keeps the cards the restore point route creates.
+type restorePointCards struct {
+	actions.Authority
+	cards   map[string]*actions.GovernedCard
+	created []actions.CreateGovernedCard
+	active  string
+}
+
+func (c *restorePointCards) Create(_ context.Context, in actions.CreateGovernedCard) (*actions.GovernedCard, error) {
+	c.created = append(c.created, in)
+	card := &actions.GovernedCard{ID: in.ID, TenantID: in.TenantID, OwnerSubjectID: in.OwnerSubjectID, ServerID: in.ServerID, Title: in.Title, Status: "awaiting_approval", Template: in.Template}
+	c.cards[in.ID] = card
+	return card, nil
+}
+
+func (c *restorePointCards) Get(_ context.Context, tenantID, ownerID, id string) (*actions.GovernedCard, error) {
+	card, ok := c.cards[id]
+	if !ok || card.TenantID != tenantID || card.OwnerSubjectID != ownerID {
+		return nil, actions.ErrCardNotFound
+	}
+	return card, nil
+}
+
+func (c *restorePointCards) List(_ context.Context, tenantID, ownerID string) ([]actions.GovernedCard, error) {
+	var out []actions.GovernedCard
+	for _, card := range c.cards {
+		if card.TenantID == tenantID && card.OwnerSubjectID == ownerID {
+			out = append(out, *card)
+		}
+	}
+	return out, nil
+}
+
+func (c *restorePointCards) ActiveServiceMutationCard(context.Context, string, string, string, string) (string, error) {
+	return c.active, nil
+}
+
+// restorePointLauncher admits every card and reports each run it is handed.
+// While down it stands for a Gateway that cannot be reached: the card stays as
+// it was created, never admitted.
+type restorePointLauncher struct {
+	cards    *restorePointCards
+	admitted int
+	down     bool
+	ran      chan string
+}
+
+func (l *restorePointLauncher) Admit(_ context.Context, in actions.BeginExecution) (*actions.GovernedCard, bool, error) {
+	if l.down {
+		return nil, false, errors.Join(actions.ErrAdmissionUnavailable, errors.New("gateway down"))
+	}
+	l.admitted++
+	card := l.cards.cards[in.CardID]
+	card.Status = "executing"
+	return card, true, nil
+}
+
+func (l *restorePointLauncher) Execute(_ context.Context, in actions.BeginExecution) (*actions.GovernedCard, error) {
+	l.ran <- in.CardID
+	return &actions.GovernedCard{ID: in.CardID, Status: "completed"}, nil
+}
+
+// restorePointLifecycle stands for the orchestrator: it owns backup custody
+// and names the plan the server runs.
+type restorePointLifecycle struct {
+	managed  bool
+	plan     string
+	prepared []jobs.StackKitLifecycleRequest
+}
+
+func (l *restorePointLifecycle) PrepareStackKitLifecycleCommand(_ context.Context, req jobs.StackKitLifecycleRequest) (jobs.StackKitLifecycleRequest, error) {
+	l.prepared = append(l.prepared, req)
+	if l.managed {
+		return req, orchestrator.ErrStackKitBackupCustodyManaged
+	}
+	return req, nil
+}
+
+func (l *restorePointLifecycle) AppliedPlanHash(context.Context, *controlplane.Stack, string) (string, error) {
+	return l.plan, nil
+}
+
+// restorePointUnreadable is a posture store that cannot be read.
+type restorePointUnreadable struct{ ServerRestorePointPosture }
+
+func (p restorePointUnreadable) Posture(context.Context, string, string) (*guardposture.Posture, error) {
+	return nil, errors.New("posture store down")
+}
+
+// restorePointFixture is one owner with a Basement server (it keeps its own
+// backups), a Cloud Kit server (it backs itself up), a server without a Guard,
+// one that is degraded and one whose Guard stopped answering ten minutes ago
+// while its stored state still says connected, the Guard posture they report
+// to and the governed card path.
+type restorePointFixture struct {
+	now       time.Time
+	store     *controlplane.MemoryStore
+	posture   *guardposture.Service
+	cards     *restorePointCards
+	launcher  *restorePointLauncher
+	lifecycle *restorePointLifecycle
+	denied    bool
+	asked     []InventoryAuthorization
+	h         serverRuntimeHandlers
+	sequence  int64
+}
+
+func newRestorePointFixture(t *testing.T) *restorePointFixture {
+	t.Helper()
+	fx := &restorePointFixture{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC), store: controlplane.NewMemoryStore(),
+		cards: &restorePointCards{cards: map[string]*actions.GovernedCard{}}, lifecycle: &restorePointLifecycle{plan: "sha256:" + strings.Repeat("a", 64)}}
+	fx.launcher = &restorePointLauncher{cards: fx.cards, ran: make(chan string, 8)}
+	heartbeat, silent := fx.now, fx.now.Add(-10*time.Minute)
+	for _, server := range []controlplane.ServerRuntime{
+		{ID: "home", WorkerID: "guard-home", StackID: "stack-home", Metadata: map[string]any{"stackkit": "basement-kit"}},
+		{ID: "home-2", WorkerID: "guard-home-2", StackID: "stack-home", Metadata: map[string]any{"stackkit": "basement"}},
+		{ID: "cloud", WorkerID: "guard-cloud", StackID: "stack-cloud", Metadata: map[string]any{"stackkit": "cloud-kit"}},
+		{ID: "offline", WorkerID: "guard-offline", StackID: "stack-home", ConnectionState: "offline", Metadata: map[string]any{"stackkit": "basement-kit"}},
+		{ID: "degraded", WorkerID: "guard-degraded", StackID: "stack-home", ConnectionState: "degraded", Metadata: map[string]any{"stackkit": "basement-kit"}},
+		{ID: "silent", WorkerID: "guard-silent", StackID: "stack-home", Metadata: map[string]any{"stackkit": "basement-kit"},
+			SourceAuthority: serverregistry.AuthorityGuard, SourceID: "guard-silent", SourceEpoch: "epoch-1", LastHeartbeatAt: &silent},
+		{ID: "bare"},
+	} {
+		server.TenantID, server.OwnerSubjectID, server.Name, server.LifecycleState = "tenant-1", "owner-1", server.ID, "active"
+		if server.LastHeartbeatAt == nil {
+			server.LastHeartbeatAt = &heartbeat
+		}
+		if server.ConnectionState == "" {
+			server.ConnectionState = "connected"
+		}
+		if _, err := fx.store.UpsertServerRuntime(t.Context(), server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, stack := range []string{"stack-home", "stack-cloud"} {
+		if _, err := fx.store.CreateStack(t.Context(), controlplane.CreateStackRequest{ID: stack, TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: stack}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	posture, err := guardposture.NewService(guardposture.ServiceConfig{Store: guardposture.NewMemoryStore(nil), Now: func() time.Time { return fx.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(posture.Close)
+	fx.posture = posture
+	fx.h = serverRuntimeHandlers{store: fx.store, now: func() time.Time { return fx.now },
+		policy: InventoryPolicyFunc(func(_ context.Context, auth InventoryAuthorization) (InventoryDecision, error) {
+			fx.asked = append(fx.asked, auth)
+			if fx.denied || auth.Action != InventoryActionOperate || !auth.OwnerVerified {
+				return InventoryDecision{}, ErrInventoryAccessDenied
+			}
+			scope, scopeErr := controlplane.NewOwnerInventoryReadScope(auth.TenantID, auth.SubjectID)
+			return InventoryDecision{ReadScope: scope}, scopeErr
+		}),
+		restorePoints: &ServerRestorePointRouteConfig{Posture: posture, Stacks: fx.store, ActionCards: &ServiceActionCards{
+			Authority: fx.cards, Launcher: fx.launcher, Lifecycle: fx.lifecycle, Background: func(ctx context.Context) context.Context { return ctx },
+		}},
+	}
+	return fx
+}
+
+// report is one backup observation of a server's Guard at the fixture's time.
+func (fx *restorePointFixture) report(t *testing.T, worker string, backup guardposture.BackupReport) {
+	t.Helper()
+	fx.reportFor(t, worker, strings.TrimPrefix(worker, "guard-"), "owner-1", backup)
+}
+
+// reportFor is one backup observation that a Guard sends for the server and
+// the owner it is bound to at that moment.
+func (fx *restorePointFixture) reportFor(t *testing.T, worker, server, owner string, backup guardposture.BackupReport) {
+	t.Helper()
+	fx.sequence++
+	body, err := json.Marshal(guardposture.Report{SchemaVersion: guardposture.ReportSchema, SourceEpoch: "guard", Sequence: fx.sequence, ObservedAt: fx.now, Backup: &backup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fx.posture.Ingest(t.Context(), guardposture.Identity{TenantID: "tenant-1", OwnerSubjectID: owner, ServerID: server, WorkerID: worker}, "", body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (fx *restorePointFixture) call(t *testing.T, handler func(*httpx.Event) error, method, target, owner, server, key string) (int, string) {
+	t.Helper()
+	event, recorder := registryRouteStoreTestEvent(method, target, owner, "tenant-1", nil)
+	event.Request.SetPathValue("serverId", server)
+	if key != "" {
+		event.Request.Header.Set("Idempotency-Key", key)
+	}
+	if err := handler(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+		t.Fatal(err)
+	}
+	return recorder.Code, recorder.Body.String()
+}
+
+func (fx *restorePointFixture) read(t *testing.T, owner, server string) (int, serverRestorePoint, string) {
+	t.Helper()
+	code, body := fx.call(t, fx.h.restorePointRead, http.MethodGet, "/api/v1/servers/"+server+"/restore-point", owner, server, "")
+	var envelope struct {
+		Data serverRestorePoint `json:"data"`
+	}
+	if code == http.StatusOK {
+		if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return code, envelope.Data, body
+}
+
+func (fx *restorePointFixture) create(t *testing.T, owner, server, key string) (int, string) {
+	t.Helper()
+	return fx.call(t, fx.h.restorePointCreate, http.MethodPost, "/api/v1/servers/"+server+"/restore-point", owner, server, key)
+}
+
+// The read is what the server's Guard last reported. Only a snapshot that a
+// current, readable report names is a restore point; everything Homelab cannot
+// tell is unknown with its reason, also when an older snapshot is known.
+func TestServerRestorePointReadsWhatTheGuardLastReported(t *testing.T) {
+	fx := newRestorePointFixture(t)
+	want := func(server, state, reason string) serverRestorePoint {
+		t.Helper()
+		code, point, body := fx.read(t, "owner-1", server)
+		if code != http.StatusOK || point.ServerID != server || point.State != state || point.ReasonCode != reason {
+			t.Fatalf("%s: want %s/%q, got %d %s", server, state, reason, code, body)
+		}
+		if (state == restorePointAvailable) != (point.TakenAt != nil && point.AgeSeconds != nil && point.Freshness != "") {
+			t.Fatalf("%s: only an available restore point has a time, an age and a freshness: %s", server, body)
+		}
+		return point
+	}
+	at := func(age time.Duration) *time.Time {
+		taken := fx.now.Add(-age)
+		return &taken
+	}
+
+	if point := want("home", restorePointUnknown, guardposture.ReasonNotObserved); point.ObservedAt != nil || !point.Create.Available {
+		t.Errorf("before the first report: %+v", point)
+	}
+
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: at(2 * time.Hour)})
+	point := want("home", restorePointAvailable, "")
+	if !point.TakenAt.Equal(fx.now.Add(-2*time.Hour)) || *point.AgeSeconds != 7200 || point.Freshness != guardposture.BackupFresh || point.PolicyMaxAge != "P1DT12H" ||
+		point.ObservedAt == nil || !point.ObservedAt.Equal(fx.now) || !point.Create.Available || point.Create.ReasonCode != "" {
+		t.Errorf("a fresh restore point: %+v", point)
+	}
+	_, _, body := fx.read(t, "owner-1", "home")
+	var raw struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		t.Fatal(err)
+	}
+	shown := map[string]bool{"server_id": true, "state": true, "taken_at": true, "age_seconds": true, "freshness": true, "policy_max_age": true, "observed_at": true, "create": true}
+	for field := range raw.Data {
+		if !shown[field] {
+			t.Errorf("the read shows %q, which is no part of a restore point", field)
+		}
+	}
+
+	// A report that is too old decides nothing.
+	fx.now = fx.now.Add(2 * time.Hour)
+	want("home", restorePointUnknown, guardposture.ReasonObservationStale)
+
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: at(40 * time.Hour)})
+	if point := want("home", restorePointAvailable, ""); point.Freshness != guardposture.BackupStale || *point.AgeSeconds != int64(40*time.Hour/time.Second) {
+		t.Errorf("an old restore point: %+v", point)
+	}
+
+	// The server could not read its backups. The snapshot it named before is
+	// carried in the record and is still not read as a restore point.
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: guardposture.ReasonRuntimeUnavailable})
+	if stored, err := fx.posture.Posture(t.Context(), "tenant-1", "guard-home"); err != nil || stored == nil || stored.Backup.LastSnapshotAt == nil {
+		t.Fatalf("the failed report did not carry the earlier snapshot: %+v %v", stored, err)
+	}
+	if point := want("home", restorePointUnknown, guardposture.ReasonRuntimeUnavailable); point.ObservedAt == nil {
+		t.Errorf("a failed read of the backups: %+v", point)
+	}
+
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "unverified"})
+	want("home", restorePointNone, guardposture.ReasonNoReceipt)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "unverified", ReasonCode: stackkitcommand.BackupConfigurationStale})
+	want("home", restorePointNone, stackkitcommand.BackupConfigurationStale)
+	// "None" is as old as its report: an outdated one says nothing either way.
+	fx.now = fx.now.Add(2 * time.Hour)
+	want("home", restorePointUnknown, guardposture.ReasonObservationStale)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "clock-skew", LastSnapshotAt: at(-time.Hour)})
+	want("home", restorePointUnknown, guardposture.ReasonClockSkew)
+	// A report without the receipt state says nothing either way.
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true})
+	want("home", restorePointUnknown, guardposture.ReasonNoReceipt)
+
+	// The server lists a snapshot of a repository it calls not ready (not the
+	// configured one, or its source policy drifted). That is no restore point,
+	// and the server would refuse a new one.
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, SnapshotState: "recorded", LastSnapshotAt: at(time.Hour)})
+	if point := want("home", restorePointUnknown, restorePointReasonNotReady); point.Create.Available || point.Create.ReasonCode != restorePointReasonNotReady {
+		t.Errorf("a repository that is not ready: %+v", point)
+	}
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, SnapshotState: "unverified"})
+	want("home", restorePointUnknown, restorePointReasonNotReady)
+
+	// The record is kept by worker. What the Guard reported for another server
+	// or another owner is not this server's restore point.
+	fx.reportFor(t, "guard-home", "home-before", "owner-1", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: at(time.Hour)})
+	want("home", restorePointUnknown, guardposture.ReasonNotObserved)
+	fx.reportFor(t, "guard-home", "home", "owner-before", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: at(time.Hour)})
+	if point := want("home", restorePointUnknown, guardposture.ReasonNotObserved); !point.Create.Available {
+		t.Errorf("a record of another owner: %+v", point)
+	}
+
+	// A server that backs itself up shows its nightly snapshot and says that
+	// none can be made by hand.
+	fx.report(t, "guard-cloud", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: at(3 * time.Hour)})
+	if point := want("cloud", restorePointAvailable, ""); point.Create.Available || point.Create.ReasonCode != restorePointReasonManagedCustody {
+		t.Errorf("a server that backs itself up: %+v", point)
+	}
+	if point := want("bare", restorePointUnknown, restorePointReasonNoGuard); point.Create.Available || point.Create.ReasonCode != restorePointReasonNoGuard {
+		t.Errorf("a server without a Guard: %+v", point)
+	}
+	if point := want("offline", restorePointUnknown, guardposture.ReasonNotObserved); point.Create.Available || point.Create.ReasonCode != hostOpsReasonNotConnected {
+		t.Errorf("a server that is not connected: %+v", point)
+	}
+	// The stored state lags: a Guard that has been silent for ten minutes is
+	// offline, as the server detail shows it.
+	if stored, err := fx.store.GetServerRuntime(t.Context(), "tenant-1", "silent"); err != nil || stored.ConnectionState != "connected" {
+		t.Fatalf("the silent server is stored as %+v %v", stored, err)
+	}
+	if point := want("silent", restorePointUnknown, guardposture.ReasonNotObserved); point.Create.Available || point.Create.ReasonCode != hostOpsReasonNotConnected {
+		t.Errorf("a server whose Guard stopped answering: %+v", point)
+	}
+	// The card of a backup is admitted on a connected server only, so a
+	// degraded one is not offered a restore point it would then be refused.
+	if point := want("degraded", restorePointUnknown, guardposture.ReasonNotObserved); point.Create.Available || point.Create.ReasonCode != hostOpsReasonNotConnected {
+		t.Errorf("a degraded server: %+v", point)
+	}
+	// Whatever the read offers must pass the card's own admission. This asks
+	// the real derivation of a run-backup card (executorBoundServer), not the
+	// fake card store of this fixture. The same rule is checked once more in
+	// SQL under the server lock (actions.lockLifecycleAuthorityTx), which this
+	// test cannot reach: there the read is connected-only by its own check.
+	admission := &serviceRuntimeHandlers{servers: fx.store, now: fx.h.now, actionCards: fx.h.restorePoints.ActionCards}
+	admits := func(id string) error {
+		stored, err := fx.store.GetServerRuntime(t.Context(), "tenant-1", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = admission.deriveExecutorBoundTarget(t.Context(), actions.ExecutorBoundTarget{TenantID: "tenant-1", OwnerSubjectID: "owner-1", ServerID: id,
+			Profile: serviceActionPrimitive(serviceActionBackup), Template: actions.ActionTemplate{StackID: stored.StackID}})
+		return err
+	}
+	for _, id := range []string{"home", "home-2", "cloud", "offline", "degraded", "silent"} {
+		if _, point, _ := fx.read(t, "owner-1", id); point.Create.Available && admits(id) != nil {
+			t.Errorf("%s: the read offers a restore point that the card's admission refuses: %v", id, admits(id))
+		}
+	}
+	if admits("home") != nil || admits("degraded") == nil {
+		t.Errorf("the card's admission changed: home %v, degraded %v", admits("home"), admits("degraded"))
+	}
+	if code, _, _ := fx.read(t, "owner-2", "home"); code != http.StatusNotFound {
+		t.Errorf("another person's server: %d", code)
+	}
+
+	// An unreadable store and a Homelab without posture are unknown, never none.
+	fx.h.restorePoints.Posture = restorePointUnreadable{}
+	want("cloud", restorePointUnknown, restorePointReasonPostureUnavailable)
+	fx.h.restorePoints.Posture = nil
+	want("cloud", restorePointUnknown, restorePointReasonPostureUnavailable)
+	// A Homelab without a Gateway decides only a start, a stop and a restart
+	// by its owner. A backup card would wait for ever, so none is offered.
+	fx.h.restorePoints.ActionCards.OwnerDecides = true
+	if point := want("home-2", restorePointUnknown, restorePointReasonPostureUnavailable); point.Create.Available || point.Create.ReasonCode != restorePointReasonUnavailable {
+		t.Errorf("a Homelab whose owner decides: %+v", point)
+	}
+	fx.h.restorePoints.ActionCards.OwnerDecides = false
+	// Without the governed card path nothing can be made, and the read says so.
+	fx.h.restorePoints.ActionCards = nil
+	if point := want("home", restorePointUnknown, restorePointReasonPostureUnavailable); point.Create.Available || point.Create.ReasonCode != restorePointReasonUnavailable {
+		t.Errorf("without the card path: %+v", point)
+	}
+}
+
+// Making a restore point is the governed run-backup card of the stack the
+// server runs: one card per Idempotency-Key, bound to the server, refused where
+// the server backs itself up, and for everyone but the owner in person only
+// through the operate gate.
+func TestServerRestorePointCreateRunsTheGovernedBackupCard(t *testing.T) {
+	fx := newRestorePointFixture(t)
+	refused := func(name string, code int, body string, status int, reason string) {
+		t.Helper()
+		if code != status || (reason != "" && !strings.Contains(body, reason)) {
+			t.Fatalf("%s: want %d %s, got %d %s", name, status, reason, code, body)
+		}
+		if len(fx.cards.created) != 0 || fx.launcher.admitted != 0 {
+			t.Fatalf("%s: a refused restore point created or admitted a card", name)
+		}
+	}
+	code, body := fx.create(t, "owner-1", "home", "")
+	refused("no Idempotency-Key", code, body, http.StatusBadRequest, "")
+	code, body = fx.create(t, "owner-1", "home", strings.Repeat("k", 129))
+	refused("an unbounded Idempotency-Key", code, body, http.StatusBadRequest, "")
+	code, body = fx.create(t, "owner-2", "home", "key-0")
+	refused("another person's server", code, body, http.StatusNotFound, "")
+	code, body = fx.create(t, "owner-1", "cloud", "key-0")
+	refused("a server that backs itself up", code, body, http.StatusForbidden, `"reason_code":"managed_backup_custody"`)
+	code, body = fx.create(t, "owner-1", "bare", "key-0")
+	refused("a server without a Guard", code, body, http.StatusConflict, `"reason_code":"no_guard"`)
+	code, body = fx.create(t, "owner-1", "offline", "key-0")
+	refused("a server that is not connected", code, body, http.StatusConflict, `"reason_code":"agent_not_connected"`)
+	code, body = fx.create(t, "owner-1", "silent", "key-0")
+	refused("a server whose Guard stopped answering", code, body, http.StatusConflict, `"reason_code":"agent_not_connected"`)
+	code, body = fx.create(t, "owner-1", "degraded", "key-0")
+	refused("a degraded server", code, body, http.StatusConflict, `"reason_code":"agent_not_connected"`)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, SnapshotState: "recorded", LastSnapshotAt: &fx.now})
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("a backup repository that is not ready", code, body, http.StatusConflict, `"reason_code":"backup_repository_not_ready"`)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "unverified"})
+	// Self-hosted without a Gateway: the owner decides a start, a stop and a
+	// restart, and a backup card could never begin.
+	fx.h.restorePoints.ActionCards.OwnerDecides = true
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("a Homelab whose owner decides", code, body, http.StatusServiceUnavailable, `"reason_code":"restore_point_unavailable"`)
+	fx.h.restorePoints.ActionCards.OwnerDecides = false
+	if len(fx.lifecycle.prepared) != 0 {
+		t.Fatalf("a server that cannot take a restore point reached the orchestrator: %+v", fx.lifecycle.prepared)
+	}
+
+	// The orchestrator owns backup custody: its refusal ends the request
+	// before a card exists, whatever the server's own description says.
+	fx.lifecycle.managed = true
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("custody the orchestrator refuses", code, body, http.StatusForbidden, `"reason_code":"managed_backup_custody"`)
+	fx.lifecycle.managed = false
+
+	fx.lifecycle.plan = ""
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("a stack without an applied plan", code, body, http.StatusConflict, `"reason_code":"restore_point_plan_unavailable"`)
+	fx.lifecycle.plan = "sha256:" + strings.Repeat("a", 64)
+
+	fx.cards.active = "card-of-an-update"
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("another change of the stack", code, body, http.StatusConflict, `"reason_code":"service_action_active"`)
+	fx.cards.active = ""
+
+	// Everyone but the owner in person takes the operate gate.
+	fx.denied = true
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("without the right to operate", code, body, http.StatusForbidden, "")
+	fx.denied = false
+	if last := fx.asked[len(fx.asked)-1]; last.Action != InventoryActionOperate || last.ResourceID != "home" || !last.OwnerVerified {
+		t.Fatalf("the operate gate was asked %+v", last)
+	}
+
+	if _, err := fx.store.CreateServerMaintenanceJob(t.Context(), controlplane.ServerMaintenanceJob{ID: "maintenance-1", TenantID: "tenant-1", ServerID: "home",
+		AgentID: "guard-home", OwnerSubjectID: "owner-1", RequestDigest: "digest", Action: controlplane.ServerMaintenanceActionReboot, State: controlplane.ServerMaintenanceStateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = fx.create(t, "owner-1", "home", "key-0")
+	refused("during maintenance of the server", code, body, http.StatusConflict, maintenanceReasonActive)
+	if _, err := fx.store.UpdateServerMaintenanceJob(t.Context(), "tenant-1", "maintenance-1", controlplane.ServerMaintenanceUpdate{
+		ExpectedState: controlplane.ServerMaintenanceStateQueued, State: controlplane.ServerMaintenanceStateCancelled, ReasonCode: "owner_cancelled", At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body = fx.create(t, "owner-1", "home", "key-1")
+	var accepted struct {
+		Data serverRestorePointAccepted `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(body), &accepted); err != nil || code != http.StatusAccepted {
+		t.Fatalf("make a restore point: %d %s %v", code, body, err)
+	}
+	if len(fx.cards.created) != 1 || fx.launcher.admitted != 1 {
+		t.Fatalf("one restore point is one admitted card: %d created, %d admitted", len(fx.cards.created), fx.launcher.admitted)
+	}
+	card := fx.cards.created[0]
+	if card.ID != accepted.Data.ActionCardID || accepted.Data.JobID == "" || accepted.Data.ServerID != "home" || accepted.Data.Status != "running" {
+		t.Errorf("answer %+v for card %s", accepted.Data, card.ID)
+	}
+	if card.ServerID != "home" || card.TenantID != "tenant-1" || card.OwnerSubjectID != "owner-1" || card.Template.StackID != "stack-home" ||
+		card.Template.Primitive.ID != "run-backup" || card.Template.Primitive.OperationClass != "backup-run" ||
+		card.Template.Target.Scope != serviceActionPrimitive(serviceActionBackup).TargetScope || card.Template.ResolvedPlanHash != fx.lifecycle.plan ||
+		len(card.Template.Inputs) != 1 || card.Template.Inputs[0] != primitives.Input(primitives.InputBackupContractRef, "stack-home") {
+		t.Errorf("the card is not the stack's run-backup card on this server: %+v", card)
+	}
+	if last := fx.lifecycle.prepared[len(fx.lifecycle.prepared)-1]; last.Operation != jobs.StackKitLifecycleBackupRun || last.StackID != "stack-home" || last.AgentID != "guard-home" {
+		t.Errorf("custody was asked for %+v", last)
+	}
+	select {
+	case ran := <-fx.launcher.ran:
+		if ran != card.ID {
+			t.Errorf("ran card %s, created %s", ran, card.ID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the admitted card did not run")
+	}
+
+	// A retry returns the same card. It is never created or admitted twice,
+	// also when the server has gone away since.
+	offline, err := fx.store.GetServerRuntime(t.Context(), "tenant-1", "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline.ConnectionState = "offline"
+	if _, err := fx.store.UpsertServerRuntime(t.Context(), *offline); err != nil {
+		t.Fatal(err)
+	}
+	code, body = fx.create(t, "owner-1", "home", "key-1")
+	if code != http.StatusAccepted || !strings.Contains(body, `"action_card_id":"`+card.ID+`"`) || len(fx.cards.created) != 1 || fx.launcher.admitted != 1 {
+		t.Fatalf("retry: %d %s, %d created, %d admitted", code, body, len(fx.cards.created), fx.launcher.admitted)
+	}
+	// The same key for another server is another request.
+	if code, body := fx.create(t, "owner-1", "home-2", "key-1"); code != http.StatusConflict || !strings.Contains(body, "Idempotency-Key") || len(fx.cards.created) != 1 {
+		t.Fatalf("the key of another server: %d %s", code, body)
+	}
+
+	// A backup card of this server that ended less than 30 minutes ago holds a
+	// further one back, whoever asks. The answer names the card and how it
+	// ended.
+	offline.ConnectionState = "connected"
+	if _, err := fx.store.UpsertServerRuntime(t.Context(), *offline); err != nil {
+		t.Fatal(err)
+	}
+	held := func(name string, code int, body string, created int, details ...string) {
+		t.Helper()
+		if code != http.StatusConflict || !strings.Contains(body, `"reason_code":"restore_point_recent"`) || len(fx.cards.created) != created || fx.launcher.admitted != created {
+			t.Fatalf("%s: want 409 restore_point_recent, got %d %s, %d created, %d admitted", name, code, body, len(fx.cards.created), fx.launcher.admitted)
+		}
+		for _, detail := range details {
+			if !strings.Contains(body, detail) {
+				t.Fatalf("%s: the answer lacks %s: %s", name, detail, body)
+			}
+		}
+	}
+	first, done := fx.cards.cards[card.ID], fx.now.Add(-29*time.Minute)
+	first.Status, first.CompletedAt = string(actions.StatusCompleted), &done
+	code, body = fx.create(t, "owner-1", "home", "key-3")
+	held("right after a backup", code, body, 1, `"action_card_id":"`+card.ID+`"`, `"status":"completed"`, `"completed_at":"`+done.Format(time.RFC3339)+`"`)
+	// Its own retry still reads that card back.
+	if code, body := fx.create(t, "owner-1", "home", "key-1"); code != http.StatusAccepted || !strings.Contains(body, `"action_card_id":"`+card.ID+`"`) || len(fx.cards.created) != 1 {
+		t.Fatalf("retry of the completed card: %d %s", code, body)
+	}
+	// A run that failed may have stopped the applications before it failed,
+	// so it holds the next one back as well. The answer does not call it
+	// completed.
+	first.Status = string(actions.StatusFailed)
+	code, body = fx.create(t, "owner-1", "home", "key-3")
+	held("right after a failed backup", code, body, 1, `"action_card_id":"`+card.ID+`"`, `"status":"failed"`)
+	if strings.Contains(body, "completed less") || strings.Contains(body, `"status":"completed"`) {
+		t.Fatalf("the refusal after a failed backup says that it completed: %s", body)
+	}
+	// A card that ended 30 minutes ago or earlier holds nothing back.
+	older := fx.now.Add(-30 * time.Minute)
+	first.CompletedAt = &older
+	if code, body := fx.create(t, "owner-1", "home", "key-4"); code != http.StatusAccepted || len(fx.cards.created) != 2 || fx.launcher.admitted != 2 {
+		t.Fatalf("after an older backup: %d %s, %d created", code, body, len(fx.cards.created))
+	}
+	second := fx.cards.cards[fx.cards.created[1].ID]
+	second.Status, second.CompletedAt = string(actions.StatusCompleted), &older
+
+	// The server's own nightly backup creates no card. The restore point the
+	// read shows holds a further backup back in the same way, by its time.
+	taken := fx.now.Add(-10 * time.Minute)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: &taken})
+	code, body = fx.create(t, "owner-1", "home", "key-5")
+	held("right after the server's own backup", code, body, 2, `"taken_at":"`+taken.Format(time.RFC3339)+`"`)
+	if strings.Contains(body, "action_card_id") {
+		t.Fatalf("the refusal by the newest restore point names a card: %s", body)
+	}
+	taken = fx.now.Add(-30 * time.Minute)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: &taken})
+	if code, body := fx.create(t, "owner-1", "home", "key-5"); code != http.StatusAccepted || len(fx.cards.created) != 3 || fx.launcher.admitted != 3 {
+		t.Fatalf("after an older restore point: %d %s, %d created", code, body, len(fx.cards.created))
+	}
+	third := fx.cards.cards[fx.cards.created[2].ID]
+	third.Status, third.CompletedAt = string(actions.StatusCompleted), &older
+
+	// A card that was created and never admitted, because its Decision could
+	// not be reached, starts a backup when it is retried. That retry takes the
+	// same rules as a new request.
+	fx.launcher.down = true
+	code, body = fx.create(t, "owner-1", "home", "key-6")
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, `"reason_code":"governed_action_unavailable"`) || len(fx.cards.created) != 4 || fx.launcher.admitted != 3 {
+		t.Fatalf("a Decision that cannot be reached: %d %s, %d created, %d admitted", code, body, len(fx.cards.created), fx.launcher.admitted)
+	}
+	fx.launcher.down = false
+	waiting := fx.cards.cards[fx.cards.created[3].ID]
+	if waiting.Status != "awaiting_approval" {
+		t.Fatalf("the card that was never admitted is %s", waiting.Status)
+	}
+	retried := func(name string, status int, reason string, admitted int) {
+		t.Helper()
+		code, body := fx.create(t, "owner-1", "home", "key-6")
+		if code != status || (reason != "" && !strings.Contains(body, `"reason_code":"`+reason+`"`)) || len(fx.cards.created) != 4 || fx.launcher.admitted != admitted {
+			t.Fatalf("retry of the card that was never admitted, %s: want %d %s, got %d %s, %d created, %d admitted", name, status, reason, code, body, len(fx.cards.created), fx.launcher.admitted)
+		}
+	}
+	// Another backup ended in between.
+	justNow := fx.now.Add(-time.Minute)
+	third.CompletedAt = &justNow
+	retried("right after another backup", http.StatusConflict, "restore_point_recent", 3)
+	third.CompletedAt = &older
+	// The server calls its repository not ready in between.
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, SnapshotState: "recorded", LastSnapshotAt: &taken})
+	retried("with a repository that is not ready", http.StatusConflict, "backup_repository_not_ready", 3)
+	// Another governed action of the stack runs in between.
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: &taken})
+	fx.cards.active = "card-of-an-update"
+	retried("while another action runs", http.StatusConflict, "service_action_active", 3)
+	fx.cards.active = ""
+	// Once nothing stands against it, the same retry begins the card.
+	retried("when the rules allow it", http.StatusAccepted, "", 4)
+	if waiting.Status != "executing" {
+		t.Fatalf("the retried card is %s", waiting.Status)
+	}
+
+	// Without the governed card path the operation is closed, not degraded.
+	fx.h.restorePoints.ActionCards.Launcher = nil
+	if code, body := fx.create(t, "owner-1", "home-2", "key-2"); code != http.StatusServiceUnavailable || !strings.Contains(body, restorePointReasonUnavailable) || len(fx.cards.created) != 4 {
+		t.Fatalf("without the card path: %d %s", code, body)
+	}
+}
+
+// The maintenance impact shows the newest restore point and its age beside
+// the impact. An unknown restore point is shown as unknown and does not
+// refuse the read.
+func TestServerMaintenanceImpactShowsTheNewestRestorePoint(t *testing.T) {
+	fx := newRestorePointFixture(t)
+	fx.h.maintenance = newServerMaintenanceHandlers(&ServerMaintenanceRouteConfig{Jobs: fx.store, Services: fx.store, Entitlements: journalEntitlement{granted: true}})
+	impact := func() (serverRestorePoint, map[string]json.RawMessage) {
+		t.Helper()
+		code, body := fx.call(t, fx.h.maintenanceImpact, http.MethodGet, "/api/v1/servers/home/maintenance-impact?action=reboot", "owner-1", "home", "")
+		var envelope struct {
+			Data map[string]json.RawMessage `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(body), &envelope); err != nil || code != http.StatusOK {
+			t.Fatalf("impact: %d %s %v", code, body, err)
+		}
+		for _, field := range []string{"server_id", "action", "inventory_revision", "snapshot_digest", "inventory", "services", "stacks", "confirmable", "restore_point"} {
+			if _, ok := envelope.Data[field]; !ok {
+				t.Fatalf("the impact lost %q: %s", field, body)
+			}
+		}
+		var point serverRestorePoint
+		if err := json.Unmarshal(envelope.Data["restore_point"], &point); err != nil {
+			t.Fatal(err)
+		}
+		return point, envelope.Data
+	}
+	before, first := impact()
+	if before.State != restorePointUnknown || before.ReasonCode != guardposture.ReasonNotObserved {
+		t.Errorf("before the first report: %+v", before)
+	}
+	taken := fx.now.Add(-90 * time.Minute)
+	fx.report(t, "guard-home", guardposture.BackupReport{Status: guardposture.ObservationObserved, Ready: true, SnapshotState: "recorded", LastSnapshotAt: &taken})
+	after, second := impact()
+	if after.State != restorePointAvailable || after.AgeSeconds == nil || *after.AgeSeconds != 5400 || after.TakenAt == nil || !after.TakenAt.Equal(taken) {
+		t.Errorf("after a backup: %+v", after)
+	}
+	// The restore point is information beside the impact: the digest a
+	// confirmation binds does not move with it.
+	if string(first["snapshot_digest"]) != string(second["snapshot_digest"]) {
+		t.Errorf("the impact digest moved with the restore point: %s %s", first["snapshot_digest"], second["snapshot_digest"])
 	}
 }

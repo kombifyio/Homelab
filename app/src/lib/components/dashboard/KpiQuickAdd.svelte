@@ -139,7 +139,7 @@
             aria-label={label}
             onclick={() => (qrAction = null)}
           >
-            <ChevronLeft class="h-4 w-4" aria-hidden="true" />
+            <ChevronLeft class="h-4 w-4 rtl:rotate-180" aria-hidden="true" />
           </button>
           <p class="min-w-0 truncate text-sm font-semibold text-foreground">
             {qrAction.label}
@@ -237,7 +237,7 @@
     gap: 0.1rem;
     border-radius: 0.5rem;
     padding: 0.45rem 0.6rem;
-    text-align: left;
+    text-align: start;
     text-decoration: none;
     color: var(--color-foreground);
   }

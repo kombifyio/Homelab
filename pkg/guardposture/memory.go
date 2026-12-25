@@ -60,7 +60,7 @@ func (s *MemoryStore) ensure(identity Identity, name string, now time.Time) *Pos
 		s.postures[key(identity.TenantID, identity.WorkerID)] = posture
 	}
 	if posture.ServerID != identity.ServerID || posture.OwnerSubjectID != identity.OwnerSubjectID {
-		posture.Backup.PhotoLibraries = nil
+		posture.Backup.PhotoLibraries, posture.Backup.PhotosUnusable = nil, false
 	}
 	posture.ServerID, posture.OwnerSubjectID, posture.UpdatedAt = identity.ServerID, identity.OwnerSubjectID, now
 	if name != "" {

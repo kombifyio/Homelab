@@ -27,7 +27,7 @@
 </script>
 
 {#if notes.length > 0}
-  <ol class="mt-2 list-decimal space-y-1 pl-5 text-sm text-muted-foreground">
+  <ol class="mt-2 list-decimal space-y-1 ps-5 text-sm text-muted-foreground">
     {#each notes as note (note.id)}
       <li>{note.label}</li>
     {/each}

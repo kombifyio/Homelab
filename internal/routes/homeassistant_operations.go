@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/kombifyio/homelab/internal/homeassistant"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"io"
 	"net/http"
@@ -75,6 +76,9 @@ func (c HomeAssistantOperationRoutes) execute(action string) httpx.HandlerFunc {
 		case "backup":
 			result, err = selected.Instance.Backup(e.Request.Context(), req.OperationID)
 		case "update":
+			if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenant, owner); refusal != nil {
+				return refusal
+			}
 			result, err = selected.Instance.UpdateTarget(e.Request.Context(), req.OperationID, req.Target, req.Version, req.BackupOperationID)
 		case "restore":
 			recovery := c.Recovery[selected.RecoveryBindingRef]

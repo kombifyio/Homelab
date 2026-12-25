@@ -66,6 +66,9 @@ type ActionTemplate struct {
 	Target           rilaction.TargetBinding      `json:"target"`
 	Inputs           []rilaction.Input            `json:"inputs,omitempty"`
 	EvidenceSinkRef  string                       `json:"evidence_sink_ref"`
+	// UndoOf is the card whose host action this card undoes. Homelab sets it;
+	// a caller that creates a card cannot. It is a record, not an authority.
+	UndoOf string `json:"undo_of,omitempty"`
 }
 
 type GovernedCard struct {

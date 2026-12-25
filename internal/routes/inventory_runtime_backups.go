@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kombifyio/homelab/internal/protection"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -179,6 +180,10 @@ type runtimeBackupRun struct {
 
 type runtimeBackups struct {
 	runtimeMonitoringEnvelope
+	// Homes is the verdict about each whole home, made for its owner only. It is
+	// absent when none could be made and when the read names one server: a home
+	// without a verdict is never to be taken for a protected one.
+	Homes   []protection.Verdict  `json:"homes,omitempty"`
 	Servers []runtimeBackupServer `json:"servers"`
 }
 
@@ -222,6 +227,9 @@ func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventory
 		server.VerifiedApply = runtimeBackupApplyFor(ctx, applyStore, readScope.TenantID(), scope.ownerID, fact.ServerID, server.LastSnapshotAt, now)
 		server.PhotoProtection = server.VerifiedApply.photos(views[strings.TrimSpace(fact.WorkerID)], scope.ownerID, fact.ServerID)
 		response.Servers = append(response.Servers, server)
+	}
+	if serverID == "" {
+		response.Homes = h.homeVerdicts(ctx, app, scope, facts, response.Servers, views, postureReadable)
 	}
 	return response, nil
 }

@@ -198,9 +198,10 @@ func (p Policy) RecoveryReconciliation(record BackupRecord, now time.Time) Recon
 		at                         *time.Time
 		max                        time.Duration
 		ok, stale, severity        string
+		alertAfter                 time.Duration
 	}{
-		{keyBackupStale, record.SnapshotState, "snapshot receipt newer than ", record.LastSnapshotAt, p.BackupMaxAge, BackupFresh, BackupStale, "medium"},
-		{keyDrillStale, record.RestoreState, "verified restore receipt newer than ", record.LastRestoreAt, p.RestoreDrillMaxAge, DrillVerified, DrillStale, "low"},
+		{keyBackupStale, record.SnapshotState, "snapshot receipt newer than ", record.LastSnapshotAt, p.BackupMaxAge, BackupFresh, BackupStale, "medium", 0},
+		{keyDrillStale, record.RestoreState, "verified restore receipt newer than ", record.LastRestoreAt, p.RestoreDrillMaxAge, DrillVerified, DrillStale, "low", p.RestoreDrillAlertAfter},
 	} {
 		state, _, at := receiptState(fact.state, fact.at, now, fact.max, fact.ok, fact.stale)
 		switch state {
@@ -213,7 +214,7 @@ func (p Policy) RecoveryReconciliation(record BackupRecord, now time.Time) Recon
 		case fact.stale:
 			r.Desired[fact.key] = Desired{
 				Key: fact.key, Severity: fact.severity, State: fact.stale, Expected: fact.expectedPrefix + isoDuration(fact.max),
-				Observed: "last receipt " + at.UTC().Format(time.RFC3339), Capability: RemediationManual,
+				Observed: "last receipt " + at.UTC().Format(time.RFC3339), Capability: RemediationManual, AlertAfter: fact.alertAfter,
 			}
 		}
 	}

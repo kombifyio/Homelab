@@ -214,6 +214,11 @@ var hostCapabilities = []hostCapability{
 	{stackkitcommand.DrivesCapability, func(executor *StackKitExecutor, release string) bool {
 		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != "" && executor.drivesSupported(release)
 	}},
+	// The way in runs a container and its token file belongs to that container's
+	// account, so the address needs root and Docker comes with the home.
+	{stackkitcommand.HomeAddressCapability, func(_ *StackKitExecutor, release string) bool {
+		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != ""
+	}},
 	{stackkitcommand.OwnerRecoveryCapability, func(_ *StackKitExecutor, release string) bool {
 		return stackkitcommand.OwnerRecoverySupported(release)
 	}},
@@ -247,6 +252,11 @@ func (executor *StackKitExecutor) HostMaintenanceCapabilities() []string {
 		}
 	}
 	return capabilities
+}
+
+// InstalledReleaseVersion is the pinned StackKits version, or "" without one.
+func (executor *StackKitExecutor) InstalledReleaseVersion() string {
+	return executor.installedReleaseVersion()
 }
 
 // installedReleaseVersion is the pinned StackKits version, or "" when no

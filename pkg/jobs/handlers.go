@@ -159,6 +159,11 @@ type ProvisionConfig struct {
 	// its retention clock when the stack is destroyed. Nil when no managed
 	// backup provider is configured; such a runtime holds no off-site store.
 	BackupDecommissioner BackupDecommissioner
+	// OwnHomeAddress reads the address a stored homelab enrolled itself
+	// (jobs.OwnHomeAddress of its configuration).
+	OwnHomeAddress func(ctx context.Context, tenantID, stackID string) (string, error)
+	// AddressRelease gives a destroyed home's own kombify.me address up.
+	AddressRelease AddressRelease
 	// OriginCertificates issues the managed kombify.me origin certificate of a
 	// rollout (ADR-0047) and revokes it when the stack is destroyed. Nil when
 	// custody is not configured; a managed kombify.me rollout then fails closed.
@@ -755,6 +760,13 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 		if err := deregisterStackManagedAddresses(ctx, job, q); err != nil {
 			return wrapProvisionCause(StepFinalize, err,
 				"Could not remove this stack's kombify.me addresses. The decommission stays incomplete so no address keeps routing to a released server; retry the destroy.")
+		}
+		if cfg.AddressRelease != nil {
+			snapshot := job.Snapshot()
+			if err := cfg.AddressRelease(ctx, managedRuntimeTenantIDFromSnapshot(snapshot, nil), managedRuntimeOwnerIDFromSnapshot(snapshot, nil), snapshot.TargetID); err != nil {
+				return wrapProvisionCause(StepFinalize, err,
+					"Could not release this home's kombify.me address. The decommission stays incomplete so the address does not outlive the home; retry the destroy.")
+			}
 		}
 		// The backup token goes next, before the server: a decommissioned
 		// stack must not keep a live credential to its off-site bucket.

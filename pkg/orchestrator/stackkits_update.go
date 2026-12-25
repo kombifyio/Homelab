@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/securityupdate"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/homelab/pkg/stackkitsupdate"
 )
 
@@ -37,10 +38,13 @@ type StackKitsUpdateView struct {
 	ChangelogURL string `json:"changelog_url,omitempty"`
 	// Proposal is present while a release is available.
 	Proposal *stackkitsupdate.Proposal `json:"proposal,omitempty"`
+	// WithoutPlan says that every owner may start this update, with or without
+	// a kombify plan (updateWithoutPlan): Available is the release it installs.
+	WithoutPlan bool `json:"without_plan,omitempty"`
 	// Started is the update Homelab started without a click.
 	Started *controlplane.WorkerStackKitsUpdateAttempt `json:"started,omitempty"`
-	// LastUpgrade is the outcome of the last governed upgrade on the node; a
-	// failed one was rolled back to Installed.
+	// LastUpgrade is the outcome of the last governed upgrade on the node. Its
+	// Home says what a failed one left behind, as far as the node proved it.
 	LastUpgrade *controlplane.WorkerStackKitsTarget `json:"last_upgrade,omitempty"`
 }
 
@@ -87,6 +91,39 @@ func (o *Orchestrator) StackKitsUpdate(ctx context.Context, tenantID, ownerID, w
 	return o.stackKitsUpdateView(ctx, worker), nil
 }
 
+// updateWithoutPlan reports a security update of the home: the release fixes a
+// vulnerability on this node, or the installed one is too old to carry out the
+// security updates of its applications.
+func updateWithoutPlan(installed string, proposal stackkitsupdate.Proposal) bool {
+	return (proposal.Security != nil && proposal.Security.AffectsNode) ||
+		!stackkitcommand.ReleaseAtLeast(installed, stackkitcommand.MinApplicationUpdateRelease)
+}
+
+// updateTarget is the release an update of the stack that asks for requested
+// moves to: the upgrade job resolves it the same way when it runs.
+func updateTarget(ctx context.Context, tenantID, stackID, requested string) (string, error) {
+	release, err := jobs.CachedTargetStackKitReleaseForStack(ctx, tenantID, stackID)
+	if err != nil {
+		return "", err
+	}
+	if release == nil {
+		return "", errors.New("the published StackKits release is unavailable")
+	}
+	return jobs.ApprovedStackKitsUpgradeTarget(requested, *release)
+}
+
+// StackKitsUpdateWithoutPlan reports that the owner may start the update to
+// targetRelease without a plan. The view says so only for the release an update
+// moves to, so an empty target or "latest" is free exactly when that one is.
+func (o *Orchestrator) StackKitsUpdateWithoutPlan(ctx context.Context, tenantID, ownerID, workerID, targetRelease string) bool {
+	view, err := o.StackKitsUpdate(ctx, tenantID, ownerID, workerID)
+	if err != nil || !view.WithoutPlan {
+		return false
+	}
+	target, err := updateTarget(ctx, tenantID, view.StackID, targetRelease)
+	return err == nil && target == stackKitsReleaseTag(view.Available)
+}
+
 // SetStackKitsUpdateBehavior stores the owner's update setting of a node.
 // Editing the application window alone never starts a StackKits release.
 func (o *Orchestrator) SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string, window *controlplane.UpdateWindow) (StackKitsUpdateView, error) {
@@ -127,6 +164,13 @@ func (o *Orchestrator) stackKitsUpdateView(ctx context.Context, worker *controlp
 		}
 	}
 	view.Installed, view.Available = nodeStackKitsReleases(worker)
+	if _, pending := jobs.ReportedStackKitsReleases(worker); pending == "" && view.Available != "" {
+		// Only the record of an unfinished update names this release. Repeating
+		// it installs the published one, which can be newer by now.
+		if target, err := updateTarget(ctx, worker.TenantID, worker.StackID, ""); err == nil && !jobs.PocketID3UpgradeHeld(view.Installed, target) {
+			view.Available = target
+		}
+	}
 	if attempt, ok := controlplane.WorkerStackKitsUpdateAttemptOf(worker); ok {
 		view.Started = &attempt
 	}
@@ -148,6 +192,11 @@ func (o *Orchestrator) stackKitsUpdateView(ctx context.Context, worker *controlp
 	if view.Available != "" {
 		proposal, _ := o.stackKitsProposal(ctx, worker, view.Installed, view.Available)
 		view.Proposal = &proposal
+		if updateWithoutPlan(view.Installed, proposal) {
+			// The Guard can name another release than the one the update installs.
+			target, err := updateTarget(ctx, worker.TenantID, worker.StackID, "")
+			view.WithoutPlan = err == nil && target == stackKitsReleaseTag(view.Available)
+		}
 	}
 	return view
 }
@@ -161,15 +210,7 @@ func (o *Orchestrator) stackKitsProposal(ctx context.Context, worker *controlpla
 	if err != nil {
 		o.log.Warn("stackkits_release_notes_unavailable", "error", err.Error())
 	}
-	var catalog stackkitrelease.UseCaseCatalog
-	var activated []stackkitsupdate.UseCase
-	if stack, stackErr := o.findStackForJob(ctx, worker.StackID, ProvisionStackOptions{RequestContext: ctx, TenantID: worker.TenantID, OwnerID: worker.OwnerSubjectID}); stackErr == nil {
-		spec, specOK := stack.config["stack_spec_v2"].(map[string]any)
-		if read, catalogErr := jobs.UseCaseCatalogForStack(ctx, worker.TenantID, worker.StackID); catalogErr == nil && specOK {
-			catalog, resolved = read, true
-			activated = stackkitsupdate.ActivatedUseCases(catalog, spec)
-		}
-	}
+	activated, resolved := o.activatedUseCases(ctx, worker.TenantID, worker.OwnerSubjectID, worker.StackID)
 	// A Guard observation never authorizes an update beyond the release Homelab
 	// actually serves, or a release whose notes are from another pin.
 	target, targetErr := jobs.CachedTargetStackKitRelease()
@@ -179,6 +220,59 @@ func (o *Orchestrator) stackKitsProposal(ctx context.Context, worker *controlpla
 		notesFound = notesFound || release.Version == stackKitsReleaseTag(available)
 	}
 	return stackkitsupdate.Propose(notes, activated, installed, available), resolved && err == nil && releaseMatches && notesFound
+}
+
+// releaseChangesShown bounds the changes a notice names; the changelog has all.
+const (
+	releaseChangesShown  = 2
+	releaseChangeMaxText = 160
+)
+
+// StackKitsReleaseChanges names the most relevant released changes between two
+// StackKits releases for one stack: its security fixes, else what concerns its
+// use cases. It returns no change when the notes do not cover the target or
+// name nothing for this stack; the changelog link then says what is new.
+func (o *Orchestrator) StackKitsReleaseChanges(ctx context.Context, tenantID, ownerID, stackID, from, to string) (changes []string, security bool, changelogURL string) {
+	notes, err := stackkitrelease.PinnedReleaseNotes()
+	if err != nil {
+		return nil, false, ""
+	}
+	activated, _ := o.activatedUseCases(ctx, tenantID, ownerID, stackID)
+	proposal := stackkitsupdate.Propose(notes, activated, from, to)
+	add := func(list []stackkitsupdate.Change) {
+		for _, change := range list {
+			// The notice travels as plain text: a line with markup stays in the
+			// changelog, and nothing is shortened to a different meaning.
+			if len(changes) < releaseChangesShown && len(change.Text) <= releaseChangeMaxText && !strings.ContainsAny(change.Text, "<>`") {
+				changes = append(changes, change.Text)
+			}
+		}
+	}
+	if proposal.Security != nil && proposal.Security.AffectsNode {
+		add(proposal.Security.Changes)
+		security = len(changes) != 0
+	}
+	if !security {
+		for _, highlight := range proposal.Highlights {
+			add(highlight.Changes)
+		}
+	}
+	return changes, security, notes.ChangelogURL
+}
+
+// activatedUseCases reads the use cases the stack's spec selects from its
+// released catalog; resolved is false when either cannot be read.
+func (o *Orchestrator) activatedUseCases(ctx context.Context, tenantID, ownerID, stackID string) (activated []stackkitsupdate.UseCase, resolved bool) {
+	stack, err := o.findStackForJob(ctx, stackID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenantID, OwnerID: ownerID})
+	if err != nil || stack == nil {
+		return nil, false
+	}
+	spec, specOK := stack.config["stack_spec_v2"].(map[string]any)
+	catalog, err := jobs.UseCaseCatalogForStack(ctx, tenantID, stackID)
+	if err != nil || !specOK {
+		return nil, false
+	}
+	return stackkitsupdate.ActivatedUseCases(catalog, spec), true
 }
 
 // nodeStackKitsReleases reads the installed and the pending release the
@@ -204,7 +298,7 @@ func nodeStackKitsReleases(worker *controlplane.Worker) (installed, available st
 	if controlplane.StackKitsUpdatesOnHold {
 		available = ""
 	}
-	if available != "" && jobs.PocketID3UpgradeHeld(installed, available) {
+	if available != "" && (jobs.PocketID3UpgradeHeld(installed, available) || stackKitsReleaseLowers(installed, available)) {
 		available = ""
 	}
 	return installed, available
@@ -237,6 +331,9 @@ func (o *Orchestrator) requireUpgradeNotHeld(ctx context.Context, request jobs.S
 	}
 	if installed != "" && jobs.UpgradeSourceTooOld(installed) {
 		return fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, jobs.ErrUpgradeSourceTooOld)
+	}
+	if stackKitsReleaseLowers(installed, request.TargetRelease) {
+		return fmt.Errorf("%w: the homelab already runs StackKits %s", ErrStackKitLifecycleUnavailable, installed)
 	}
 	if jobs.PocketID3UpgradeHeld(installed, request.TargetRelease) {
 		return fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, jobs.ErrPocketID3UpgradeHeld)

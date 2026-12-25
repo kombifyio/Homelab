@@ -68,6 +68,9 @@ func (h *serviceRuntimeHandlers) pilotLog(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to authorize service", nil)
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil {
+		return refusal
+	}
 	expectedServerID := strings.TrimSpace(e.Request.URL.Query().Get("expected_server_id"))
 	if expectedServerID != "" {
 		placement := serviceregistry.NormalizePlacement(service.ServerID, service.Placement)

@@ -11,6 +11,7 @@ import {
   type CanonicalServer,
 } from "#lib/api/registry.js";
 import type { KitDeployment } from "#lib/api/stacks.js";
+import type { HomeChangesRefusal } from "#lib/api/features.js";
 import type { StackKitInfo } from "#lib/api/unifier.js";
 
 export type HomelabServerState =
@@ -23,7 +24,11 @@ export type HomelabServerState =
   /** Runs a homelab the person installed themselves and has not added yet. */
   | "own-home"
   /** Changes on this server are not allowed. */
-  | "restricted";
+  | "restricted"
+  /** Runs a homelab that this account can change only with a kombify plan. */
+  | "plan-needed"
+  /** Runs a homelab that only its owner changes. */
+  | "owner-decides";
 
 export interface HomelabServerChoice {
   id: string;
@@ -58,6 +63,8 @@ export interface HomelabServerSelection {
   retry(): void;
   /** Deployments the chosen server without a StackKit can join instead. */
   readonly joinTargets: readonly HomelabJoinTarget[];
+  /** Why a server cannot join them; they stay visible with the way on. */
+  readonly joinRefused?: "plan-needed" | "owner-decides";
   /** The deployment it joins; empty while it gets its own StackKit. */
   readonly joinTarget: string;
   selectJoin(deploymentId: string): void;
@@ -107,6 +114,16 @@ export function homelabJoinTargets(
     )
     .map((deployment) => ({ id: deployment.id, name: deployment.name }))
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+const REFUSED_STATE = {
+  plan_required: "plan-needed",
+  owner_decides: "owner-decides",
+} as const satisfies Record<HomeChangesRefusal, HomelabServerState>;
+
+/** The state of a running homelab for an account that cannot change it. */
+export function refusedState(refusal: HomeChangesRefusal | null) {
+  return refusal ? REFUSED_STATE[refusal] : undefined;
 }
 
 function stateOf(server: CanonicalServer): HomelabServerState {
