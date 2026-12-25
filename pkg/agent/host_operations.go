@@ -402,11 +402,25 @@ type unitFacts struct {
 	// or are bound to it, which stop together with it, and the units it
 	// conflicts with, which its start stops.
 	names, related []string
+	// wanted: another unit of this node pulls in exactly this unit.
+	wanted bool
+}
+
+// unitNames splits a list systemctl prints. It quotes a name that holds a
+// backslash and doubles the backslash.
+func unitNames(value string) []string {
+	names := strings.Fields(value)
+	for i, name := range names {
+		if plain, err := strconv.Unquote(name); err == nil && strings.HasPrefix(name, `"`) {
+			names[i] = plain
+		}
+	}
+	return names
 }
 
 func readUnit(ctx context.Context, unit string) (unitFacts, error) {
 	output, err := runHostTool(ctx, "systemctl", "show", "--property=Id", "--property=Names", "--property=LoadState",
-		"--property=ActiveState", "--property=RequiredBy", "--property=BoundBy", "--property=ConsistsOf", "--property=Conflicts", "--property=ConflictedBy", unit)
+		"--property=ActiveState", "--property=WantedBy", "--property=RequiredBy", "--property=BoundBy", "--property=ConsistsOf", "--property=Conflicts", "--property=ConflictedBy", unit)
 	if err != nil {
 		return unitFacts{}, err
 	}
@@ -425,9 +439,12 @@ func readUnit(ctx context.Context, unit string) (unitFacts, error) {
 			facts.id = value
 			facts.names = append(facts.names, value)
 		case "Names":
-			facts.names = append(facts.names, strings.Fields(value)...)
+			facts.names = append(facts.names, unitNames(value)...)
+		case "WantedBy":
+			facts.wanted = facts.wanted || value != ""
 		case "RequiredBy", "BoundBy", "ConsistsOf", "Conflicts", "ConflictedBy":
-			facts.related = append(facts.related, strings.Fields(value)...)
+			facts.wanted = facts.wanted || (key == "RequiredBy" && value != "")
+			facts.related = append(facts.related, unitNames(value)...)
 		}
 	}
 	if facts.load == "" || facts.active == "" {
@@ -448,6 +465,32 @@ func protectedUnitReach(facts unitFacts) string {
 	return ""
 }
 
+// Message ids systemd gives the end of a start job and of a stop job.
+const (
+	journalUnitStarted = "39f53479d3a045ac8e11786248231fbf"
+	journalUnitStopped = "9d1aaa27d60140bd96365438aad20286"
+)
+
+// unitInstanceKnown reports a template instance this node itself knows. systemd
+// reports any instance of an existing template as loaded, so a start could
+// create an instance the caller made up. Known is one that is up or failed, one
+// another unit pulls in, and one that systemd started or stopped before, as the
+// node's journal says. Only systemd (process 1) writes those records, and
+// loading a made-up instance writes none. A journal that cannot be read knows
+// nothing.
+func unitInstanceKnown(ctx context.Context, unit string, facts unitFacts) bool {
+	if facts.active == "active" || facts.active == "activating" || facts.active == "failed" || facts.wanted {
+		return true
+	}
+	id := unit
+	if stackkitcommand.ValidHostUnit(facts.id) {
+		id = facts.id
+	}
+	output, err := runHostTool(ctx, "journalctl", "--lines=1", "--no-pager", "--output=json", "--output-fields=UNIT",
+		"_PID=1", "MESSAGE_ID="+journalUnitStarted, "MESSAGE_ID="+journalUnitStopped, "UNIT="+id)
+	return err == nil && bytes.HasPrefix(bytes.TrimSpace(output), []byte("{"))
+}
+
 // runSystemdAction starts, stops or restarts one service unit. Units of the
 // management path are refused again here: the node does not trust the caller.
 func runSystemdAction(ctx context.Context, command *agentpb.StackKitCommand) (stackkitcommand.HostOperationData, error) {
@@ -465,11 +508,8 @@ func runSystemdAction(ctx context.Context, command *agentpb.StackKitCommand) (st
 	if reach := protectedUnitReach(facts); reach != "" {
 		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeUnitProtected, message: "unit " + unit + " is tied to " + reach + ", which belongs to the management path"}
 	}
-	// systemd reports any instance of an existing template as loaded, so a
-	// start would create an instance the caller made up (modprobe@<module>).
-	// Only an instance that is already up, or failed, can be acted on.
-	if strings.Contains(unit, "@") && facts.active != "active" && facts.active != "activating" && facts.active != "failed" {
-		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeUnitInstance, message: "unit instance " + unit + " is not running"}
+	if strings.Contains(unit, "@") && !unitInstanceKnown(ctx, unit, facts) {
+		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeUnitInstance, message: "unit instance " + unit + " is not running, and this node has no record that it ran before"}
 	}
 	before := facts.active
 	if err := verifyHostMutation(ctx, command); err != nil {

@@ -89,6 +89,9 @@ func addOptionalLifecyclePayload(payload map[string]interface{}, req StackKitLif
 		// Only a restore test of Homelab's own schedule carries it, so every
 		// other payload is exactly as before.
 		payload[ScheduledRestoreCheckKey] = true
+		if req.RestoreCheckRequestedBy != "" {
+			payload[restoreCheckRequestedByField] = req.RestoreCheckRequestedBy
+		}
 	}
 	if req.Operation == StackKitLifecycleRestoreDrill && req.ModernHomeAgentID != "" {
 		// Only the restore test of a Modern Homelab's Cloud server needs Home.
@@ -195,6 +198,7 @@ func lifecycleRequestFromPayload(stackID string, payload map[string]interface{})
 		WorkloadRef:                       stringFromInterface(payload[workloadRefField]),
 		SnapshotAnchorID:                  stringFromInterface(payload["snapshot_anchor_id"]),
 		ScheduledRestoreCheck:             boolFromInterface(payload[ScheduledRestoreCheckKey]),
+		RestoreCheckRequestedBy:           stringFromInterface(payload[restoreCheckRequestedByField]),
 		ModernHomeAgentID:                 stringFromInterface(payload[modernHomeAgentIDField]),
 		RestoreOperationID:                stringFromInterface(payload[restoreOperationIDField]),
 		HomeReach:                         stringFromInterface(payload["home_reach"]),

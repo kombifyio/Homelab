@@ -35,6 +35,11 @@ const (
 	// capability because a Guard that only advertises HostInspectCapability may
 	// predate the operation.
 	HostUnitJournalCapability = "stackkit.host-unit-journal.v1"
+	// HostUnitNamesCapability marks an agent that can act on a unit whose name
+	// holds "@", ":" or a systemd escape such as "\x2d", and start a stopped
+	// template instance that ran on the node before. An earlier Guard cannot
+	// read the reference of such a unit and would refuse it without a reason.
+	HostUnitNamesCapability = "stackkit.host-unit-names.v1"
 	// HostOperationsSchema identifies the data document of every Guard host
 	// operation result.
 	HostOperationsSchema = "kombify.guard-host-operations/v1"
@@ -51,6 +56,8 @@ const (
 	HostJournalMessageMaxBytes     = 4 << 10
 	HostJournalTextMaxBytes        = 256 << 10
 
+	hostUnitMaxBytes = 127
+
 	HostActionStart   = "start"
 	HostActionStop    = "stop"
 	HostActionRestart = "restart"
@@ -58,15 +65,17 @@ const (
 
 var (
 	hostContainerRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
-	hostUnitPattern         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:_.@-]{0,118}\.service$`)
-	hostContainerIDPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// A backslash only as systemd writes it, "\x" and two hex digits.
+	hostUnitPattern        = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9:_.@-]|\\x[0-9a-f]{2}){0,118}\.service$`)
+	hostContainerIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // protectedHostUnits name the units of the management path and of the node
 // itself: stopping one would cut the Guard off, take the network or the
 // firewall down, break the clock the binding authority depends on, or stop the
 // node. A name matches when it equals an entry or continues it at a "-", "@",
-// "." or "_" boundary; protectedHostUnitPrefixes match as plain prefixes. No
+// ":", "\", "." or "_" boundary, so every instance of a protected template is
+// protected; protectedHostUnitPrefixes match as plain prefixes. No
 // caller may act on them; the Guard and the control plane refuse alike.
 var protectedHostUnits = []string{
 	"ssh", "sshd", "docker", "containerd", "snap.docker", "snap.lxd", "podman", "k3s", "incus", "lxd", "dbus", "polkit", "openvswitch",
@@ -137,7 +146,18 @@ func ValidHostContainerRef(ref string) bool { return hostContainerRefPattern.Mat
 func ValidHostContainerID(id string) bool { return hostContainerIDPattern.MatchString(id) }
 
 // ValidHostUnit reports one .service unit name.
-func ValidHostUnit(unit string) bool { return hostUnitPattern.MatchString(unit) }
+func ValidHostUnit(unit string) bool {
+	return len(unit) <= hostUnitMaxBytes && hostUnitPattern.MatchString(unit)
+}
+
+// HostActionCapabilities are the capabilities a Guard needs to act on this unit
+// or container.
+func HostActionCapabilities(object string, unit bool) []string {
+	if unit && strings.ContainsAny(object, `@:\`) {
+		return []string{HostOperateCapability, HostUnitNamesCapability}
+	}
+	return []string{HostOperateCapability}
+}
 
 // ProtectedHostUnit reports a unit of the management path or the node itself.
 func ProtectedHostUnit(unit string) bool {
@@ -148,7 +168,7 @@ func ProtectedHostUnit(unit string) bool {
 		}
 	}
 	for _, entry := range protectedHostUnits {
-		if name == entry || (strings.HasPrefix(name, entry) && strings.ContainsRune("-@._", rune(name[len(entry)]))) {
+		if name == entry || (strings.HasPrefix(name, entry) && strings.ContainsRune(`-@:\._`, rune(name[len(entry)]))) {
 			return true
 		}
 	}

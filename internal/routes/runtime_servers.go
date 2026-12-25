@@ -95,6 +95,9 @@ type ServerRuntimeRouteConfig struct {
 	// and adds the newest restore point to the maintenance impact. Nil leaves
 	// the routes unregistered and the impact's restore point unknown.
 	RestorePoints *ServerRestorePointRouteConfig
+	// RestoreDrills serves GET and POST /api/v1/servers/{serverId}/restore-drill.
+	// Nil leaves the routes unregistered.
+	RestoreDrills *ServerRestoreDrillRouteConfig
 }
 
 // ServerWalletWithdrawer withdraws a detached server's node from the owner's
@@ -179,6 +182,8 @@ type serverRuntimeHandlers struct {
 	// restorePoints backs the restore point routes and the restore point of
 	// the maintenance impact.
 	restorePoints *ServerRestorePointRouteConfig
+	// restoreDrills backs the restore drill routes.
+	restoreDrills *ServerRestoreDrillRouteConfig
 }
 
 type serverRuntimeResponse struct {
@@ -332,7 +337,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	_, reachControl := cfg.Reach.(ServerReachControl)
-	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.HomeReach != nil || cfg.RestorePoints != nil || cfg.Home != nil) && cfg.Policy == nil {
+	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.HomeReach != nil || cfg.RestorePoints != nil || cfg.RestoreDrills != nil || cfg.Home != nil) && cfg.Policy == nil {
 		panic("RegisterServerRuntimeRoutes: inventory policy required for server detach, maintenance, security repair and reach")
 	}
 	h := serverRuntimeHandlers{
@@ -352,6 +357,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		homeReach:               cfg.HomeReach,
 		home:                    cfg.Home,
 		restorePoints:           cfg.RestorePoints,
+		restoreDrills:           cfg.RestoreDrills,
 	}
 	r.GET("/api/v1/servers", h.list)
 	r.GET("/api/v1/servers/{serverId}", h.get)
@@ -397,6 +403,10 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	if h.restorePoints != nil {
 		r.GET("/api/v1/servers/{serverId}/restore-point", h.restorePointRead)
 		r.POST("/api/v1/servers/{serverId}/restore-point", h.restorePointCreate)
+	}
+	if h.restoreDrills != nil {
+		r.GET("/api/v1/servers/{serverId}/restore-drill", h.restoreDrillRead)
+		r.POST("/api/v1/servers/{serverId}/restore-drill", h.restoreDrillRun)
 	}
 	if h.homeAddress != nil {
 		r.GET("/api/v1/servers/{serverId}/home-address", h.serverHomeAddress)

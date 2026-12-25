@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "6d77b379c26cc13918c565f2e3ed7dab04580359145bf0d8d00b480c6630b0b2"
+    "sha256": "a14a5d990c00787f672ff49fbfa52c3fefd38f7338def5cd0753655686de6f85"
   },
   "tools": [
     {
@@ -1492,7 +1492,7 @@
       "toolName": "create_install_command",
       "alias": "homelab.create_install_command",
       "title": "Create a server install command",
-      "description": "Answers the Linux (and, outside the LAN bridge, Windows) command that installs and enrolls a new server through the current registry URL. Homelab mints the one-time pairing token the command carries (15 minutes) and answers its id and expiry; the token is never an argument. With mode reinstall-guard it answers the Linux command for a server whose Guard update state is reinstall_required: run as root on that server, it installs the current Guard in place and keeps the enrollment and identity key unchanged. The token then only downloads the Guard and is never redeemed.",
+      "description": "Answers the person's own call with the Linux (and, outside the LAN bridge, Windows) command that installs and enrolls a new server through the current registry URL. Homelab mints the one-time pairing token the command carries (15 minutes) and answers its id and expiry; the token is never an argument. A call through MCP, or one the Gateway signed for an agent, gets no command and creates no token: its answer carries `guidance`, which names the page where the person gets the command (Connect server, or the server's own page for mode reinstall-guard). With mode reinstall-guard it answers the Linux command for a server whose Guard update state is reinstall_required: run as root on that server, it installs the current Guard in place and keeps the enrollment and identity key unchanged. The token then only downloads the Guard and is never redeemed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1614,7 +1614,7 @@
       "toolName": "create_stack",
       "alias": "homelab.create_stack",
       "title": "Create a StackKit deployment in the owner's Homelab",
-      "description": "Creates an internal StackKit deployment under the authenticated B2C owner's singleton Homelab from the canonical StackKits stack-spec payload supplied as `stack_spec`. The legacy `/stacks` route and `stack_id` response field identify that deployment; they do not create or select a second Homelab product. One Homelab instance can serve many owners, each with their own Homelab. Legacy `user_config`/kombination payloads remain accepted at this compatibility boundary. Wizard clients should send a stable `X-Idempotency-Key`; retries with the same key and payload return the original deployment, planned server, and provisioning job.",
+      "description": "Creates an internal StackKit deployment under the authenticated B2C owner's singleton Homelab from the canonical StackKits stack-spec payload supplied as `stack_spec`. The legacy `/stacks` route and `stack_id` response field identify that deployment; they do not create or select a second Homelab product. One Homelab instance can serve many owners, each with their own Homelab. Legacy `user_config`/kombination payloads remain accepted at this compatibility boundary. Wizard clients should send a stable `X-Idempotency-Key`; retries with the same key and payload return the original deployment, planned server, and provisioning job. The person's own call receives `bootstrap_token` when one was issued. A call through MCP, or one the Gateway signed for an agent, never does: its answer carries `guidance` instead, because Homelab passes the token to the rollout itself.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2004,7 +2004,7 @@
       "toolName": "create_wizard_run",
       "alias": "homelab.create_wizard_run",
       "title": "Run creation wizard",
-      "description": "Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome. A found Basement run with remote-private access, no `domain_base` and a transport other than kombify-cloud gets its own kombify.me address `<base>.kombify.me` as the domain, enrolled under the person's kombify account, so it also requires `X-Idempotency-Key`. Only the person can confirm that: the first request answers 409 `wizard_address_confirmation_required` with `address_confirmation` (`ref` and `proof`). The person's signed-in client posts `proof` unchanged to `/v1/subdomains/auth/register` of the kombify API and sends the same run again with `address_enrollment` (the answered `enrollment_id` as `id`, and `ref`). An agent asks the person to finish the setup in the Homelab app. When kombify.me is unavailable the run is held with 503 `wizard_install_zone_unavailable` (retryable); no deployment, homelab, server or job is persisted, only the keyed run reservation. A refusal kombify.me states answers 409 `wizard_install_zone_refused` with kombify.me's text as guidance, for example when the plan's number of homelabs is reached.",
+      "description": "Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome. A found Basement run with remote-private access, no `domain_base` and a transport other than kombify-cloud gets its own kombify.me address `<base>.kombify.me` as the domain, enrolled under the person's kombify account, so it also requires `X-Idempotency-Key`. Only the person can confirm that: the first request answers 409 `wizard_address_confirmation_required` with `address_confirmation` (`ref` and `proof`). The person's signed-in client posts `proof` unchanged to `/v1/subdomains/auth/register` of the kombify API and sends the same run again with `address_enrollment` (the answered `enrollment_id` as `id`, and `ref`). An agent asks the person to finish the setup in the Homelab app. When kombify.me is unavailable the run is held with 503 `wizard_install_zone_unavailable` (retryable); no deployment, homelab, server or job is persisted, only the keyed run reservation. A refusal kombify.me states answers 409 `wizard_install_zone_refused` with kombify.me's text as guidance, for example when the plan's number of homelabs is reached. Only the person's own call receives `bootstrap_token`; a call through MCP, or one the Gateway signed for an agent, gets `guidance` instead, because Homelab passes the token to the rollout itself.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3013,7 +3013,7 @@
       "toolName": "destroy_stack",
       "alias": "homelab.destroy_stack",
       "title": "Decommission one StackKit deployment and its infrastructure",
-      "description": "Removes the stack through its nodes: StackKits removes every applied workload on the server that runs it, then the control plane releases the stack. When a server holding the stack was deleted, the node cannot answer; the request is then refused with `server_absence_confirmation_required` and the offline servers, and is sent again with `offline_removal.confirm_server_ids` naming exactly those servers. The control plane accepts that confirmation only for a server it can prove offline (no heartbeat for longer than the stale window), without a lease and not operated by kombify or a provider: leased and provider-operated servers are proven absent by their provider. A confirmed server is never dispatched to; its agent credential is revoked and the server is retired. A server that reported recently is removed through its node. A Modern Homelab is removed in this order: the home server revokes the cloud server's member key (which closes the link on the home side), both servers remove their half of the link, then the apps are removed on each server; a server without applied apps only removes its half of the link. The job result's `modern_teardown` names, per server, what was removed and what is left. Its cloud server may be confirmed gone like any other. A caller that told the person what happens to the servers sends it as `server_disposition`; the request is refused with `server_disposition_changed`, before anything is cancelled or changed, when the stack's servers are handled the other way. Without it nothing is checked.",
+      "description": "Removes the stack through its nodes: StackKits removes every applied workload on the server that runs it, then the control plane releases the stack. When a server holding the stack was deleted, the node cannot answer; the request is then refused with `server_absence_confirmation_required` and the offline servers, and is sent again with `offline_removal.confirm_server_ids` naming exactly those servers. The control plane accepts that confirmation only for a server it can prove offline (no heartbeat for longer than the stale window), without a lease and not operated by kombify or a provider: leased and provider-operated servers are proven absent by their provider. A confirmed server is never dispatched to; its agent credential is revoked and the server is retired. A server that reported recently is removed through its node. A server its owner detached before is named with `disconnected: true` and confirmed the same way: only the entry is removed, what runs there goes on. A home whose own server was detached keeps its own kombify.me address, which still counts towards the owner's homelabs at kombify.me; the refusal then says `keeps_address: true`, and with `can_release_address: true` the request may give the address up as well (`offline_removal.release_address`). Every other removal gives the address up. A Modern Homelab is removed in this order: the home server revokes the cloud server's member key (which closes the link on the home side), both servers remove their half of the link, then the apps are removed on each server; a server without applied apps only removes its half of the link. The job result's `modern_teardown` names, per server, what was removed and what is left. Its cloud server may be confirmed gone like any other. A caller that told the person what happens to the servers sends it as `server_disposition`; the request is refused with `server_disposition_changed`, before anything is cancelled or changed, when the stack's servers are handled the other way. Without it nothing is checked.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3031,6 +3031,11 @@
                 "minItems": 1,
                 "type": "array",
                 "uniqueItems": true
+              },
+              "release_address": {
+                "default": false,
+                "description": "Also gives up the kombify.me address a home on a detached server would keep. Only for a server that no longer exists: the address cannot be had back.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -6283,7 +6288,7 @@
       "toolName": "get_server_maintenance_impact",
       "alias": "homelab.get_server_maintenance_impact",
       "title": "Preview service and stack impact before OS maintenance",
-      "description": "Requires the signed maintenance entitlement and ownership of the server. Lists canonical service placement and stack membership, with reasons and inventory freshness and completeness. An empty services array means no affected services only when inventory.status is current. An incomplete, stale or unavailable inventory cannot authorize maintenance. The digest binds the server, operation and material dependency snapshot; ordinary observation timestamps do not invalidate unchanged impact. `restore_point` is the newest restore point of the server and its age, as `get_server_restore_point` returns it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries, so it does not undo the update or the restart. It tells whether the application data has a recent copy if the maintenance goes wrong. It is information for the person or agent who decides: it is no part of the digest, and a missing or unknown restore point does not refuse maintenance. Responses are private and must not be cached.",
+      "description": "Requires the signed maintenance entitlement and ownership of the server. Lists canonical service placement and stack membership, with reasons and inventory freshness and completeness. An empty services array means no affected services only when inventory.status is current. An incomplete, stale or unavailable inventory cannot authorize maintenance. The digest binds the server, operation and material dependency snapshot; ordinary observation timestamps do not invalidate unchanged impact. `restore_point` is the newest restore point of the server and its age, as `get_server_restore_point` returns it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries, so it does not undo the update or the restart. It tells whether the application data has a recent copy if the maintenance goes wrong. It is no part of the digest. For os_update, `agent_restore_point` says whether an agent may start the update as far as the restore point goes: it must be at most 24 hours old, and an unknown one does not count. Read it before you try; when `met` is false, `run_server_maintenance_action` refuses an agent with the same `reason_code`. A person can start the update without one, and a reboot or an update plan needs none. Responses are private and must not be cached.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6460,6 +6465,65 @@
       "costBearing": false,
       "upstreamKind": "product-native",
       "liveEnabled": false
+    },
+    {
+      "toolId": "homelab.get_server_restore_drill",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "get_server_restore_drill",
+      "alias": "homelab.get_server_restore_drill",
+      "title": "Read whether the newest backup of an owned server is proven to restore",
+      "description": "A restore drill proves that the newest backup of a server restores. This answers when that was last proven (`proven_at`), the newest backup the server reported (`newest_backup_at`), the last drill Homelab started with its outcome (`last`), when Homelab repeats it by itself (`next_at`) and whether one can start now (`run`). A proof that is older than the newest backup proves an earlier backup, not the newest one. Read it after `run_server_restore_drill` for the outcome. `last.status` is `queued`, `running`, `passed`, `failed`, `waiting` (nothing was tested, and Homelab tries again at night) or `cancelled`; `last.reason_code` says why it failed or waits. Requires ownership of the server in the tenant and no plan. Nothing is sent to the server. The answer names no snapshot, repository or credential. Responses are private and must not be cached.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/get_server_restore_drill",
+      "auditEvent": "mcp.customer.homelab.inventory.get_server_restore_drill",
+      "operationIds": [
+        "homelab.getServerRestoreDrill"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server",
+        "required": true
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
     },
     {
       "toolId": "homelab.get_server_restore_point",
@@ -6771,7 +6835,8 @@
           },
           "unit": {
             "description": "One service unit name, for example the unit a process reports.",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:_.@-]{0,118}\\.service$",
+            "maxLength": 127,
+            "pattern": "^[a-zA-Z0-9](?:[a-zA-Z0-9:_.@-]|\\\\x[0-9a-f]{2}){0,118}\\.service$",
             "type": "string"
           }
         },
@@ -8222,7 +8287,7 @@
       "toolName": "invite_stack_household_member",
       "alias": "homelab.invite_stack_household_member",
       "title": "Invite household member",
-      "description": "Invites one person of the household plan to the owned stack. The person must match the persisted Wizard intent (`client_ref`, e-mail and display name), the owner must already be active on the stack, and the body must carry `owner_approved: true` and a non-empty selection of distinct node app IDs. No all-app grant is available in this wizard. The response includes the confirmed app list and, when issued, a one-time activation URL. Share it only with the intended person and never log it.",
+      "description": "Invites one person of the household plan to the owned stack. The person must match the persisted Wizard intent (`client_ref`, e-mail and display name), the owner must already be active on the stack, and the body must carry `owner_approved: true` and a non-empty selection of distinct node app IDs. No all-app grant is available in this wizard. The response includes the confirmed app list and, when issued, a one-time activation URL. Share it only with the intended person and never log it. An invitation admits another person, so only the owner's own call may send it. A call through MCP, or one the Gateway signed for an agent, invites nobody and gets 403 `household_invitation_owner_person_only`, whatever `owner_approved` says; `guidance` in its details says where in the Homelab settings the person sends the invitation.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -8316,7 +8381,7 @@
       "toolName": "issue_stack_owner_activation",
       "alias": "homelab.issue_stack_owner_activation",
       "title": "Issue owner activation link",
-      "description": "Asks the StackKits identity runtime of the owned stack for a link that activates the owner's own account on the stack. The body must carry `owner_approved: true`; any other body is 400 `owner_approval_required`. The response includes the activation URL, which is a one-time sign-in link: hand it to the owner and do not log it. Answers 409 when the pinned StackKits runtime cannot issue activations or issuing fails.",
+      "description": "Asks the StackKits identity runtime of the owned stack for a link that activates the owner's own account on the stack. The body must carry `owner_approved: true`; any other body is 400 `owner_approval_required`. The answer to the person's own call includes the activation URL, which is a one-time sign-in link: do not log it. A call through MCP, or one the Gateway signed for an agent, creates no link: its answer carries `guidance`, which says where in the Homelab settings the person sets up their passkey. Answers 409 when the pinned StackKits runtime cannot issue activations or issuing fails.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -13940,7 +14005,7 @@
       "toolName": "resume_stack_enrollment",
       "alias": "homelab.resume_stack_enrollment",
       "title": "Resume one overdue managed Node wait on its exact existing VM",
-      "description": "Authenticated, idempotent recovery for a persisted `waiting_enrollment`, `waiting_provider_provision`, or `waiting_canonical_guard` job whose `next_resume_at` has been overdue beyond the bounded grace period. The server validates the owned StackKit deployment, source job, wait reason, exact lease, active foundation role, and canonical Node as one operation. It atomically retires the exact source wait, creates or rehydrates one deterministic replacement deploy bound to the same lease and Node, and replays that job on later calls. Before handler entry, queue workers atomically acquire the durable `tenant/stack` compatibility execution claim; this serializes different jobs for the same StackKit deployment across Homelab replicas. The claim remains durable `running` until the handler exits, including during cancellation. This endpoint never invokes provider VM creation or selects a newer VM. A replacement found durable `running` after a crash remains fail-closed, is reported as the same job, and is never duplicated automatically; runtime-action reconciliation remains a separate operator concern.",
+      "description": "Authenticated, idempotent recovery for a persisted `waiting_enrollment`, `waiting_provider_provision`, or `waiting_canonical_guard` job whose `next_resume_at` has been overdue beyond the bounded grace period. The server validates the owned StackKit deployment, source job, wait reason, exact lease, active foundation role, and canonical Node as one operation. It atomically retires the exact source wait, creates or rehydrates one deterministic replacement deploy bound to the same lease and Node, and replays that job on later calls. Before handler entry, queue workers atomically acquire the durable `tenant/stack` compatibility execution claim; this serializes different jobs for the same StackKit deployment across Homelab replicas. The claim remains durable `running` until the handler exits, including during cancellation. This endpoint never invokes provider VM creation or selects a newer VM. A replacement found durable `running` after a crash remains fail-closed, is reported as the same job, and is never duplicated automatically; runtime-action reconciliation remains a separate operator concern. Only the person's own call receives `bootstrap_token`; an agent gets `guidance` instead, because Homelab passes the token to the rollout itself.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14006,7 +14071,7 @@
       "toolName": "retry_stack_rollout",
       "alias": "homelab.retry_stack_rollout",
       "title": "Retry one failed StackKit deployment rollout on its exact existing managed VM",
-      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation. A stack saved before the owner opt-in rule for privileged routes may have no failed deploy job. For it, the request leaves `source_job_id` out and carries the owner's exact settlement as `candidate_spec` (one prepared option of the server details `privileged_route_decision`, which also names the `refused_fields` and, per option, the `changes` and whether the installed StackKits release takes the `correction`). An option whose correction is `not_supported`, `unverified` (the release could not be asked; read the server details again), `not_applied` (Homelab has no applied setup of the server on record) or `on_server` (a self-hosted control plane verifies no second factor, so the owner keeps administration reachable on the server itself with the StackKits CLI) is refused before anything is saved. The choice is kept beside the stored StackSpec, which changes only when the rollout of that choice was applied on the server. The decision stays in the server details until then; its `attempt` is `running` while that rollout can still finish and `failed` after it ended otherwise, a cancelled one included. After a failed attempt the same option can be submitted again, or another one. The rollout then binds to the stack's applied node StackSpec, also on a running stack, and the node replaces only a stored intent refused for this decision. Without `source_job_id` nothing but that settlement is accepted. Submitting the settlement, repeating or changing it, is the owner's decision as a person in their own sign-in, on a self-hosted control plane in their browser session, never of an agent, a tool key or another bearer token (`privileged_route_owner_decision_person_only`); keeping administration reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
+      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation. Only the person's own call receives `bootstrap_token`; an agent gets `guidance` instead, because Homelab passes the token to the rollout itself. A stack saved before the owner opt-in rule for privileged routes may have no failed deploy job. For it, the request leaves `source_job_id` out and carries the owner's exact settlement as `candidate_spec` (one prepared option of the server details `privileged_route_decision`, which also names the `refused_fields` and, per option, the `changes` and whether the installed StackKits release takes the `correction`). An option whose correction is `not_supported`, `unverified` (the release could not be asked; read the server details again), `not_applied` (Homelab has no applied setup of the server on record) or `on_server` (a self-hosted control plane verifies no second factor, so the owner keeps administration reachable on the server itself with the StackKits CLI) is refused before anything is saved. The choice is kept beside the stored StackSpec, which changes only when the rollout of that choice was applied on the server. The decision stays in the server details until then; its `attempt` is `running` while that rollout can still finish and `failed` after it ended otherwise, a cancelled one included. After a failed attempt the same option can be submitted again, or another one. The rollout then binds to the stack's applied node StackSpec, also on a running stack, and the node replaces only a stored intent refused for this decision. Without `source_job_id` nothing but that settlement is accepted. Submitting the settlement, repeating or changing it, is the owner's decision as a person in their own sign-in, on a self-hosted control plane in their browser session, never of an agent, a tool key or another bearer token (`privileged_route_owner_decision_person_only`); keeping administration reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14461,7 +14526,7 @@
       "toolName": "run_server_maintenance_action",
       "alias": "homelab.run_server_maintenance_action",
       "title": "Queue an owned server OS update plan, OS update or reboot",
-      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, and current server-bound standing authority for delegated native MCP calls. These three ordinary actions require no fresh MFA, no separate owner_approved assertion and no person's approval: an agent holding that authority runs them directly. Reboot and os_update require expected_impact_digest, the snapshot_digest of a current `get_server_maintenance_impact` read for the same server and action; os_update also requires expected_plan_digest, the `plan_digest` of a completed os_update_plan job read with `get_server_maintenance_job`. The digests are preconditions that bind the call to the impact and plan it was decided on, not an approval step. Impact is compared atomically at admission and again at execution claim; changed or incomplete evidence sends no command and requires a fresh impact read and a new request key. The answer carries `job_id`; follow it with `get_server_maintenance_job` until the job is terminal. The body is decoded strictly: exact lowercase keys, no duplicates, no unknown fields. A replay with the same Idempotency-Key returns the stored receipt before target validation. One reboot or OS update and, separately, one update plan may be active per server; a job not finished by its deadline fails with `deadline_exceeded` and frees its slot. The action is offered in `allowed_actions` only when the server agent advertises `stackkit.host-maintenance.v1`, and `reboot` only when the server also reports `host_boot_id`. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of control_plane_host, substrate_node, protected_demo_server, service_locked, maintenance_active, node_operation_active, plan_stale, agent_capability_missing, boot_id_unknown, agent_not_connected, heartbeat_stale, inventory_revision_stale, idempotency_key_reused, impact_confirmation_required, impact_changed or impact_unavailable; 403 carries plan_required or maintenance_origin_authority_denied.",
+      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, and current server-bound standing authority for delegated native MCP calls. These three ordinary actions require no fresh MFA, no separate owner_approved assertion and no person's approval: an agent holding that authority runs them directly. Reboot and os_update require expected_impact_digest, the snapshot_digest of a current `get_server_maintenance_impact` read for the same server and action; os_update also requires expected_plan_digest, the `plan_digest` of a completed os_update_plan job read with `get_server_maintenance_job`. The digests are preconditions that bind the call to the impact and plan it was decided on, not an approval step. When an agent starts os_update, the newest restore point of the server must be at most 24 hours old (`get_server_restore_point`; the impact read shows it as `agent_restore_point`). Otherwise 409 `restore_point_required`: make one with `create_server_restore_point` first; or `nightly_backup_required` on a server that backs itself up: its newest nightly backup counts and is missing, too old or unknown. os_update_plan, reboot and a person's own call need none. Impact is compared atomically at admission and again at execution claim; changed or incomplete evidence sends no command and requires a fresh impact read and a new request key. The answer carries `job_id`; follow it with `get_server_maintenance_job` until the job is terminal. The body is decoded strictly: exact lowercase keys, no duplicates, no unknown fields. A replay with the same Idempotency-Key returns the stored receipt before target validation. One reboot or OS update and, separately, one update plan may be active per server; a job not finished by its deadline fails with `deadline_exceeded` and frees its slot. The action is offered in `allowed_actions` only when the server agent advertises `stackkit.host-maintenance.v1`, and `reboot` only when the server also reports `host_boot_id`. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of control_plane_host, substrate_node, protected_demo_server, service_locked, maintenance_active, node_operation_active, plan_stale, agent_capability_missing, boot_id_unknown, agent_not_connected, heartbeat_stale, inventory_revision_stale, idempotency_key_reused, impact_confirmation_required, impact_changed, impact_unavailable, restore_point_required or nightly_backup_required; 403 carries plan_required or maintenance_origin_authority_denied.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14543,13 +14608,72 @@
       "liveEnabled": true
     },
     {
+      "toolId": "homelab.run_server_restore_drill",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "run_server_restore_drill",
+      "alias": "homelab.run_server_restore_drill",
+      "title": "Test now that the newest backup of an owned server restores (live data stays untouched)",
+      "description": "Starts the restore drill that Homelab repeats for every home by itself. The server restores its newest existing backup into a separate staging directory, verifies the copy, removes it and checks that the running applications are unchanged. It makes no new backup, stops no application and never writes to live data; this is not a restore. It needs free disk space for the copy, which the server checks before anything is written. Requires ownership of the server. The owner's own sign-in needs no plan, because backup belongs to every homelab; an agent, a delegated token or a tool key also needs `homelab.inventory.operate`. No person is asked, and there is no request body and no approval flag. The job records who asked for it. While the owner turned changes by agents off for this server, an agent is refused with 403 `agent_actions_disabled`. The answer names the job; a drill takes minutes. Read the outcome with `get_server_restore_drill`. A drill that has to wait after it started (for example `no_room`) is no failure, and Homelab tries it again at night. A failed one is retried by Homelab and can notify the owner, like a drill Homelab started. Works on Basement Kit, Cloud Kit and both servers of a Modern Homelab; the drill of the Cloud server there is approved by the home server, which has to be connected. 409 `reason_code` is one of restore_drill_no_home (the server is not the one a set-up homelab runs on), no_backup, needs_update (its StackKits release cannot run the drill), server_off, home_off (the home server is not connected), server_unconfirmed (a person has to confirm the Cloud server at home first), server_busy (another operation runs on it), service_action_active (a governed action of its stack runs; the answer names `action_card_id`), maintenance_active, room_unknown (no fresh report about free disk space), restore_drill_running, backup_already_proven (the last drill restored the newest backup the server reported, so another one proves nothing new), restore_drill_recent (a drill ended less than 30 minutes ago) or too_many_restore_drills (two run already in this account). A backup made a moment ago appears with a later report of the server, usually within about 30 minutes. 503 `restore_drill_unavailable` means this Homelab cannot run a drill, 503 `restore_drill_not_started` that it could not start this one. The same Idempotency-Key for the same server is the same drill and returns its state instead of a second one. A kombify agent does not choose the key: its host derives it from the run and the tool call.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "featureKey": "mcp.customer.homelab.inventory.operate",
+      "entitlementKey": "homelab.inventory.operate",
+      "fgaObject": "tool:homelab/run_server_restore_drill",
+      "auditEvent": "mcp.customer.homelab.inventory.run_server_restore_drill",
+      "operationIds": [
+        "homelab.runServerRestoreDrill"
+      ],
+      "risk": "medium",
+      "approvalPolicy": "none",
+      "actionClass": "reversible_write",
+      "quotaKey": "mcp.usage.homelab.inventory.operate",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.operate",
+      "requiredCapabilities": [
+        "homelab.inventory.operate"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server",
+        "required": true
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
       "toolId": "homelab.run_server_systemd_action",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
       "toolName": "run_server_systemd_action",
       "alias": "homelab.run_server_systemd_action",
       "title": "Start, stop or restart a service unit of an owned server",
-      "description": "Same authorization and admission as the container action. The body takes the exact lowercase keys `unit` (one `.service` unit name), `action` (start, stop or restart), no approval flag. The action is the governed primitive `start-host-unit`, `stop-host-unit` or `restart-host-unit` (unit in `host-unit-ref`), the same card path as the container action. Units of the management path (the Guard, kombify and StackKits services, sshd, Docker, containerd, systemd itself, D-Bus, the network, firewall, VPN and clock stack and the like) are refused here and again by the Guard (`unit_protected`), also when an alias of the unit or a unit that requires it is protected; an unknown unit answers `unit_not_found` and a template instance that is not running `unit_instance_unknown`. The Guard reads the unit state before and after the action; the card's evidence carries its verdict and both states (`state-before-active`, `state-after-inactive`), and `undo_server_host_action` undoes a completed start or stop. Retry and refusal behavior are those of the container action.",
+      "description": "Same authorization and admission as the container action. The body takes the exact lowercase keys `unit` (one `.service` unit name), `action` (start, stop or restart), no approval flag. The action is the governed primitive `start-host-unit`, `stop-host-unit` or `restart-host-unit` (unit in `host-unit-ref`), the same card path as the container action. Units of the management path (the Guard, kombify and StackKits services, sshd, Docker, containerd, systemd itself, D-Bus, the network, firewall, VPN and clock stack and the like) are refused here and again by the Guard (`unit_protected`), also when an alias of the unit or a unit that requires it is protected; an unknown unit answers `unit_not_found`. A stopped template instance (`app@one.service`) is started when the server knows it: another unit pulls it in, or its journal records that it ran before; any other instance answers `unit_instance_unknown`. A unit whose name holds `@`, `:` or an escape such as `\\x2d` needs a Guard that advertises `stackkit.host-unit-names.v1`; an earlier one answers 409 `agent_capability_missing` with that `capability` and nothing is sent: update the Guard. The Guard reads the unit state before and after the action; the card's evidence carries its verdict and both states (`state-before-active`, `state-after-inactive`), and `undo_server_host_action` undoes a completed start or stop. Retry and refusal behavior are those of the container action.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14566,8 +14690,9 @@
             "type": "string"
           },
           "unit": {
-            "description": "One service unit name, for example the unit a process reports.",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:_.@-]{0,118}\\.service$",
+            "description": "One service unit name as systemd writes it, for example the unit a process reports, `app@one.service` or a name with an escape such as `\\x2d`.",
+            "maxLength": 127,
+            "pattern": "^[a-zA-Z0-9](?:[a-zA-Z0-9:_.@-]|\\\\x[0-9a-f]{2}){0,118}\\.service$",
             "type": "string"
           }
         },
@@ -16614,7 +16739,7 @@
       "toolName": "undo_server_host_action",
       "alias": "homelab.undo_server_host_action",
       "title": "Undo a completed start or stop of a unit or container of an owned server",
-      "description": "Restores the run state only: a stopped unit or container is started again, a started one is stopped. It does not restore what the service did in between, such as data it wrote, messages it sent or connections it dropped. Only the named unit is started again; units that stopped with it are not. Undoing a start also stops the units that require this one and were started since. Undoing the stop of a running one-shot job runs the job again from the beginning. Pass the `action_card_id` of `run_server_systemd_action` or `run_server_container_action` as `card_id`. The inverse is the same kind of governed action, with the authorization, admission, retry and refusal behavior of the original, and gets its own card, which names the original in `action.undo_of`; read it with `get_action_card`. 200 with `status: nothing_to_undo` and the `current_state` means nothing was sent to change the server: `restart_has_no_undo` for a restart (`current_state` is unknown when the server did not tell), or `host_action_changed_nothing` when the action found the state it was asked for. Nothing is changed either on a 409 with one of these `reason_code` values: host_action_not_completed, host_action_already_undone and host_action_undo_running (both name that undo in `action_card_id`), host_action_state_changed (the state is no longer the one the action left, or a newer action of Homelab changed it since and is named in `action_card_id`; `state_after` and `current_state` say how; do not force it, tell the person), host_action_server_replaced (the server was connected again since the action and may be another machine), unit_instance_not_startable (the Guard does not start a stopped template instance `name@x.service`; a person starts it on the server), host_action_state_not_recorded (an action from before cards recorded the state), host_action_state_not_restorable (paused, for example), not_a_host_action, or the reason why the state cannot be read, such as agent_capability_missing: the state of a unit needs a Guard that advertises `stackkit.host-unit-journal.v1`. Only the run state is compared, so a change made outside Homelab, over SSH for example, that ends in the same state is not noticed. A 503 because the state could not be read changed nothing either. An undo is a card of its own and can be undone once as well. A card of another owner or another server answers 404 like an unknown one.",
+      "description": "Restores the run state only: a stopped unit or container is started again, a started one is stopped. It does not restore what the service did in between, such as data it wrote, messages it sent or connections it dropped. Only the named unit is started again; units that stopped with it are not. Undoing a start also stops the units that require this one and were started since. Undoing the stop of a running one-shot job runs the job again from the beginning. Pass the `action_card_id` of `run_server_systemd_action` or `run_server_container_action` as `card_id`. The inverse is the same kind of governed action, with the authorization, admission, retry and refusal behavior of the original, and gets its own card, which names the original in `action.undo_of`; read it with `get_action_card`. 200 with `status: nothing_to_undo` and the `current_state` means nothing was sent to change the server: `restart_has_no_undo` for a restart (`current_state` is unknown when the server did not tell), or `host_action_changed_nothing` when the action found the state it was asked for. Nothing is changed either on a 409 with one of these `reason_code` values: host_action_not_completed, host_action_already_undone and host_action_undo_running (both name that undo in `action_card_id`), host_action_state_changed (the state is no longer the one the action left, or a newer action of Homelab changed it since and is named in `action_card_id`; `state_after` and `current_state` say how; do not force it, tell the person), host_action_server_replaced (the server was connected again since the action and may be another machine), host_action_state_not_recorded (an action from before cards recorded the state), host_action_state_not_restorable (paused, for example), not_a_host_action, or the reason why the state cannot be read, such as agent_capability_missing: the state of a unit needs a Guard that advertises `stackkit.host-unit-journal.v1`. Only the run state is compared, so a change made outside Homelab, over SSH for example, that ends in the same state is not noticed. A 503 because the state could not be read changed nothing either. An undo is a card of its own and can be undone once as well. A card of another owner or another server answers 404 like an unknown one.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

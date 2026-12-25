@@ -100,6 +100,8 @@ export interface JobsListRequest {
   kitDeploymentId?: string;
   /** Only jobs whose recorded target is this service. */
   serviceId?: string;
+  /** Only jobs whose recorded result names this server. */
+  serverId?: string;
   state?: string;
   type?: string;
   search?: string;
@@ -189,6 +191,7 @@ export async function listJobs(
     params.set("stack_id", request.kitDeploymentId);
   }
   if (request.serviceId) params.set("service_id", request.serviceId);
+  if (request.serverId) params.set("server_id", request.serverId);
   if (request.state) params.set("state", request.state);
   if (request.type) params.set("type", request.type);
   if (request.search) params.set("search", request.search);

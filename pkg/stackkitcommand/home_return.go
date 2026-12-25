@@ -20,6 +20,15 @@ const (
 	HomeChangeNotReturned = "home_change_not_returned"
 )
 
+// StaleOperationsDigestRefusalMessage is the Guard's pre-change refusal when an
+// older StackKits CLI cannot safely run an upgrade after Guard self-updated.
+// StaleOperationsDigestRefusalPrefix is kept stable so already-released Guards
+// are recognized consistently.
+const (
+	StaleOperationsDigestRefusalPrefix  = "the server's StackKits command is too old for this update, because the Homelab Guard on the server was updated since the last one"
+	StaleOperationsDigestRefusalMessage = StaleOperationsDigestRefusalPrefix + "; nothing was changed. Homelab installs a newer command with a later StackKits release; start the update again then"
+)
+
 // HomeUpdateReturn is that settlement.
 type HomeUpdateReturn struct {
 	OperationID, PriorRelease string

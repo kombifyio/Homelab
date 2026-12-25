@@ -156,6 +156,10 @@ export interface CreationFrameOptions {
   homelab?: HomelabServerSelection;
   /** The connected server a new homelab is set up on, when it is known. */
   targetServerId?: string;
+  /** The server the owner picked inside an existing deployment to place chosen use cases on. */
+  preferredLayoutServerId?: string;
+  /** Canonical goals already running on that deployment (must not be pinned as new placements). */
+  preferredLayoutExcludedGoals?: readonly string[];
 }
 
 function cloneConfig(value?: StackConfig): StackConfig | null {
@@ -647,13 +651,25 @@ export class CreationFrame {
       this.process.inheritsAccess &&
       !this.options.nodeAlternative,
   );
+  readonly #effectiveLayoutPins = $derived.by(() => {
+    const preferred = this.options.preferredLayoutServerId?.trim();
+    const excluded = new Set(this.options.preferredLayoutExcludedGoals ?? []);
+    const base: Record<string, string> = preferred
+      ? Object.fromEntries(
+          selectedCanonicalUseCasesFromGoals(this.config.goals)
+            .filter((goal) => !excluded.has(goal))
+            .map((goal) => [goal, preferred]),
+        )
+      : {};
+    return { ...base, ...this.#layoutPins };
+  });
   readonly layoutSelection = $derived.by(() =>
     this.#layoutEnabled && this.options.layoutStackId && this.process.layoutFlow
       ? buildLayoutSelection(
           this.config,
           this.options.layoutStackId,
           this.process.layoutFlow,
-          this.#layoutPins,
+          this.#effectiveLayoutPins,
         )
       : null,
   );
@@ -711,7 +727,7 @@ export class CreationFrame {
     const ask = homeAskWithoutConsent(
       this.cloudDataPlacements,
       this.cloudDataKeep,
-      this.#layoutPins,
+      this.#effectiveLayoutPins,
     );
     if (ask.kind !== "pin") return ask.kind;
     if (again) return "no-home";
@@ -1473,6 +1489,22 @@ export class CreationFrame {
   }
 
   #followLayout() {
+    let targetSeen = untrack(
+      () =>
+        `${this.options.layoutStackId ?? ""}\u0000${this.options.preferredLayoutServerId ?? ""}`,
+    );
+    $effect(() => {
+      const target = `${this.options.layoutStackId ?? ""}\u0000${this.options.preferredLayoutServerId ?? ""}`;
+      if (target === targetSeen) return;
+      targetSeen = target;
+      untrack(() => {
+        this.cloudDataConsent = {};
+        this.#carriedConsent = [];
+        this.#layoutPins = {};
+        this.#homePins = [];
+        this.#sentHomePins = [];
+      });
+    });
     $effect(() => {
       const selection = this.layoutSelection;
       untrack(() => this.#layouts.update(selection));

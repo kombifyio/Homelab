@@ -120,7 +120,7 @@ func (h crudRouteHandlers) recoveryOwnerSpecIssuer(
 }
 
 func writeRecoveryAccepted(e *httpx.Event, response recoveryAcceptedResponse, access ownerSpecBootstrapAccess) error {
-	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(map[string]any{
+	return httpx.Success(e, http.StatusAccepted, addOwnerSpecResponseFields(e.Request.Context(), map[string]any{
 		recoveryResponseSuccessKey:          true,
 		specResponseMessageKey:              response.Message,
 		recoveryResponseKitDeploymentIDKey:  response.StackID,

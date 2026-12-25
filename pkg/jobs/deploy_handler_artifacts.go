@@ -105,6 +105,15 @@ func deployGenerateArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job
 		// governed deploy output in this exact dispatch's preparation workspace,
 		// leaving earlier controller artifacts untouched on the persistent disk.
 		tofuDir = filepath.Join(filepath.Dir(stackSpecPath), "tofu")
+	} else if stackSpecPath != "" {
+		zoneSpecPath, zoneErr := zoneBoundDispatchSpec(prep.persister, unifiedSpec, stackSpecPath, job.ID)
+		if zoneErr != nil {
+			return nil, wrapProvisionCause(StepGenerateIaC, zoneErr, "Could not prepare the configuration of this homelab's kombify.me address.")
+		}
+		if zoneSpecPath != "" {
+			stackSpecPath = zoneSpecPath
+			tofuDir = filepath.Join(filepath.Dir(stackSpecPath), "tofu")
+		}
 	}
 	artifactResult, err := generateStackKitArtifacts(ctx, cfg, job, unifiedSpec, stackSpecPath, tofuDir, prep.managedTarget,
 		managedRuntimeTenantID(job, prep.kombSpec), managedRuntimeOwnerID(job, prep.kombSpec),
@@ -150,6 +159,38 @@ func deployGenerateArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job
 		metadata:      artifactMetadata,
 		platformNodes: platformNodes,
 	}, nil
+}
+
+// zoneBoundDispatchSpec gives a rollout whose setup already names the home's
+// own <zone>.kombify.me address its own preparation workspace, like a retry,
+// and returns the path of the exact document StackKits executes there. The
+// generator keeps such a document as the bound one without binding it again,
+// and never overwrites a different one: in the stack's shared directory, the
+// document of an earlier rollout refused every changed setup. Per dispatch,
+// only a replay of the same job meets its own document, which still has to
+// match. "" means the setup names no such address and keeps the shared directory.
+func zoneBoundDispatchSpec(persister *unifier.SpecPersister, proposal *core.UnifiedSpec, stackSpecPath, dispatchID string) (string, error) {
+	canonical, err := canonicalStackSpecFor(stackSpecPath, firstNonEmpty(strings.TrimSpace(proposal.StackKit), DefaultBasementKitRef), proposal.Name)
+	if err != nil {
+		return "", err
+	}
+	managed, err := stackSpecNeedsManagedAddress(canonical.Path)
+	if err != nil || !managed {
+		return "", err
+	}
+	raw, err := os.ReadFile(canonical.Path) // #nosec G304 -- the canonical document lives in the stack's own persisted directory.
+	if err != nil {
+		return "", fmt.Errorf("read the setup with its own address: %w", err)
+	}
+	document, err := decodeStackSpecDocument(raw)
+	if err != nil {
+		return "", err
+	}
+	domain := stringFromInterface(mapFromInterface(mapFromInterface(document["network"])["domain"])["base"])
+	if !strings.HasSuffix(domain, "."+addressModeKombifyMeDomain) {
+		return "", nil
+	}
+	return persister.SaveStackSpecSnapshotForDispatch(raw, dispatchID)
 }
 
 func generateStackKitArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job, proposal *core.UnifiedSpec, stackSpecPath, outputDir string, runtimeTarget *ManagedRuntimeTarget, tenantID, ownerID string, progress func(string)) (*StackKitArtifactGenerateResult, error) {

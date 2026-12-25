@@ -249,10 +249,12 @@
         <span class="text-primary">•</span>
         <span>{tr("ui.stacksCreatingCreationFailure.checkYourNetworkConnection")}</span>
       </li>
+      {#if creation.failurePrimaryActionAvailable}
       <li class="flex items-start gap-2">
         <span class="text-primary">•</span>
         <span>{tr("creation.failure.tryAgain")}</span>
       </li>
+      {/if}
       <li class="flex items-start gap-2">
         <span class="text-primary">•</span>
         <span>{tr("creation.failure.contactSupport")}</span>

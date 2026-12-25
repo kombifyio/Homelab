@@ -112,6 +112,7 @@
   } from "@lucide/svelte";
   import GuidancePanel from "#lib/components/hub/GuidancePanel.svelte";
   import FailureNotice from "#lib/components/dashboard/FailureNotice.svelte";
+  import PasskeyMissingNotice from "#lib/components/dashboard/PasskeyMissingNotice.svelte";
   import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
   import {
     outcomeFromLatestFailure,
@@ -1899,6 +1900,12 @@
   // ── Dashboard presets ────────────────────────────────────────────────
   // One data load above feeds whichever preset the owner picked in Settings.
   let peopleState = $state<SectionState<PersonEntry>>({ state: "loading" });
+  // The owner cannot open an application before the passkey exists.
+  let passkeySetupHref = $derived(
+    peopleState.state === "ready"
+      ? peopleState.items.find((person) => person.setupHref)?.setupHref
+      : undefined,
+  );
   let devicesState = $state<SectionState<DeviceEntry>>({ state: "loading" });
   let peopleLoadKey = "";
 
@@ -2775,6 +2782,10 @@
     <div class="mb-6">
       <WizardRunBanner run={wizardRunNotice} onChanged={refreshWizardRun} />
     </div>
+  {/if}
+
+  {#if passkeySetupHref}
+    <div class="mb-6"><PasskeyMissingNotice href={passkeySetupHref} /></div>
   {/if}
 
   {#if sessionRenewalRequired}

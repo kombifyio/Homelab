@@ -4,7 +4,12 @@
  * store contract, so a frame reads it like any other store. What a move means
  * on screen (address, focus, the list of what is missing) belongs to the frame.
  */
-import { creationStepOrder, type CreationProcess } from "./processes";
+import {
+  creationStepOrder,
+  PROFILE_OWNER,
+  setFoundingLoginOpen,
+  type CreationProcess,
+} from "./processes";
 import { creationStepNumber, type CreationStepKey } from "./steps";
 
 export interface CreationSessionState {
@@ -63,9 +68,28 @@ export function createCreationSession(init: {
   if (init.furthest && position(init.furthest) > position(start))
     state.furthest = init.furthest;
   const listeners = new Set<(state: CreationSessionState) => void>();
+  const foundingLoginToken = Symbol("founding-login");
+
+  function hasReachedLogin(current: CreationSessionState) {
+    if (current.process.key !== "stack") return false;
+    const order = creationStepOrder(current.process);
+    const loginAt = creationStepNumber("login", order);
+    return (
+      current.current === "login" ||
+      (loginAt > 0 && creationStepNumber(current.furthest, order) >= loginAt)
+    );
+  }
+
+  function syncFoundingLogin() {
+    setFoundingLoginOpen(
+      foundingLoginToken,
+      listeners.size > 0 && hasReachedLogin(state),
+    );
+  }
 
   function commit(next: Partial<CreationSessionState>) {
     state = { ...state, ...next };
+    syncFoundingLogin();
     for (const listener of listeners) listener(state);
   }
 
@@ -82,8 +106,12 @@ export function createCreationSession(init: {
   return {
     subscribe(run) {
       listeners.add(run);
+      syncFoundingLogin();
       run(state);
-      return () => listeners.delete(run);
+      return () => {
+        listeners.delete(run);
+        syncFoundingLogin();
+      };
     },
     activeSteps,
     reachableSteps: () =>
@@ -137,12 +165,24 @@ export function createCreationSession(init: {
     },
     open,
     setProcess(process) {
-      if (processShape(process) === processShape(state.process)) return;
+      // Choosing the signed-in kombify profile while already on (or past)
+      // Login in the founding stack flow must keep Login open rather than
+      // yanking the person backward to Step 4.
+      let effective = process;
+      if (
+        process.key === "stack" &&
+        process.inactive.login === PROFILE_OWNER &&
+        hasReachedLogin(state)
+      ) {
+        const { login: _login, ...inactive } = process.inactive;
+        effective = { ...process, inactive };
+      }
+      if (processShape(effective) === processShape(state.process)) return;
       // A step the new process cannot open is left for the last one it can
       // open at or before it (else its first), so the frame never shows a
       // step without content whose Next does nothing.
-      const active = activeOf(process);
-      const order = creationStepOrder(process);
+      const active = activeOf(effective);
+      const order = creationStepOrder(effective);
       const at = (key: CreationStepKey) => creationStepNumber(key, order);
       const settle = (key: CreationStepKey) =>
         active.includes(key)
@@ -153,7 +193,7 @@ export function createCreationSession(init: {
       const current = settle(state.current);
       const reached = settle(state.furthest);
       commit({
-        process,
+        process: effective,
         current,
         furthest: at(reached) < at(current) ? current : reached,
       });

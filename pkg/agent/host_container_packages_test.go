@@ -406,3 +406,54 @@ func TestUnitJournalRefusals(t *testing.T) {
 		t.Errorf("node without systemd: %q", code)
 	}
 }
+
+// A stopped template instance is started again only when this node knows it:
+// systemd calls every instance of a template loaded, a made-up one too. Names
+// systemctl quotes are read as the names they are.
+func TestSystemdActionKnowsItsUnits(t *testing.T) {
+	show := func(unit, state, more string) string {
+		return "Id=" + unit + "\nNames=" + unit + "\nLoadState=loaded\nActiveState=" + state + "\n" + more
+	}
+	// Without a proof an admitted action ends at the proof check, so "" stands
+	// for every rule before it passed.
+	act := func(unit string) string {
+		t.Helper()
+		_, err := runSystemdAction(t.Context(), &agentpb.StackKitCommand{CommandId: "unit-1", HostTarget: unit, HostAction: "start",
+			Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION})
+		if err == nil {
+			t.Fatalf("%s ran without a proof", unit)
+		}
+		var refusal *hostOperationRefusal
+		if errors.As(err, &refusal) {
+			return refusal.code
+		}
+		if !strings.Contains(err.Error(), "proof") {
+			t.Fatalf("%s: %v", unit, err)
+		}
+		return ""
+	}
+	ran := `{"UNIT":"app@one.service"}` + "\n"
+	for name, c := range map[string]struct{ unit, show, journal, code string }{
+		"running":                 {"app@one.service", show("app@one.service", "active", ""), "", ""},
+		"failed":                  {"app@one.service", show("app@one.service", "failed", ""), "", ""},
+		"stopped, ran before":     {"app@one.service", show("app@one.service", "inactive", ""), ran, ""},
+		"stopped, enabled":        {"app@one.service", show("app@one.service", "inactive", "WantedBy=multi-user.target\n"), "", ""},
+		"made up":                 {"app@one.service", show("app@one.service", "inactive", "WantedBy=\nRequiredBy=\n"), "", hostCodeUnitInstance},
+		"no journal":              {"app@one.service", show("app@one.service", "inactive", ""), "-- No entries --\n", hostCodeUnitInstance},
+		"plain, never ran":        {"app.service", show("app.service", "inactive", ""), "", ""},
+		"escaped":                 {`a\x2db.service`, show(`a\x2db.service`, "inactive", ""), "", ""},
+		"quoted protected alias":  {`a\x2db.service`, show(`a\x2db.service`, "active", "Names=\"a\\\\x2db.service\" docker.service\n"), "", hostCodeUnitProtected},
+		"quoted protected parent": {`a\x2db.service`, show(`a\x2db.service`, "active", "RequiredBy=\"docker\\\\x2dx.service\"\n"), "", hostCodeUnitProtected},
+		"protected instance":      {"sshd@one.service", show("sshd@one.service", "active", ""), "", hostCodeUnitProtected},
+	} {
+		argv := fakeSystemd(t, c.show, c.journal, "")
+		if got := act(c.unit); got != c.code {
+			t.Errorf("%s: %q, want %q", name, got, c.code)
+		}
+		if name == "stopped, ran before" {
+			if want := "--lines=1 --no-pager --output=json --output-fields=UNIT _PID=1 MESSAGE_ID=" + journalUnitStarted + " MESSAGE_ID=" + journalUnitStopped + " UNIT=app@one.service\n"; argv() != want {
+				t.Errorf("argv %q", argv())
+			}
+		}
+	}
+}

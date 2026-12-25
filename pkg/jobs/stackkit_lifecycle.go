@@ -369,6 +369,10 @@ type StackKitLifecycleRequest struct {
 	// ScheduledRestoreCheck marks the restore_drill Homelab repeats by itself
 	// (Orchestrator.StartRestoreCheck). It is not an operator input.
 	ScheduledRestoreCheck bool
+	// RestoreCheckRequestedBy is who asked for such a test between two of the
+	// schedule: person:<owner>, agent_instance:<id> or delegated:<owner>. It is a
+	// record in the job, decides nothing and is not an operator input.
+	RestoreCheckRequestedBy string
 	// RestoreOperationID names the restore operation backup_restore_abandon closes.
 	RestoreOperationID string
 	// HomeReach is where the applications of the home open after a
@@ -580,6 +584,12 @@ type StackKitLifecycleConfig struct {
 	// saved it itself, and without a hash the newest saved one that names the
 	// home's sign-in key. Nil recognizes none.
 	SavedSpec func(context.Context, StackKitLifecycleRequest, string) ([]byte, error)
+	// SavedSetupAtAddress reports whether the document a node holds is a setup
+	// this homelab saved, at the home's address: a rollout binds the address and
+	// the additional domains after the setup was saved, and an update on the
+	// server can have opened its applications away from home. The sign-in key has
+	// to be the one known here, if any is. Nil recognizes none.
+	SavedSetupAtAddress func(context.Context, StackKitLifecycleRequest, []byte) (bool, error)
 	// PrivilegedRouteSettlements holds the owner's choice while its rollout
 	// runs. Nil refuses every settlement.
 	PrivilegedRouteSettlements PrivilegedRouteSettlements

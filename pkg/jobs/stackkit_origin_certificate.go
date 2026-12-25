@@ -149,7 +149,7 @@ func (m *managedOriginCertificate) run(ctx context.Context, sender StackKitComma
 	if err != nil {
 		return nil, &OriginCertificateError{Stage: "capability", Err: err}
 	}
-	return rotateManagedOriginCertificate(ctx, dispatcher, m.service, jobID, m.hosts, true)
+	return rotateManagedOriginCertificate(ctx, dispatcher, m.service, jobID, m.hosts, false)
 }
 
 // rotateManagedOriginCertificate requests a CSR from the node, has Cloudflare

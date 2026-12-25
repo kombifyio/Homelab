@@ -345,6 +345,150 @@ func SameSetupBesidesRouteAddresses(candidate, server map[string]any) bool {
 	return sameBesidesRouteAddressDefaults("", stripRouteAddressesAndSignInKey(candidate), stripRouteAddressesAndSignInKey(server))
 }
 
+// SavedSetupAt returns the saved setup at the address server names, or nil when
+// a rollout of saved cannot have led there. A saved setup names that address
+// itself, or still the shared kombify.me: then a rollout bound it to the home's
+// own zone as StackKits BindZone does, where every public route answers as its
+// service.
+func SavedSetupAt(saved, server map[string]any) map[string]any {
+	from, to := domainBaseOf(saved), domainBaseOf(server)
+	if from == "" || to == "" {
+		return nil
+	}
+	out, _ := cloneSpecValue(saved).(map[string]any)
+	if from == to {
+		return out
+	}
+	zone, ownZone := strings.CutSuffix(to, "."+platformAddressBase)
+	if from != platformAddressBase || !ownZone || zone == "" || strings.Contains(zone, ".") {
+		return nil
+	}
+	out["network"].(map[string]any)["domain"].(map[string]any)["base"] = to
+	routes, _ := out["routes"].(map[string]any)
+	for _, raw := range routes {
+		route, _ := raw.(map[string]any)
+		if route["exposure"] != "public" {
+			continue
+		}
+		service, _ := route["serviceRef"].(string)
+		route["host"] = service + "." + to
+		addresses, _ := route["addresses"].([]any)
+		for _, raw := range addresses {
+			if address, _ := raw.(map[string]any); address["primary"] == true {
+				address["host"] = route["host"]
+			}
+		}
+	}
+	return out
+}
+
+// SameSetupOnServer reports whether server holds exactly the saved setup, which
+// SavedSetupAt brought to its address. Every address of every route counts, and
+// so does a sign-in key the saved setup names; one it does not name is the
+// server's to pin. Only what the server's own StackKits writes may differ: the
+// CUE defaults of sameBesidesRouteAddressDefaults, the generation target and an
+// update that opened the applications away from home (withServedAwayFromHome).
+func SameSetupOnServer(saved, server map[string]any) bool {
+	if saved == nil || server == nil {
+		return false
+	}
+	key, _ := signInOf(saved)
+	if serverKey, _ := signInOf(server); key != "" && key != serverKey {
+		return false
+	}
+	mine, theirs := withServedAwayFromHome(saved, server), cloneSpecValue(server).(map[string]any)
+	for _, spec := range []map[string]any{mine, theirs} {
+		if generation, _ := spec["generation"].(map[string]any); generation != nil {
+			delete(generation, "target")
+		}
+		if identity, _ := spec["identity"].(map[string]any); identity != nil {
+			if delete(identity, "signInOwnerKey"); len(identity) == 0 {
+				delete(spec, "identity")
+			}
+		}
+	}
+	return sameBesidesRouteAddressDefaults("", mine, theirs)
+}
+
+// withServedAwayFromHome returns the saved setup with what StackKits
+// ServeAwayFromHome wrote into it on the server. That happens once, to a home
+// that did not say anything about its remote reach: it gets the capability, the
+// vault rule its kit wrote for a home nobody reaches becomes the one the kit
+// writes today, and the home routes under an open rule answer away from home.
+// What the server kept at home stays as saved, because the owner may have
+// decided so there. Nothing else of a route, a rule or a capability changes.
+func withServedAwayFromHome(saved, server map[string]any) map[string]any {
+	out, _ := cloneSpecValue(saved).(map[string]any)
+	kit, _ := out["kit"].(map[string]any)
+	placement, _ := out["placement"].(map[string]any)
+	capabilities, _ := out["capabilities"].(map[string]any)
+	enabled, _ := capabilities["enable"].([]any)
+	disabled, _ := capabilities["disable"].([]any)
+	serverCapabilities, _ := server["capabilities"].(map[string]any)
+	serverEnabled, _ := serverCapabilities["enable"].([]any)
+	if kit["slug"] != KitSlugBasement && kit["slug"] != KitSlugModern || placement["mode"] == "local-only" ||
+		slices.Contains(enabled, any(privateRemoteAccessCapability)) || slices.Contains(disabled, any(privateRemoteAccessCapability)) ||
+		!slices.Contains(serverEnabled, any(privateRemoteAccessCapability)) {
+		return out
+	}
+	if capabilities == nil {
+		capabilities = map[string]any{}
+		out["capabilities"] = capabilities
+	}
+	capabilities["enable"] = append(slices.Clone(enabled), privateRemoteAccessCapability)
+	policies, _ := out["access"].(map[string]any)
+	serverPolicies, _ := server["access"].(map[string]any)
+	for ref, raw := range policies {
+		policy, _ := raw.(map[string]any)
+		held, _ := serverPolicies[ref].(map[string]any)
+		if held["exposure"] == AccessModeRemotePrivate && isHomeOnlyVaultDefault(policy) {
+			policies[ref] = map[string]any{
+				"exposure": AccessModeRemotePrivate, "privilege": "vault", "authentication": "human+device",
+				"enrolledDeviceRequired": true, "ownerStepUpRequired": true, "ownerRemoteOptIn": true, "appAccessAway": false,
+			}
+		}
+	}
+	routes, _ := out["routes"].(map[string]any)
+	serverRoutes, _ := server["routes"].(map[string]any)
+	for ref, raw := range routes {
+		route, _ := raw.(map[string]any)
+		held, _ := serverRoutes[ref].(map[string]any)
+		policyRef, _ := route["accessPolicyRef"].(string)
+		policy, _ := policies[policyRef].(map[string]any)
+		if route["exposure"] == "local" && held["exposure"] == AccessModeRemotePrivate && policy["exposure"] == AccessModeRemotePrivate {
+			route["exposure"] = AccessModeRemotePrivate
+		}
+	}
+	return out
+}
+
+// isHomeOnlyVaultDefault reports the vault rule a kit wrote for a home nobody
+// reaches from outside, with no field somebody set differently.
+func isHomeOnlyVaultDefault(policy map[string]any) bool {
+	written := map[string]any{
+		"exposure": "local-only", "privilege": "vault", "authentication": "human+device",
+		"enrolledDeviceRequired": true, "ownerStepUpRequired": true, "ownerRemoteOptIn": false, "appAccessAway": false,
+	}
+	for field, value := range policy {
+		if expected, known := written[field]; !known || value != expected {
+			return false
+		}
+	}
+	return policy["exposure"] != nil && policy["privilege"] != nil && policy["authentication"] != nil
+}
+
+// SameDomain reports whether two setups name the same address of the home.
+func SameDomain(one, other map[string]any) bool {
+	base := domainBaseOf(one)
+	return base != "" && base == domainBaseOf(other)
+}
+
+// SignInKeyOf is the sign-in key a setup names, or "".
+func SignInKeyOf(spec map[string]any) string {
+	key, _ := signInOf(spec)
+	return key
+}
+
 func stripRouteAddressesAndSignInKey(spec map[string]any) map[string]any {
 	out, _ := cloneSpecValue(spec).(map[string]any)
 	if out == nil {

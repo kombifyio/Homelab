@@ -2632,6 +2632,13 @@ func TestAgentActionsOffRefusesAgentChangesOnly(t *testing.T) {
 	through("off, restore point by the person", rest(&person, http.MethodPost, restorePoint, ""), true)
 	through("off, restore point read, MCP", tool("get_server_restore_point", map[string]any{"server_id": "server-1"}), true)
 	through("off, restore point read, REST", rest(&agent, http.MethodGet, restorePoint, ""), true)
+	// So is a restore drill, although it leaves live data alone.
+	const restoreDrill = "/api/v1/servers/server-1/restore-drill"
+	through("off, restore drill, MCP", tool("run_server_restore_drill", map[string]any{"server_id": "server-1"}), false)
+	through("off, restore drill, REST", rest(&agent, http.MethodPost, restoreDrill, ""), false)
+	through("off, restore drill elsewhere", tool("run_server_restore_drill", map[string]any{"server_id": "server-2"}), true)
+	through("off, restore drill by the person", rest(&person, http.MethodPost, restoreDrill, ""), true)
+	through("off, restore drill read, MCP", tool("get_server_restore_drill", map[string]any{"server_id": "server-1"}), true)
 	through("off, deploy of its home", tool("deploy_stack", map[string]any{"stack_id": "stack-1"}), false)
 	through("off, service", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-1/actions", `{"action":"restart"}`), false)
 	through("off, service elsewhere", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-2/actions", `{"action":"restart"}`), true)
@@ -3307,5 +3314,86 @@ func TestServerHomeAddressHomeOnlyChecksPendingStateBeforeWithdraw(t *testing.T)
 	}
 	if !slices.Equal(order, []string{"pending_home_only", "status", "withdraw"}) {
 		t.Fatalf("home_only call order = %v, want [pending_home_only status withdraw]", order)
+	}
+}
+
+// Item 1 (platform-7rni.10.101.10): agent SSH receipts older than 1,000 newer
+// stack jobs — or beyond 1,000 SSH receipts — stay visible and scoped to the
+// requested server_id with exact total_items / total_pages.
+func TestListJobsPaginatesAgentSSHReceiptsBeyondWindow(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{
+		ID: "stack-ssh", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "Home", Status: "running",
+	}); err != nil {
+		t.Fatalf("CreateStack: %v", err)
+	}
+	// Seed 25 SSH receipts for srv-1, 30 SSH receipts for srv-2, then 1,050 newer non-SSH jobs.
+	for i := range 25 {
+		if _, err := store.CreateJob(ctx, controlplane.UpsertJobRequest{
+			ID: fmt.Sprintf("ssh-srv1-%04d", i), TenantID: "tenant-1", StackID: "stack-ssh",
+			Type: agentSSHJobType, State: "completed",
+			Result: map[string]any{"server_id": "srv-1", "command": fmt.Sprintf("echo srv1-%d", i), "outcome": "succeeded"},
+		}); err != nil {
+			t.Fatalf("CreateJob ssh-srv1-%d: %v", i, err)
+		}
+	}
+	for i := range 30 {
+		if _, err := store.CreateJob(ctx, controlplane.UpsertJobRequest{
+			ID: fmt.Sprintf("ssh-srv2-%04d", i), TenantID: "tenant-1", StackID: "stack-ssh",
+			Type: agentSSHJobType, State: "completed",
+			Result: map[string]any{"server_id": "srv-2", "command": fmt.Sprintf("echo srv2-%d", i), "outcome": "succeeded"},
+		}); err != nil {
+			t.Fatalf("CreateJob ssh-srv2-%d: %v", i, err)
+		}
+	}
+	for i := range 1050 {
+		if _, err := store.CreateJob(ctx, controlplane.UpsertJobRequest{
+			ID: fmt.Sprintf("drift-%04d", i), TenantID: "tenant-1", StackID: "stack-ssh",
+			Type: "drift_check", State: "completed",
+		}); err != nil {
+			t.Fatalf("CreateJob drift-%d: %v", i, err)
+		}
+	}
+
+	router := httpx.NewRouter()
+	router.BindFunc(middleware.EdgeIdentityMiddlewareWithConfig(middleware.EdgeIdentityConfig{
+		Mode: config.ModeSaaS, EdgeAuthSecret: terminalEdgeSecret,
+	}))
+	RegisterJobsSSERoutes(router, JobRouteStores{Stacks: store, Jobs: store})
+
+	getPage := func(page int) jobListPayload {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/jobs?stack_id=stack-ssh&type=agent-terminal.ssh&server_id=srv-1&page=%d&per_page=10", page), nil)
+		signEdge(t, req, personAt(time.Now().UTC()))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET page %d = %d: %s", page, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data jobListPayload `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode page %d: %v", page, err)
+		}
+		return env.Data
+	}
+
+	p1 := getPage(1)
+	if p1.TotalItems != 25 || p1.TotalPages != 3 || len(p1.Items) != 10 {
+		t.Fatalf("page 1 = total=%d pages=%d len=%d, want 25/3/10", p1.TotalItems, p1.TotalPages, len(p1.Items))
+	}
+	p3 := getPage(3)
+	if p3.TotalItems != 25 || p3.TotalPages != 3 || len(p3.Items) != 5 {
+		t.Fatalf("page 3 = total=%d pages=%d len=%d, want 25/3/5", p3.TotalItems, p3.TotalPages, len(p3.Items))
+	}
+	if p3.Items[4]["id"] != "ssh-srv1-0000" {
+		t.Fatalf("oldest receipt = %v, want ssh-srv1-0000", p3.Items[4]["id"])
+	}
+	for _, item := range append(p1.Items, p3.Items...) {
+		res, _ := item["result"].(map[string]any)
+		if res["server_id"] != "srv-1" {
+			t.Fatalf("leaked foreign server receipt: %v", res)
+		}
 	}
 }

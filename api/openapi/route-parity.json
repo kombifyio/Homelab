@@ -161,6 +161,47 @@
       "schemaPath": [
         "ServerRestorePointAccepted"
       ]
+    },
+    {
+      "go": "internal/routes/server_restore_point.go",
+      "struct": "agentRestorePointRequirement",
+      "schemaPath": [
+        "ServerMaintenanceImpact",
+        "properties",
+        "agent_restore_point"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_drill.go",
+      "struct": "serverRestoreDrill",
+      "schemaPath": [
+        "ServerRestoreDrill"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_drill.go",
+      "struct": "serverRestoreDrillRun",
+      "schemaPath": [
+        "ServerRestoreDrill",
+        "properties",
+        "last"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_drill.go",
+      "struct": "serverRestoreDrillCan",
+      "schemaPath": [
+        "ServerRestoreDrill",
+        "properties",
+        "run"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_drill.go",
+      "struct": "serverRestoreDrillAccepted",
+      "schemaPath": [
+        "ServerRestoreDrillAccepted"
+      ]
     }
   ],
   "undocumentedRoutes": [

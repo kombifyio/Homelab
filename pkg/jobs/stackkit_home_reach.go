@@ -184,7 +184,8 @@ func (r *homeReachRun) step(ctx context.Context, step string, save bool) (answer
 	show, until := serverWaitFrom(ctx), time.Now().Add(stackKitServerBusyWait)
 	for attempt := 1; ; attempt++ {
 		answer, reason, err = r.stepOnce(ctx, fmt.Sprintf("%s-reach-%s-%d", r.job.ID, step, attempt), step, save)
-		if err != nil || answer.Reason != stackkitcommand.HomeReachReasonServerBusy || time.Now().Add(stackKitServerBusyPoll).After(until) {
+		busy := answer.Reason == stackkitcommand.HomeReachReasonServerBusy || answer.Reason == stackkitcommand.HomeReachReasonLocalBackup
+		if err != nil || !busy || time.Now().Add(stackKitServerBusyPoll).After(until) {
 			break
 		}
 		show(true)

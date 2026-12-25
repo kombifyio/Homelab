@@ -219,3 +219,49 @@ func TestParseSSHApplyEvidenceCountsOnlyAProvenRepairLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeReachFailureNamesLocalBackupRunning(t *testing.T) {
+	state, reason := HomeReachFailure(HomeReachAway, "acquire exclusive lifecycle mutation lock: a local backup is running (confinedfs output lock busy)", "lab.home")
+	if state != HomeReachStateNotChanged || reason != HomeReachReasonLocalBackup {
+		t.Fatalf("local backup lock -> (%q, %q), want (%q, %q)", state, reason, HomeReachStateNotChanged, HomeReachReasonLocalBackup)
+	}
+	if !ValidHomeReachReason(HomeReachReasonLocalBackup) {
+		t.Fatalf("HomeReachReasonLocalBackup must be valid")
+	}
+	state, reason = HomeReachFailure(HomeReachAway, "acquire exclusive lifecycle mutation lock: confinedfs output lock busy", "lab.home")
+	if state != HomeReachStateNotChanged || reason != HomeReachReasonServerBusy {
+		t.Fatalf("generic lock busy -> (%q, %q), want (%q, %q)", state, reason, HomeReachStateNotChanged, HomeReachReasonServerBusy)
+	}
+}
+
+// A unit name systemd itself allows is admitted, instances and escapes too,
+// and nothing that systemctl could read as an option, a path or a second word.
+// Every instance of a protected template stays protected.
+func TestHostUnitNames(t *testing.T) {
+	for _, unit := range []string{"app@one.service", "app@.service", "a:b.service", `mnt-data\x2dhome.service`, `app@dev-disk\x2dby.service`, "a" + strings.Repeat("b", 118) + ".service"} {
+		if !ValidHostUnit(unit) || ProtectedHostUnit(unit) {
+			t.Errorf("%s: valid %v, protected %v", unit, ValidHostUnit(unit), ProtectedHostUnit(unit))
+		}
+	}
+	for _, unit := range []string{"", "-app@one.service", "--now.service", "@one.service", ":a.service", `\x2dapp.service`, "app@../one.service", "app@a/b.service",
+		"app@a b.service", "app@a\tb.service", "app@a\n.service", `app\one.service`, `app\x2.service`, `app\x2D.service`, `app\.service`, "app@one.socket", "app@one",
+		"app@one.service\n", "app@*.service", "app@$(id).service", "a" + strings.Repeat("b", 119) + ".service", "a" + strings.Repeat(`\x2d`, 40) + ".service"} {
+		if ValidHostUnit(unit) {
+			t.Errorf("%q admitted", unit)
+		}
+	}
+	for _, unit := range []string{"sshd@10.0.0.1:22.service", "ssh@a.service", "docker@x.service", "docker:x.service", `docker\x2dx.service`, "getty@tty1.service",
+		"serial-getty@ttyS0.service", "wg-quick@wg0.service", "user@1000.service", "systemd-fsck@dev.service", "homelab-guard-executor@1.service"} {
+		if !ValidHostUnit(unit) || !ProtectedHostUnit(unit) {
+			t.Errorf("%s: valid %v, protected %v", unit, ValidHostUnit(unit), ProtectedHostUnit(unit))
+		}
+	}
+	required := func(operation agentpb.StackKitOperation, target string) bool {
+		return slices.Contains(RequiredAgentCapabilities(&agentpb.StackKitCommand{Operation: operation, HostTarget: target}), HostUnitNamesCapability)
+	}
+	action, journal := agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION, agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL
+	if required(action, "nginx.service") || !required(action, "app@1.service") || !required(action, "a:b.service") || !required(action, `a\x2db.service`) ||
+		required(journal, "app@1.service") || !required(journal, `a\x2db.service`) || !slices.Contains(ObservedStackKitCapabilities, HostUnitNamesCapability) {
+		t.Error("an earlier Guard is not told apart")
+	}
+}

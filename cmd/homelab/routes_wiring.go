@@ -562,6 +562,16 @@ func restorePointRouteConfig(deps routeDeps, stacks controlplane.StackStore, act
 	return cfg
 }
 
+// restoreDrillRouteConfig wires the restore test of a server on request: the one
+// Homelab repeats by itself. An installation that cannot run it answers so.
+func restoreDrillRouteConfig(deps routeDeps, actionCards *routes.ServiceActionCards) *routes.ServerRestoreDrillRouteConfig {
+	cfg := &routes.ServerRestoreDrillRouteConfig{ActionCards: actionCards}
+	if deps.restoreChecks != nil {
+		cfg.Drills = deps.restoreChecks
+	}
+	return cfg
+}
+
 // homeReachRouteConfig wires the switch of a running home between "only at home"
 // and its own address. Without a typed command channel it returns nil and the
 // routes stay unregistered.
@@ -792,6 +802,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		// The newest restore point is read from the Guard posture; making one
 		// is the governed run-backup card of the managed service actions.
 		RestorePoints: restorePointRouteConfig(deps, stackStores.Stacks, actionCards),
+		RestoreDrills: restoreDrillRouteConfig(deps, actionCards),
 		HomeAddress:   homeAddressRouteConfig(deps, workerStore, stackStores.Stacks),
 		HomeReach:     homeReachRouteConfig(deps, workerStore, stackStores),
 		// The dispatcher runs `stackkit host` on agents that advertise

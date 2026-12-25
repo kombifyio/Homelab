@@ -4,6 +4,7 @@
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
   import { tr } from "#lib/i18n.svelte.js";
   import type { HomelabServerSelection } from "#lib/creation/homelab-servers.js";
+  import { normalizeRunKitSlug } from "#lib/wizard/wizardRunRequest.js";
 
   interface Props {
     config: StackConfig;
@@ -20,8 +21,10 @@
       title: useCaseTitle(goal),
     })),
   );
+  // The kit the person chose names the overview; the recommendation only
+  // stands in while none is chosen (a chosen Basement Kit read "Cloud Kit").
   const kitLabel = $derived(
-    (recommendedStackKit || config.kit || "StackKit")
+    (normalizeRunKitSlug(config) || recommendedStackKit || "StackKit")
       .split("-")
       .filter(Boolean)
       .map((part) => part[0]?.toUpperCase() + part.slice(1))

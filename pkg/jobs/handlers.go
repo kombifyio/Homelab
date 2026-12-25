@@ -167,6 +167,8 @@ type ProvisionConfig struct {
 	PendingHomeAddress PendingHomeAddressStore
 	// AddressRelease gives a destroyed home's own kombify.me address up.
 	AddressRelease AddressRelease
+	// AddressKeep records the address a removal leaves to a detached home.
+	AddressKeep AddressKeeper
 	// OriginCertificates issues the managed kombify.me origin certificate of a
 	// rollout (ADR-0047) and revokes it when the stack is destroyed. Nil when
 	// custody is not configured; a managed kombify.me rollout then fails closed.
@@ -764,7 +766,24 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 			return wrapProvisionCause(StepFinalize, err,
 				"Could not remove this stack's kombify.me addresses. The decommission stays incomplete so no address keeps routing to a released server; retry the destroy.")
 		}
-		if cfg.AddressRelease != nil {
+		disconnectedHome, err := removesDisconnectedHome(job)
+		if err != nil {
+			return wrapProvisionCause(StepFinalize, fmt.Errorf("offline removal evidence invalid: %w", err),
+				"The home's address was not given up because the offline removal confirmation could not be verified.")
+		}
+		if disconnectedHome && job.Snapshot().Payload[ReleaseAddressPayloadField] != true {
+			if cfg.AddressKeep != nil {
+				snapshot := job.Snapshot()
+				kept, err := cfg.AddressKeep(ctx, managedRuntimeTenantIDFromSnapshot(snapshot, nil), managedRuntimeOwnerIDFromSnapshot(snapshot, nil), snapshot.TargetID)
+				if err != nil {
+					return wrapProvisionCause(StepFinalize, err,
+						"Could not record the kombify.me address this home keeps. Nothing was removed; retry the removal.")
+				}
+				if kept {
+					job.mutateResult(func(result map[string]interface{}) { result[HomeAddressKeptResultField] = true })
+				}
+			}
+		} else if cfg.AddressRelease != nil {
 			snapshot := job.Snapshot()
 			if err := cfg.AddressRelease(ctx, managedRuntimeTenantIDFromSnapshot(snapshot, nil), managedRuntimeOwnerIDFromSnapshot(snapshot, nil), snapshot.TargetID); err != nil {
 				return wrapProvisionCause(StepFinalize, err,
@@ -919,6 +938,9 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 			doneMessage := "No workspace found, stack already destroyed"
 			if offlineRemoval {
 				doneMessage = "Stack removed; its server was confirmed gone"
+			}
+			if disconnectedHome {
+				doneMessage = "Stack removed; what runs on its disconnected server was left alone"
 			}
 			if noApplyRemoval && !offlineRemoval {
 				doneMessage = "Stack removed; nothing had been applied to its server"

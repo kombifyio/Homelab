@@ -37,6 +37,8 @@
     isModernDeployment,
     listKitDeployments,
     modernTeardownFromResult,
+    homeAddressKeptFromResult,
+    keptAddressFromDestroyError,
     offlineServersFromDestroyError,
     planOrphanCleanup,
     type KitDeployment,
@@ -289,6 +291,15 @@
   // Servers of the stack that stopped answering; the owner confirms them gone
   // in a second step, after the API asked for it.
   let offlineServers = $state<OfflineStackServer[]>([]);
+  // The owner detached every one of them: the homelab goes on there, and only
+  // its entry here is deleted.
+  const detachedHome = $derived(
+    offlineServers.length > 0 && offlineServers.every((server) => server.disconnected),
+  );
+  // The homelab goes on at a detached server and keeps its kombify.me address,
+  // unless the owner says that this server is gone as well.
+  let keptAddress = $state({ kept: false, releasable: false });
+  let releaseAddress = $state(false);
   // What the backend says the deletion does to the servers, after it refused
   // a deletion whose dialog said the opposite; null while the page's own
   // reading of the homelab stands.
@@ -300,6 +311,7 @@
   // The deletion waits for another operation of the homelab (a deploy) to end.
   let modernWaiting = $state(false);
   let modernTeardown = $state<ModernTeardownServer[]>([]);
+  let modernAddressKept = $state(false);
   let modernPoll: ReturnType<typeof setTimeout> | null = null;
   const modernStateLabels: Record<ModernTeardownStepState, () => string> = {
     pending: () => tr("ui.settings.modernDelete.state.pending"),
@@ -342,6 +354,10 @@
     return isManagedDeployment(deployment) ? "deleted" : "kept";
   }
   function deleteDescription(deployment: KitDeployment): string {
+    if (detachedHome)
+      return tr("ui.settings.serverDetachedBody", {
+        servers: offlineServers.map((server) => server.name).join(", "),
+      });
     if (serverDisposition(deployment) === "deleted")
       return tr("ui.settings.thisDecommissionsTheManagedRuntime");
     if (isModernDeployment(deployment)) return tr("ui.settings.deleteBody.modern");
@@ -487,6 +503,8 @@
     deleteConfirmName = "";
     deleteError = null;
     offlineServers = [];
+    keptAddress = { kept: false, releasable: false };
+    releaseAddress = false;
     correctedDisposition = null;
   }
 
@@ -510,6 +528,7 @@
     modernJobState = null;
     modernWaiting = false;
     modernTeardown = [];
+    modernAddressKept = false;
   }
 
   async function followModernDeletion(jobId: string, name: string) {
@@ -518,6 +537,7 @@
       const job = await getJob(jobId);
       if (modernJobId !== jobId) return;
       modernTeardown = modernTeardownFromResult(job.result);
+      modernAddressKept = homeAddressKeptFromResult(job.result);
       modernWaiting = job.wait_reason === "waiting_stack_execution";
       const state = (job.state ?? "").trim().toLowerCase();
       if (state === "completed") {
@@ -562,6 +582,7 @@
       } else {
         const accepted = await destroyStack(target.id, {
           confirmServerIds: offlineServers.map((server) => server.id),
+          releaseAddress: keptAddress.releasable && releaseAddress,
           serverDisposition: serverDisposition(target),
         });
         jobAccepted = Boolean(accepted?.job_id);
@@ -609,6 +630,7 @@
         // went silent after the first confirmation) and let the owner say they
         // are gone.
         offlineServers = gone;
+        keptAddress = keptAddressFromDestroyError(parsed.details);
         deleteError = null;
       } else {
         // A confirmed server that reported again is no longer offline: the
@@ -1192,19 +1214,51 @@
       </div>
     {/if}
 
+    {#if modernJobState === "completed" && modernAddressKept}
+      <p class="mb-4 text-sm text-muted-foreground" data-testid="settings-delete-address-kept">
+        {tr("ui.settings.serverDetachedAddressKept")}
+      </p>
+    {/if}
+
     {#if offlineServers.length > 0}
       <div
         class="mb-4 rounded-lg border border-border bg-muted/40 p-3"
         data-testid="settings-delete-offline-servers"
       >
         <p class="text-sm font-medium text-foreground">
-          {tr("ui.settings.serverGoneTitle")}
+          {detachedHome
+            ? tr("ui.settings.serverDetachedTitle")
+            : tr("ui.settings.serverGoneTitle")}
         </p>
-        <p class="mt-1 text-sm text-muted-foreground">
-          {tr("ui.settings.serverGoneBody", {
-            servers: offlineServers.map((server) => server.name).join(", "),
-          })}
-        </p>
+        {#if !detachedHome}
+          <p class="mt-1 text-sm text-muted-foreground">
+            {tr("ui.settings.serverGoneBody", {
+              servers: offlineServers.map((server) => server.name).join(", "),
+            })}
+          </p>
+        {/if}
+        {#if keptAddress.kept}
+          <p class="mt-1 text-sm text-muted-foreground" data-testid="settings-delete-address-kept">
+            {tr("ui.settings.serverDetachedAddressKept")}
+          </p>
+          {#if keptAddress.releasable}
+            <label class="mt-3 flex items-start gap-2 text-sm text-foreground">
+              <input
+                type="checkbox"
+                class="mt-0.5"
+                data-testid="settings-delete-release-address"
+                bind:checked={releaseAddress}
+                disabled={deletingDeployment}
+              />
+              <span>
+                {tr("ui.settings.serverDetachedReleaseAddress")}
+                <span class="block text-muted-foreground">
+                  {tr("ui.settings.serverDetachedReleaseAddressHint")}
+                </span>
+              </span>
+            </label>
+          {/if}
+        {/if}
       </div>
     {/if}
 
@@ -1232,7 +1286,7 @@
         >
           {deletingDeployment || modernJobState === "running"
             ? tr("ui.settings.deleting")
-            : offlineServers.length > 0
+            : offlineServers.length > 0 && !detachedHome
               ? tr("ui.settings.removeWithoutServer")
               : modernJobState === "failed"
                 ? tr("common.retry")

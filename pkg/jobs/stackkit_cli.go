@@ -3,10 +3,12 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -374,6 +376,15 @@ func prepareCanonicalStackKitCLI(
 		bindFlag = "--zone"
 	}
 	bindArgs := append(append([]string(nil), commonArgs...), "address", "bind", bindFlag, binding.Prefix, "--output", filepath.Base(boundSpecPath))
+	// An earlier rollout left its own bound document here. The setup may have
+	// changed since, and StackKits replaces a document only by its current hash.
+	boundHash, hashErr := currentBoundSpecHash(runCtx, binary, workDir, boundSpecPath)
+	if hashErr != nil {
+		return "", nil, managedAddressBinding{}, hashErr
+	}
+	if boundHash != "" {
+		bindArgs = append(bindArgs, "--expected-spec-hash", boundHash)
+	}
 	bindCommand := exec.CommandContext(runCtx, binary, bindArgs...) // #nosec G204 -- binary and fixed command contract come from the pinned release.
 	bindCommand.Dir = workDir
 	bindCommand.Env = firstPartyStackKitProcessEnv()
@@ -388,6 +399,39 @@ func prepareCanonicalStackKitCLI(
 		return "", nil, managedAddressBinding{}, err
 	}
 	return boundSpecPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(boundSpecPath)}, binding, nil
+}
+
+// validatedSpecHashPattern reads the normalized hash of the document that
+// "stackkit validate" accepted.
+var validatedSpecHashPattern = regexp.MustCompile(`\(spec (sha256:[a-f0-9]{64})\)`)
+
+// currentBoundSpecHash is the normalized hash of the bound document an earlier
+// rollout left in the renderer workspace, or "" when there is none. Homelab
+// alone writes that working copy. StackKits compares the hash again when it
+// replaces the file, so a document that changes in between is still refused.
+func currentBoundSpecHash(ctx context.Context, binary, workDir, boundSpecPath string) (string, error) {
+	info, err := os.Lstat(boundSpecPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect the earlier bound StackSpec: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("the earlier bound StackSpec is not a regular file")
+	}
+	command := exec.CommandContext(ctx, binary, "--no-log", "--chdir", workDir, "--spec", filepath.Base(boundSpecPath), "validate") // #nosec G204 -- binary and fixed command contract come from the pinned release.
+	command.Dir = workDir
+	command.Env = firstPartyStackKitProcessEnv()
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("StackKits CLI cannot validate the earlier bound StackSpec: %w: %s", err, tailText(string(output), 4000))
+	}
+	match := validatedSpecHashPattern.FindSubmatch(output)
+	if match == nil {
+		return "", errors.New("StackKits CLI names no spec hash for the earlier bound StackSpec")
+	}
+	return string(match[1]), nil
 }
 
 func applyAdditionalDomainsToSpecFile(specPath string, additionalDomains []string) error {

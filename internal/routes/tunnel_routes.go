@@ -178,9 +178,21 @@ func connectAddress(ctx context.Context, resolver *tunnel.RegistryURLResolver) (
 	return url, err
 }
 
+const (
+	// installCommandAgentGuidance is the answer to an agent, which gets no
+	// command: the command carries the pairing token.
+	installCommandAgentGuidance = "No install command was prepared, because it carries a one-time pairing token. The person opens " +
+		"Connect server in Homelab (/servers/connect) with their own sign-in and runs the command shown there on the server."
+	// guardReinstallAgentGuidance is that answer for mode reinstall-guard. The
+	// person's own page offers the command only while the Guard needs it.
+	guardReinstallAgentGuidance = "No reinstall command was prepared, because it carries a one-time pairing token. The person opens the " +
+		"server's page in its homelab with their own sign-in and chooses \"Get command\" under \"Reinstall the Guard\". " +
+		"Homelab offers it there while the server's Guard update state is reinstall_required."
+)
+
 // tunnelInstallCommand answers the install commands for a new server. A
-// caller that names no pairing token gets a fresh one minted for it, so an
-// agent never handles a token it did not receive from Homelab.
+// caller that names no pairing token gets a fresh one minted for it. An agent
+// gets no command and no token is minted for it (trust.CredentialWithheld).
 func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, pairing trust.RouteStores) error {
 	if e.Request.Method != http.MethodPost {
 		return httpx.MethodNotAllowed(e, e.Request.Method)
@@ -231,10 +243,12 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		}
 	}
 
+	withheld := trust.CredentialWithheld(ctx)
 	var minted *trust.MintedStackPairing
-	if req.Token == "" {
+	if req.Token == "" || withheld {
 		// No token is minted for a command that cannot be generated.
-		if _, err := resolver.GetRegistryURL(ctx); err != nil {
+		registryURL, err := resolver.GetRegistryURL(ctx)
+		if err != nil {
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, err.Error(), nil)
 		}
 		if pairing.Workers == nil {
@@ -245,6 +259,13 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		tenantID, err := tenantguard.TenantScope(requestExplicitTenantID(e), userID, "homelab.trust.pairing-tokens.create")
 		if err != nil {
 			return err
+		}
+		if withheld {
+			guidance := installCommandAgentGuidance
+			if reinstall {
+				guidance = guardReinstallAgentGuidance
+			}
+			return httpx.Success(e, http.StatusOK, map[string]any{"registry_url": registryURL, "guidance": guidance})
 		}
 		token, err := trust.MintStackPairingTokenOnly(ctx, pairing, tenantID, userID, nil, trust.PairingTokenParams{
 			Name:             tokenName,

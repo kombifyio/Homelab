@@ -301,3 +301,47 @@ func TestSpecPersister_SaveIntentBytes_Empty(t *testing.T) {
 		t.Fatal("expected error for empty intent data")
 	}
 }
+
+// A deployment prepares its documents in its own directory: a changed setup
+// never meets an earlier deployment's document, and a replay of the same
+// deployment never replaces its own.
+func TestDispatchDocumentsStayImmutable(t *testing.T) {
+	shared, err := NewSpecPersisterWithPath(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(dispatch, document string) (string, error) {
+		snapshot, err := shared.SaveStackSpecSnapshotForDispatch([]byte(document), dispatch)
+		if err != nil {
+			return "", err
+		}
+		workspace, err := NewSpecPersisterWithPath(filepath.Dir(snapshot))
+		if err != nil {
+			return "", err
+		}
+		return workspace.SaveBoundStackSpecSnapshotBytes([]byte(document))
+	}
+	first, err := prepare("job-1", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := prepare("job-2", "two")
+	if err != nil {
+		t.Fatalf("a changed setup in a new deployment: %v", err)
+	}
+	if held, err := os.ReadFile(first); err != nil || string(held) != "one" || first == second {
+		t.Fatalf("the earlier document = %q, %v", held, err)
+	}
+	if replay, err := prepare("job-2", "two"); err != nil || replay != second {
+		t.Fatalf("exact replay = %q, %v", replay, err)
+	}
+	if _, err := prepare("job-2", "one"); err == nil {
+		t.Fatal("a replay replaced its document")
+	}
+	if err := os.WriteFile(second, []byte("edited"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepare("job-2", "two"); err == nil {
+		t.Fatal("an edited document was accepted")
+	}
+}

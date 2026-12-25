@@ -7,12 +7,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifyme"
@@ -41,6 +43,15 @@ const (
 	// homeAddressNotPending refuses home_only when the stack is no longer
 	// awaiting initial post-boot kombify.me confirmation.
 	homeAddressNotPending = "home_address_not_pending"
+
+	// Closed backend-derived sign-in readiness states returned on
+	// GET/POST /api/v1/servers/{serverId}/home-address so the UI never has to
+	// probe DNS/HTTPS from the browser or treat missing state as open.
+	signInStateServed      = "served"
+	signInStateWaiting     = "waiting"
+	signInStateSettingUp   = "setting_up"
+	signInStateHomeOnly    = "home_only"
+	signInStateUnavailable = "unavailable"
 )
 
 // HomeAddressSteps runs one step on a node's agent (jobs.HomeAddressDispatcher).
@@ -79,6 +90,11 @@ type serverHomeAddressResponse struct {
 	// Email is where the mail went, KeyLabel the name the mail gives the home.
 	Email    string `json:"email,omitempty"`
 	KeyLabel string `json:"key_label,omitempty"`
+	// SignInState reports from backend state alone whether the home's sign-in
+	// host is ready to open: served, waiting, setting_up, home_only or unavailable.
+	SignInState  string `json:"sign_in_state,omitempty"`
+	SignInHost   string `json:"sign_in_host,omitempty"`
+	SignInReason string `json:"sign_in_reason,omitempty"`
 }
 
 type serverHomeAddressRequest struct {
@@ -122,14 +138,18 @@ func (h serverRuntimeHandlers) serverHomeAddress(e *httpx.Event) error {
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	if support != driveSupportAvailable {
-		return httpx.Success(e, http.StatusOK, serverHomeAddressResponse{ServerID: server.ID, Support: support})
+		resp := serverHomeAddressResponse{ServerID: server.ID, Support: support}
+		h.enrichHomeAddressSignIn(ctx, *server, &resp)
+		return httpx.Success(e, http.StatusOK, resp)
 	}
 	_ = httpx.ExtendWriteDeadline(e.Response, jobs.HomeAddressCommandTimeout)
 	answer, err := h.homeAddress.Steps.Status(ctx, driveTarget(*server))
 	if err != nil {
 		return writeHomeAddressError(e, err)
 	}
-	return httpx.Success(e, http.StatusOK, homeAddressResponse(server.ID, answer))
+	resp := homeAddressResponse(server.ID, answer)
+	h.enrichHomeAddressSignIn(ctx, *server, &resp)
+	return httpx.Success(e, http.StatusOK, resp)
 }
 
 // serverHomeAddressAction asks for, opens or gives back the home's address. It
@@ -244,7 +264,9 @@ func (h serverRuntimeHandlers) serverHomeAddressAction(e *httpx.Event) error {
 		return writeHomeAddressError(e, err)
 	}
 	slog.InfoContext(ctx, "server_home_address_changed", "server_id", server.ID, "action", request.Action, "state", answer.State, "reason_code", answer.Reason)
-	return httpx.Success(e, http.StatusOK, homeAddressResponse(server.ID, answer))
+	resp := homeAddressResponse(server.ID, answer)
+	h.enrichHomeAddressSignIn(ctx, *server, &resp)
+	return httpx.Success(e, http.StatusOK, resp)
 }
 
 // homeAddressOfStack is the address the homelab on this server was set up
@@ -274,6 +296,180 @@ func homeAddressResponse(serverID string, answer stackkitcommand.HomeAddress) se
 		ServerID: serverID, Support: driveSupportAvailable, State: answer.State, Reason: answer.Reason,
 		Address: answer.Domain, Email: answer.Email, KeyLabel: answer.KeyLabel,
 	}
+}
+
+// enrichHomeAddressSignIn populates SignInState, SignInHost and SignInReason
+// strictly from backend state (stack config, Guard worker metadata, reach view
+// and home-address status). It never probes DNS or HTTPS and fails closed
+// whenever the sign-in host is not confirmed served.
+func (h serverRuntimeHandlers) enrichHomeAddressSignIn(ctx context.Context, server controlplane.ServerRuntime, resp *serverHomeAddressResponse) {
+	if resp == nil {
+		return
+	}
+	stack, stackErr := h.homeAddressStack(ctx, server)
+	if stackErr != nil {
+		resp.SignInState = signInStateUnavailable
+		resp.SignInReason = "stack_unavailable"
+		return
+	}
+	var worker *controlplane.Worker
+	if h.homeAddress != nil && h.homeAddress.Workers != nil && strings.TrimSpace(server.WorkerID) != "" {
+		if w, err := h.homeAddress.Workers.GetWorker(ctx, server.TenantID, server.WorkerID); err == nil {
+			worker = w
+		}
+	}
+	hasHomeNames, workerDomain, workerSignInHost := workerSignInMetadata(worker)
+	resp.SignInHost = workerSignInHost
+
+	domain := ""
+	if stack != nil {
+		domain = strings.TrimSpace(jobs.StackDomainBase(stack.Config))
+	}
+	if domain == "" {
+		domain = workerDomain
+	}
+
+	// Local-only homes open on the LAN once Guard has observed home_names.
+	if hasHomeNames || (domain != "" && guardreach.IsLocalOnlyDomain(domain)) {
+		if hasHomeNames {
+			resp.SignInState = signInStateHomeOnly
+		} else {
+			resp.SignInState = signInStateSettingUp
+			resp.SignInReason = "home_names_pending"
+		}
+		return
+	}
+
+	if resp.Support == driveSupportOffline {
+		resp.SignInState = signInStateUnavailable
+		resp.SignInReason = resp.Support
+		return
+	}
+
+	isOwnPublicDomain := domain != "" && !isKombifyMeDomain(domain)
+	// Self-registered kombify.me status only governs kombify.me homes (or a
+	// server whose Steps.Status explicitly named a kombify.me address). An
+	// own-domain home on a self-hosted install reports support=available with
+	// state=none (or update_required on an older agent) and must use the
+	// own-domain readiness path instead of stalling in waiting/unavailable.
+	if !isOwnPublicDomain || strings.TrimSpace(resp.Address) != "" {
+		switch resp.Support {
+		case driveSupportAvailable:
+			if resp.State == stackkitcommand.HomeAddressOpen {
+				resp.SignInState = signInStateServed
+			} else if strings.TrimSpace(resp.Address) != "" {
+				resp.SignInState = signInStateWaiting
+				resp.SignInReason = resp.Reason
+			} else {
+				resp.SignInState = signInStateSettingUp
+				resp.SignInReason = resp.Reason
+			}
+			return
+		case driveSupportUpdateRequired:
+			resp.SignInState = signInStateUnavailable
+			resp.SignInReason = resp.Support
+			return
+		}
+	}
+
+	if stack == nil && domain == "" {
+		resp.SignInState = signInStateSettingUp
+		resp.SignInReason = "stack_pending"
+		return
+	}
+	if domain == "" || strings.EqualFold(domain, "sh.kombify.me") {
+		resp.SignInState = signInStateSettingUp
+		resp.SignInReason = "address_pending"
+		return
+	}
+	if isKombifyMeDomain(domain) {
+		if h.reach == nil || strings.TrimSpace(server.WorkerID) == "" {
+			resp.SignInState = signInStateSettingUp
+			resp.SignInReason = "reach_unconfigured"
+			return
+		}
+		rows, err := h.reach.ListByTenant(ctx, server.TenantID)
+		if err != nil {
+			resp.SignInState = signInStateUnavailable
+			resp.SignInReason = "reach_unavailable"
+			return
+		}
+		var view *guardreach.View
+		for _, row := range rows {
+			if row.WorkerID == server.WorkerID {
+				v := guardreach.ViewOf(row)
+				view = &v
+				break
+			}
+		}
+		if view == nil {
+			resp.SignInState = signInStateSettingUp
+			resp.SignInReason = "reach_pending"
+			return
+		}
+		if view.KombifyMe.State == string(guardreach.TargetRegistered) && view.Public.Enabled && view.Relay != nil && view.Relay.State == guardreach.RelayStateConnected {
+			resp.SignInState = signInStateServed
+			return
+		}
+		// Platform-held kombify.me homes have no manual "Open" button here;
+		// report setting_up so the UI waits cleanly without a dead-end prompt.
+		resp.SignInState = signInStateSettingUp
+		if view.KombifyMe.ReasonCode != "" {
+			resp.SignInReason = view.KombifyMe.ReasonCode
+		} else {
+			resp.SignInReason = "tunnel_not_open"
+		}
+		return
+	}
+	// Own public domain: served once the Guard is connected/degraded. Older or
+	// legacy-bearer Guards may omit sign_in_origin_url, so fall back to
+	// id.<domain> rather than locking own-domain owners out of passkey setup.
+	if serverConnectionUsable(server.ConnectionState) {
+		if resp.SignInHost == "" {
+			resp.SignInHost = "id." + domain
+		}
+		resp.SignInState = signInStateServed
+		return
+	}
+	resp.SignInState = signInStateSettingUp
+	resp.SignInReason = "sign_in_not_observed"
+}
+
+func isKombifyMeDomain(domain string) bool {
+	lower := strings.ToLower(strings.TrimSpace(domain))
+	return lower == "kombify.me" || strings.HasSuffix(lower, ".kombify.me")
+}
+
+func serverConnectionUsable(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "connected", "degraded":
+		return true
+	default:
+		return false
+	}
+}
+
+func workerSignInMetadata(worker *controlplane.Worker) (hasHomeNames bool, domain string, signInHost string) {
+	if worker == nil || worker.Resources == nil {
+		return false, "", ""
+	}
+	deployment := safeAnyMap(worker.Resources["deployment"])
+	if len(deployment) == 0 {
+		return false, "", ""
+	}
+	domain = strings.TrimSpace(stringFromAnyMap(deployment, "domain"))
+	if rawNames := safeAnyMap(deployment[homeNamesKey]); len(rawNames) > 0 {
+		hasHomeNames = true
+		signInHost = strings.TrimSpace(stringFromAnyMap(rawNames, "sign_in_host"))
+	}
+	if signInHost == "" {
+		if rawOrigin := strings.TrimSpace(stringFromAnyMap(deployment, "sign_in_origin_url")); rawOrigin != "" {
+			if parsed, err := url.Parse(rawOrigin); err == nil && parsed.Hostname() != "" {
+				signInHost = parsed.Hostname()
+			}
+		}
+	}
+	return hasHomeNames, domain, signInHost
 }
 
 func writeHomeAddressUnavailable(e *httpx.Event, err error) error {

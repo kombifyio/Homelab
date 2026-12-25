@@ -69,10 +69,15 @@ func proofFixtureFor(t *testing.T, primitiveID string) (context.Context, *agentp
 	return proofFixtureWith(t, primitiveID, false)
 }
 
+// hostFixtureRef is the reference the signed effect carries for an object.
+var hostFixtureRef = func(profile primitives.Profile, object string) string {
+	return primitives.Input(profile.HostInput(), object).OpaqueRef
+}
+
 // hostFixtureContainer and hostFixtureUnit are the fixture's host objects.
 const (
 	hostFixtureContainer = "plex"
-	hostFixtureUnit      = "plexmediaserver.service"
+	hostFixtureUnit      = `plex-media\x2dserver@one:1.service`
 )
 
 // adoptedContainer is the fixture's adopted application container id.
@@ -133,7 +138,7 @@ func proofFixtureWith(t *testing.T, primitiveID string, adopted bool) (context.C
 			object = hostFixtureUnit
 		}
 		cmd.LocalNodeRef, cmd.HostTarget, cmd.HostAction = "main", object, profile.HostAction
-		f.Inputs = append(f.Inputs, canonValue(t, effectInput{ID: profile.HostInput(), Type: "opaque-reference", OpaqueRef: map[string]string{"container": primitives.HostContainerPrefix, "unit": primitives.HostUnitPrefix}[profile.HostObject] + object}))
+		f.Inputs = append(f.Inputs, canonValue(t, effectInput{ID: profile.HostInput(), Type: "opaque-reference", OpaqueRef: hostFixtureRef(profile, object)}))
 	case "check-backup", "run-backup":
 		f.Target.SiteRef, f.Target.ModuleInstanceRef = id.ServerID, "backup."+id.StackID
 		f.Inputs = append(f.Inputs, canonValue(t, effectInput{ID: primitives.InputBackupContractRef, Type: "opaque-reference", OpaqueRef: primitives.BackupRefPrefix + id.StackID}))
@@ -250,6 +255,24 @@ func TestNodeProofClaimsAndExpiry(t *testing.T) {
 			}
 		}
 	}
+	// One unit has one reference: a signed effect that writes the same name raw,
+	// in another case or half-encoded binds no command.
+	written := hostFixtureRef
+	defer func() { hostFixtureRef = written }()
+	for name, ref := range map[string]string{
+		"encoded":     `object:unit/plex-media/5cx2dserver/40one/3a1.service`,
+		"raw":         `object:unit/plex-media\x2dserver@one:1.service`,
+		"upper case":  `object:unit/plex-media/5Cx2dserver/40one/3A1.service`,
+		"half":        `object:unit/plex-media/5cx2dserver@one/3a1.service`,
+		"other slash": `object:unit/plex-media/5cx2dserver/40one/3a1.service/2f`,
+	} {
+		hostFixtureRef = func(primitives.Profile, string) string { return ref }
+		hctx, hcmd, hpath, hnow := proofFixtureFor(t, "stop-host-unit")
+		if _, e := Verify(hctx, hcmd, hpath, hnow); (e == nil) != (name == "encoded") {
+			t.Fatalf("%s unit reference: %v", name, e)
+		}
+	}
+	hostFixtureRef = written
 	for _, id := range []string{"check-backup", "run-backup"} {
 		_, pcmd, ppath, pnow = proofFixtureFor(t, id)
 		if _, e := Verify(WithIdentity(context.Background(), Identity{TenantID: "tenant", OwnerID: "owner", ServerID: "server"}), pcmd, ppath, pnow); e == nil {

@@ -64,6 +64,8 @@ type restoreCheckServer struct {
 	// its photo libraries, which names the look that report repeats.
 	reportedAt sql.NullTime
 	photos     []byte
+	// newestBackupAt is the newest backup the Guard reported.
+	newestBackupAt sql.NullTime
 }
 
 // restoreCheckServersSQL lists the server of every set-up home whose restore
@@ -86,7 +88,8 @@ const restoreCheckServersSQL = `
 		(SELECT j.result_json -> $4::text FROM jobs j WHERE j.tenant_id = c.tenant_id AND j.id = c.job_id AND j.state = 'completed'
 			AND ` + controlplane.ScheduledRestoreCheckJobSQL + `),
 		g.backup_reported_at, CASE WHEN g.backup_status = 'observed' THEN g.backup_photo_evidence::text END,
-		` + controlplane.CloudServerUnconfirmedSQL + `, COALESCE(w.resources_json->>'` + controlplane.WorkerStackKitsInstalledResourceKey + `', '')
+		` + controlplane.CloudServerUnconfirmedSQL + `, COALESCE(w.resources_json->>'` + controlplane.WorkerStackKitsInstalledResourceKey + `', ''),
+		CASE WHEN g.backup_snapshot_state = 'recorded' THEN g.backup_last_snapshot_at END
 	FROM stacks s
 	JOIN servers v ON v.tenant_id = s.tenant_id AND v.stack_id = s.id AND v.decommissioned_at IS NULL
 		AND v.desired_state <> 'absent' AND v.lifecycle_state NOT IN ('decommissioning', 'decommissioned')
@@ -121,7 +124,7 @@ func restoreCheckServers(ctx context.Context, tx *sql.Tx, tenantID, stackID stri
 		if err := rows.Scan(&server.stackID, &server.nodeRef, &server.ownerID, &server.serverID, &server.agentID, &server.online, &server.restoring, &server.copying,
 			&server.maintained, &server.hasBackup, &server.observed, &server.passedAt, &server.host, &server.heardAt, &server.sourceAt, &server.diskAt,
 			&server.nextDue, &server.startedAt, &server.failedAt, &server.waitingCode, &server.waitingSince, &server.openLine,
-			&server.tested, &server.reportedAt, &server.photos, &server.unconfirmed, &server.stackKits); err != nil {
+			&server.tested, &server.reportedAt, &server.photos, &server.unconfirmed, &server.stackKits, &server.newestBackupAt); err != nil {
 			return nil, err
 		}
 		servers = append(servers, server)

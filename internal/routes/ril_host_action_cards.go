@@ -120,7 +120,7 @@ func (h *serviceRuntimeHandlers) deriveHostTarget(ctx context.Context, card acti
 	if !entitlementGateOrHosted(h.hostEligibility.Entitlements).SignedGrant(ctx, ServerMaintenanceEntitlement) {
 		return rilaction.TargetBinding{}, nil, fmt.Errorf("host operations need the %s entitlement", ServerMaintenanceEntitlement)
 	}
-	if err := h.hostEligible(ctx, server); err != nil {
+	if err := h.hostEligible(ctx, server, card.Profile, object); err != nil {
 		return rilaction.TargetBinding{}, nil, err
 	}
 	nodeRef, err := h.serviceActionNodeRef(ctx, card.TenantID, card.OwnerSubjectID, card.Template.StackID, server.WorkerID)
@@ -145,10 +145,11 @@ func (h *serviceRuntimeHandlers) admitHostTarget(ctx context.Context, card actio
 	if target.SiteRef != server.ID || target.RuntimeInstanceRef != server.WorkerID || target.ExecutionChannelRef != server.WorkerID {
 		return fmt.Errorf("runtime target is not this server's current worker")
 	}
-	if _, err := hostObject(card.Profile, primitives.InputValue(inputs, card.Profile.HostInput())); err != nil {
+	object, err := hostObject(card.Profile, primitives.InputValue(inputs, card.Profile.HostInput()))
+	if err != nil {
 		return err
 	}
-	if err := h.hostEligible(ctx, server); err != nil {
+	if err := h.hostEligible(ctx, server, card.Profile, object); err != nil {
 		return err
 	}
 	nodeRef, err := h.serviceActionNodeRef(ctx, card.TenantID, card.OwnerSubjectID, card.Template.StackID, server.WorkerID)
@@ -164,13 +165,15 @@ func (h *serviceRuntimeHandlers) admitHostTarget(ctx context.Context, card actio
 	return h.refuseExecutorBoundMaintenance(ctx, card.TenantID, server)
 }
 
-func (h *serviceRuntimeHandlers) hostEligible(ctx context.Context, server *controlplane.ServerRuntime) error {
-	reason, err := h.hostEligibility.Reason(ctx, *server, h.now().UTC(), stackkitcommand.HostOperateCapability)
-	if err != nil {
-		return fmt.Errorf("%w: host operation eligibility: %w", actions.ErrAdmissionUnavailable, err)
-	}
-	if reason != "" {
-		return fmt.Errorf("host operations are not available on this server: %s", reason)
+func (h *serviceRuntimeHandlers) hostEligible(ctx context.Context, server *controlplane.ServerRuntime, profile primitives.Profile, object string) error {
+	for _, capability := range stackkitcommand.HostActionCapabilities(object, profile.HostObject == "unit") {
+		reason, err := h.hostEligibility.Reason(ctx, *server, h.now().UTC(), capability)
+		if err != nil {
+			return fmt.Errorf("%w: host operation eligibility: %w", actions.ErrAdmissionUnavailable, err)
+		}
+		if reason != "" {
+			return fmt.Errorf("host operations are not available on this server: %s (%s)", reason, capability)
+		}
 	}
 	return nil
 }
@@ -227,6 +230,18 @@ func (h serverRuntimeHandlers) executeHostActionCard(e *httpx.Event, target *hos
 	card, err := cards.Authority.Get(ctx, target.tenantID, target.ownerID, identity.card)
 	switch {
 	case errors.Is(err, actions.ErrCardNotFound):
+		// The routes checked the server for host actions; a unit name an earlier
+		// Guard cannot read needs one more capability, and its own answer.
+		for _, capability := range stackkitcommand.HostActionCapabilities(object, profile.HostObject == "unit")[1:] {
+			reason, reasonErr := ops.hostOpsEligibility(ctx, server, h.now().UTC(), capability)
+			if reasonErr != nil {
+				return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Server host operations are unavailable", map[string]any{"reason_code": hostOpsReasonUnavailable})
+			}
+			if reason == hostOpsReasonCapabilityMissing {
+				return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server's Guard is too old to act on a unit whose name holds \"@\", \":\" or \"\\\". Update the Guard, then try again. Nothing was changed.",
+					map[string]any{"reason_code": reason, "capability": capability})
+			}
+		}
 		stack, stackErr := ops.stacks.GetStack(ctx, target.tenantID, server.StackID)
 		if stackErr != nil || stack == nil {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no stack to govern a host action", map[string]any{"reason_code": "host_action_stack_unavailable"})
@@ -312,7 +327,6 @@ const (
 	hostUndoReasonAlreadyUndone   = "host_action_already_undone"
 	hostUndoReasonStateUnrecorded = "host_action_state_not_recorded"
 	hostUndoReasonNotRestorable   = "host_action_state_not_restorable"
-	hostUndoReasonInstance        = "unit_instance_not_startable"
 	hostUndoReasonStateChanged    = "host_action_state_changed"
 	hostUndoReasonServerReplaced  = "host_action_server_replaced"
 	// hostObjectStateAbsent is the current state of a container that is gone.
@@ -450,11 +464,6 @@ func (h serverRuntimeHandlers) hostActionUndo(e *httpx.Event) error {
 	runsAfter, afterKnown := stackkitcommand.HostStateRuns(after)
 	if !beforeKnown || !afterKnown {
 		return refuse(hostUndoReasonNotRestorable, "Neither a start nor a stop restores the state before this action", map[string]any{"state_before": before, "state_after": after})
-	}
-	// The Guard starts a template instance only while it is up or failed. The
-	// recorded state already tells, before anything reaches the server.
-	if done.HostObject == "unit" && strings.Contains(object, "@") && ranBefore && after == "inactive" {
-		return refuse(hostUndoReasonInstance, "The server's Guard does not start a stopped template instance; a person can start it on the server", map[string]any{"state_after": after})
 	}
 	current, names, err := h.hostObjectState(ctx, target, done, object)
 	if err != nil {

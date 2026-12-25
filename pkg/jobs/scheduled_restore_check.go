@@ -17,6 +17,9 @@ const (
 	// ScheduledRestoreCheckKey marks a restore test Homelab started by itself in
 	// its job's payload.
 	ScheduledRestoreCheckKey = "scheduled_restore_check"
+	// restoreCheckRequestedByField names who asked for a test that the schedule
+	// did not start.
+	restoreCheckRequestedByField = "requested_by"
 	// RestoreCheckResultField is the account such a test gives of itself in its
 	// job's result: "status" is one of the states below, "code" says why it did
 	// not pass and "proof" names the receipt of one that did

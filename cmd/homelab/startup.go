@@ -26,6 +26,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 
 	"github.com/kombifyio/homelab/internal/appupdateauthority"
+	"github.com/kombifyio/homelab/internal/backupjobs"
 	"github.com/kombifyio/homelab/internal/frontend"
 	"github.com/kombifyio/homelab/internal/homerestore"
 	"github.com/kombifyio/homelab/internal/ionospooltunnel"
@@ -185,6 +186,9 @@ type routeDeps struct {
 	// homeRestore is the authority for homes that come back after their managed
 	// server is lost; nil on an installation without remote copies.
 	homeRestore *homerestore.Service
+	// restoreChecks repeats the restore test of every home and runs one on
+	// request; nil on an installation that cannot run it.
+	restoreChecks *backupjobs.RestoreChecker
 	// billingHoldSweep schedules the day-30 billing export expiry once the
 	// monthly-runtime service is composed; nil outside the hosted edition.
 	billingHoldSweep *billingHoldExpirySweep
@@ -641,6 +645,7 @@ func runHomelab(ctx context.Context) error {
 		secondaryExecution:      secondaryExecution,
 		transferRelay:           transferRelay,
 		billingHoldSweep:        newBillingHoldExpirySweep(v2Boot, log),
+		restoreChecks:           composeRestoreChecker(v2Boot, orch, monitorState.notifyOutbox, orchCfg.AdvancedIssuer != nil, log),
 	}
 
 	deps.wiki = newWikiReporting(deps)
@@ -689,8 +694,8 @@ func runHomelab(ctx context.Context) error {
 	if openDrills := composeOpenDrillCloser(v2Boot, orch, log); openDrills != nil {
 		handles.background.run(openDrills.Run)
 	}
-	if restoreChecks := composeRestoreChecker(v2Boot, orch, monitorState.notifyOutbox, orchCfg.AdvancedIssuer != nil, log); restoreChecks != nil {
-		handles.background.run(restoreChecks.Run)
+	if deps.restoreChecks != nil {
+		handles.background.run(deps.restoreChecks.Run)
 	}
 	if sweeper := bootLinkRenewalSweeper(v2Boot, orch, log); sweeper != nil {
 		handles.background.run(sweeper.Run)

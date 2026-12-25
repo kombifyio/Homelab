@@ -17,12 +17,12 @@ const (
 	// DefaultSweepInterval is how often the observation sweeper demotes stale
 	// Guard evidence and prunes outbox and inventory history.
 	DefaultSweepInterval = 30 * time.Second
-	// DefaultOutboxRetention bounds server_registry_outbox history. The future
-	// K6 central projector bootstraps via full aggregate resync, not by
+	// DefaultOutboxRetention bounds server_registry_outbox history. The
+	// platform projector republishes current aggregate state rather than
 	// replaying outbox history, so pruning unclaimed rows older than the
 	// retention window is safe (commitment recorded on bead
 	// kombify-Techstack-nzy1.1).
-	DefaultOutboxRetention = 30 * 24 * time.Hour
+	DefaultOutboxRetention = 7 * 24 * time.Hour
 
 	defaultSweepTenantPageSize   = 50
 	defaultSweepMaxTenantsPerRun = 500

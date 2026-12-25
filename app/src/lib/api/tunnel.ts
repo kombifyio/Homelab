@@ -77,8 +77,21 @@ export interface ServerConnection {
   address_missing?: boolean;
 }
 
+export type ServerLocationClass = "local" | "cloud";
+
 /** Prepare a connect-only pairing using the existing install-command authority. */
-export async function createServerConnection(): Promise<ServerConnection> {
-  const response = await fetchApi<ServerConnection>("/api/v1/tunnel/install-command", { method: "POST", body: JSON.stringify({ mode: "connect" }) });
+export async function createServerConnection(
+  environmentClass?: ServerLocationClass,
+): Promise<ServerConnection> {
+  const payload: { mode: "connect"; environment_class?: ServerLocationClass } = {
+    mode: "connect",
+  };
+  if (environmentClass) {
+    payload.environment_class = environmentClass;
+  }
+  const response = await fetchApi<ServerConnection>(
+    "/api/v1/tunnel/install-command",
+    { method: "POST", body: JSON.stringify(payload) },
+  );
   return response.data;
 }

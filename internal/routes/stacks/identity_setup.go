@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/routes/trust"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -406,8 +408,28 @@ func (h wizardRunHandlers) stackIdentityConfigured(ctx context.Context, request 
 	return false, nil
 }
 
+// agentGuidanceField names, in an answer to an agent, where the person gets
+// what the answer withholds.
+const agentGuidanceField = "guidance"
+
+const (
+	// ownerActivationAgentGuidance is the answer to an agent, which gets no
+	// sign-in link.
+	ownerActivationAgentGuidance = "No sign-in link was created. The person opens Sign-in in the Homelab settings " +
+		"(/settings?tab=homelab&kit_deployment_id=%s&step=login) with their own sign-in and chooses \"Set up my passkey\", " +
+		"or \"Create a fresh setup link\" when an earlier link has expired."
+
+	// householdInvitationPersonOnly refuses an agent's invitation: it admits
+	// another person to the home, which a person has to decide
+	// (D-2026-11-20-06), and owner_approved is only the caller's own word.
+	householdInvitationPersonOnly    = "household_invitation_owner_person_only"
+	householdInvitationAgentGuidance = "Nobody was invited. The person opens People in the Homelab settings " +
+		"(/settings?tab=homelab&kit_deployment_id=%s) with their own sign-in, chooses the apps for the planned person, " +
+		"prepares the access and copies the link for them there."
+)
+
 func (h wizardRunHandlers) issueOwnerActivation(e *httpx.Event) error {
-	request, _, err := h.authorizeIdentityStack(e, "homelab.stacks.identity.owner-activation")
+	request, stack, err := h.authorizeIdentityStack(e, "homelab.stacks.identity.owner-activation")
 	if err != nil {
 		return err
 	}
@@ -417,6 +439,18 @@ func (h wizardRunHandlers) issueOwnerActivation(e *httpx.Event) error {
 	}
 	if h.cfg.IdentityRuntime == nil {
 		return identityCapabilityUnavailable(e)
+	}
+	// The link signs in as the owner, so an agent gets the person's route
+	// instead, and no link is created that nobody could read.
+	if trust.CredentialWithheld(e.Request.Context()) {
+		configured, err := h.stackIdentityConfigured(e.Request.Context(), request, stack)
+		if err != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to resolve sign-in service", nil)
+		}
+		if !configured {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This homelab has no sign-in service", map[string]any{"reason_code": "identity_not_configured", "retryable": false})
+		}
+		return httpx.Success(e, http.StatusOK, map[string]any{agentGuidanceField: fmt.Sprintf(ownerActivationAgentGuidance, url.QueryEscape(request.DeploymentID))})
 	}
 	ctx, cancel := ownerRecoveryWindow(e)
 	defer cancel()
@@ -452,6 +486,12 @@ func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	request, stack, err := h.authorizeIdentityStack(e, "homelab.stacks.identity.household-invite")
 	if err != nil {
 		return err
+	}
+	if trust.CredentialWithheld(e.Request.Context()) {
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner can invite someone to this homelab, signed in personally", map[string]any{
+			"reason_code": householdInvitationPersonOnly, "retryable": false,
+			agentGuidanceField: fmt.Sprintf(householdInvitationAgentGuidance, url.QueryEscape(request.DeploymentID)),
+		})
 	}
 	var body householdInvitationBody
 	if decodeStrictJSONBody(e.Request.Body, &body) != nil {

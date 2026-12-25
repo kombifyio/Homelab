@@ -13,7 +13,12 @@
   export function preselectedOption(decision?: Decision): Option | undefined {
     const all = decision?.options ?? [];
     const ready = all.filter((item) => item.correction === "ready");
-    const candidates = ready.length ? ready : all;
+    const notApplied = all.filter((item) => item.correction === "not_applied");
+    const candidates = ready.length
+      ? ready
+      : notApplied.length
+        ? notApplied
+        : all;
     const choice =
       session.deploymentMode === "saas" ? "keep-remote" : "local-only";
     return candidates.find((item) => item.choice === choice) ?? candidates[0];
@@ -35,7 +40,7 @@
    * return. An agent sees the same preparation and is refused when it submits.
    */
   import { onMount } from "svelte";
-  import { replaceState } from "$app/navigation";
+  import { goto, replaceState } from "$app/navigation";
   import { page } from "$app/state";
   import { TriangleAlert } from "@lucide/svelte";
   import { Dialog, SegmentedControl } from "@kombiverselabs/ui/primitives";
@@ -45,6 +50,11 @@
   import { parseApiError } from "#lib/api/errors.js";
   import { startGatewayStepUp } from "#lib/auth/gateway-auth.js";
   import {
+    getOrCreateStackActionIdempotency,
+    settleStackActionIdempotency,
+  } from "#lib/idempotency/managed-runtime.js";
+  import {
+    deployStack,
     retryStackRollout,
     type PrivilegedRouteDecision,
     type PrivilegedRouteOption,
@@ -52,13 +62,22 @@
 
   interface Props {
     stackId: string;
+    stackName?: string;
+    stackStatus?: string;
     leaseId: string;
     /** Absent when only the server itself reported the refusal. */
     decision?: PrivilegedRouteDecision;
     onChanged?: () => void | Promise<void>;
   }
 
-  let { stackId, leaseId, decision, onChanged }: Props = $props();
+  let {
+    stackId,
+    stackName = "",
+    stackStatus = "",
+    leaseId,
+    decision,
+    onChanged,
+  }: Props = $props();
 
   const RESUME_PARAM = "route_decision";
   const RESUME_MARKER = "kombify.homelab.route-decision-resume";
@@ -69,11 +88,32 @@
   let started = $state(false);
   let error = $state<string | null>(null);
 
-  /** Only what the installed release confirmed for this server. */
-  const options = $derived(
+  /** Only what the installed release confirmed for an applied server. */
+  const readyOptions = $derived(
     leaseId && decision?.attempt !== "running"
       ? (decision?.options ?? []).filter((item) => item.correction === "ready")
       : [],
+  );
+  /**
+   * A stack without an applied StackSpec can repeat its set-up with the
+   * owner's chosen candidate only when it is neither already running nor
+   * waiting on a failed settlement attempt.
+   */
+  const canRepeatSetup = $derived(
+    Boolean(stackId) &&
+      decision?.attempt !== "running" &&
+      decision?.attempt !== "failed" &&
+      !["running", "provisioning"].includes(stackStatus.trim().toLowerCase()),
+  );
+  const repeatOptions = $derived(
+    !readyOptions.length && canRepeatSetup
+      ? (decision?.options ?? []).filter(
+          (item) => item.correction === "not_applied",
+        )
+      : [],
+  );
+  const options = $derived(
+    readyOptions.length ? readyOptions : repeatOptions,
   );
   const option = $derived<PrivilegedRouteOption | undefined>(
     options.length
@@ -81,6 +121,11 @@
           preselectedOption(decision))
       : undefined,
   );
+  const corrections = $derived(
+    (decision?.options ?? []).map((item) => item.correction),
+  );
+  /** Homelab holds no applied StackSpec yet; repeating the set-up writes one. */
+  const notApplied = $derived(!readyOptions.length && repeatOptions.length > 0);
   /** Offered nowhere here: the owner takes it on the server itself. */
   const elsewhere = $derived(
     (decision?.options ?? []).some((item) => item.correction === "on_server"),
@@ -92,14 +137,14 @@
       return tr("ui.privilegedRoute.started");
     }
     const lead = tr("ui.privilegedRoute.notice");
-    if (options.length) {
+    if (readyOptions.length) {
       return decision?.attempt === "failed"
         ? `${lead} ${tr("ui.privilegedRoute.attemptFailed")}`
         : lead;
     }
-    const corrections = (decision?.options ?? []).map(
-      (item) => item.correction,
-    );
+    if (notApplied) {
+      return `${lead} ${tr("ui.privilegedRoute.repeatSetupHint")}`;
+    }
     if (
       !leaseId ||
       !corrections.length ||
@@ -249,7 +294,44 @@
     if (!chosen || submitting || started) return;
     submitting = true;
     error = null;
+    const isRepeat = notApplied;
+    const store = isRepeat ? storage() : null;
+    let attempt: ReturnType<typeof getOrCreateStackActionIdempotency> | null =
+      null;
     try {
+      if (isRepeat) {
+        if (store) {
+          try {
+            attempt = getOrCreateStackActionIdempotency(
+              store,
+              stackId,
+              "deploy",
+            );
+          } catch {
+            // Storage quota or private mode must not block repeating set-up.
+            attempt = null;
+          }
+        }
+        const result = await deployStack(stackId, attempt?.key, {
+          candidate_spec: chosen.candidate_spec,
+          owner_approved: true,
+        });
+        if (store && attempt) {
+          try {
+            settleStackActionIdempotency(store, attempt, { status: 202 });
+          } catch {
+            // Best-effort cleanup.
+          }
+        }
+        open = false;
+        const params = new URLSearchParams();
+        if (stackName) params.set("name", stackName);
+        params.set("stack_id", stackId);
+        if (result.job_id) params.set("job_id", result.job_id);
+        params.set("phase", "rollout");
+        await goto(`/stacks/creating?${params.toString()}`);
+        return;
+      }
       await retryStackRollout(stackId, {
         lease_id: leaseId,
         candidate_spec: chosen.candidate_spec,
@@ -262,6 +344,13 @@
       if (decision?.attempt) started = false;
     } catch (cause) {
       const parsed = parseApiError(cause);
+      if (store && attempt) {
+        try {
+          settleStackActionIdempotency(store, attempt, parsed);
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
       const reason = reasonCode(parsed.details);
       if (reason === "privileged_route_owner_step_up_required" && allowStepUp) {
         if (await stepUp(chosen)) return;
@@ -329,9 +418,13 @@
       <Button
         variant="primary"
         onclick={() => (open = true)}
-        testId="privileged-route-open"
+        testId={notApplied
+          ? "privileged-route-repeat-setup"
+          : "privileged-route-open"}
       >
-        {tr("ui.privilegedRoute.open")}
+        {notApplied
+          ? tr("ui.privilegedRoute.repeatSetup")
+          : tr("ui.privilegedRoute.open")}
       </Button>
     {/if}
   </ErrorCallout>

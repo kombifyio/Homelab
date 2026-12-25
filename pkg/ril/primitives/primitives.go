@@ -26,7 +26,7 @@ const (
 	// InputHostContainerRef and InputHostUnitRef name the one object of a host
 	// primitive: an unmanaged container (name or id) or a .service unit.
 	InputHostContainerRef = "host-container-ref" // object:container/<container name or id>
-	InputHostUnitRef      = "host-unit-ref"      // object:unit/<unit>.service
+	InputHostUnitRef      = "host-unit-ref"      // object:unit/<unit>.service, see encodeUnit
 
 	ServiceRefPrefix     = "object:service/"
 	ReleaseRefPrefix     = "object:release/"
@@ -34,6 +34,15 @@ const (
 	ApplicationRefPrefix = "object:application/"
 	HostContainerPrefix  = "object:container/"
 	HostUnitPrefix       = "object:unit/"
+)
+
+// The shared reference format admits no "@", ":" or "\", which systemd allows in
+// a unit name (app@one.service). A unit reference writes each of them as "/"
+// and its two hex digits (object:unit/app/40one.service). No unit name holds a
+// "/", so the encoding loses nothing, and every other name stays as it is.
+var (
+	encodeUnit = strings.NewReplacer("@", "/40", ":", "/3a", `\`, "/5c")
+	decodeUnit = strings.NewReplacer("/40", "@", "/3a", ":", "/5c", `\`)
 )
 
 // EquipmentPolicyPrefix names the Decision principal that answers an
@@ -164,7 +173,7 @@ func (p Profile) Admits(target rilaction.TargetBinding, inputs []rilaction.Input
 		if in.Type != rilaction.InputTypeOpaqueReference || in.OpaqueRef == "" || in.Boolean != nil || in.Integer != nil || in.Enum != "" {
 			return false
 		}
-		if !strings.HasPrefix(in.OpaqueRef, inputPrefix(in.ID)) || len(in.OpaqueRef) == len(inputPrefix(in.ID)) {
+		if InputValue(inputs, in.ID) == "" {
 			return false
 		}
 	}
@@ -208,6 +217,9 @@ func IsExecutorBound(id string) bool {
 // Input returns the one required opaque-reference input id with its catalog
 // prefix and value.
 func Input(id, value string) rilaction.Input {
+	if id == InputHostUnitRef {
+		value = encodeUnit.Replace(value)
+	}
 	return rilaction.Input{ID: id, Type: rilaction.InputTypeOpaqueReference, OpaqueRef: inputPrefix(id) + value}
 }
 
@@ -215,12 +227,23 @@ func Input(id, value string) rilaction.Input {
 // contract (the target of check-backup and run-backup).
 func BackupModuleInstanceRef(stackID string) string { return "backup." + stackID }
 
-// InputValue returns the value after the input's prefix, or "".
+// InputValue returns the value after the input's prefix, or "". A unit reference
+// answers the unit name, and "" when it is not written exactly as Input writes
+// that name, so one unit has one reference.
 func InputValue(inputs []rilaction.Input, id string) string {
 	for _, in := range inputs {
-		if in.ID == id && strings.HasPrefix(in.OpaqueRef, inputPrefix(id)) {
-			return strings.TrimPrefix(in.OpaqueRef, inputPrefix(id))
+		value, ok := strings.CutPrefix(in.OpaqueRef, inputPrefix(id))
+		if in.ID != id || !ok {
+			continue
 		}
+		if id == InputHostUnitRef {
+			unit := decodeUnit.Replace(value)
+			if strings.Contains(unit, "/") || encodeUnit.Replace(unit) != value {
+				return ""
+			}
+			return unit
+		}
+		return value
 	}
 	return ""
 }

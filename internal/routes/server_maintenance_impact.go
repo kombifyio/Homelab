@@ -15,7 +15,8 @@ import (
 // Failure to read inventory is never serialized as a verified empty impact.
 // The newest restore point of the server and its age stand beside the impact.
 // It does not undo the maintenance: it tells whether the application data has
-// a recent copy. It decides nothing here.
+// a recent copy. For an OS update the preview also says whether it is recent
+// enough for an agent to start the update.
 func (h serverRuntimeHandlers) maintenanceImpact(e *httpx.Event) error {
 	server, ownerID, err := h.ownedMaintenanceServer(e)
 	if err != nil {
@@ -37,9 +38,12 @@ func (h serverRuntimeHandlers) maintenanceImpact(e *httpx.Event) error {
 		return httpx.NotFound(e, "Server not found")
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
-	return httpx.Success(e, http.StatusOK, serverMaintenanceImpactView{
-		ServerMaintenanceImpact: impact, RestorePoint: h.restorePointOf(e.Request.Context(), *server),
-	})
+	view := serverMaintenanceImpactView{ServerMaintenanceImpact: impact, RestorePoint: h.restorePointOf(e.Request.Context(), *server)}
+	if action == controlplane.ServerMaintenanceActionUpdate {
+		requirement := agentUpdateRestorePoint(view.RestorePoint)
+		view.AgentRestorePoint = &requirement
+	}
+	return httpx.Success(e, http.StatusOK, view)
 }
 
 // ownedMaintenanceServer writes every refusal itself and then returns a

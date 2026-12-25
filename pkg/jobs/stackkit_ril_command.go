@@ -34,13 +34,23 @@ func SendStackKitCommandBoundedForTenant(ctx context.Context, sender StackKitCom
 // states: "updated", "returned_to_previous_release", "rollback_failed" or
 // "failed". It is "" when the node reported no upgrade transaction.
 func StackKitUpgradeOutcome(req StackKitLifecycleRequest, result *agentpb.StackKitResult) string {
+	value, _, _ := StackKitUpgradeOutcomeDetail(req, result)
+	return value
+}
+
+// StackKitUpgradeOutcomeDetail returns the closed upgrade outcome result,
+// failed phase (e.g. "preflight", "target-apply") and proven home state
+// ("unchanged", "unfinished", etc.) from the node's upgrade transaction.
+func StackKitUpgradeOutcomeDetail(req StackKitLifecycleRequest, result *agentpb.StackKitResult) (outcome, failedPhase, home string) {
 	normalized, err := normalizeStackKitLifecycleResult(req, result)
 	if err != nil {
-		return ""
+		return "", "", ""
 	}
-	outcome, _ := normalized[UpgradeOutcomeResultField].(map[string]interface{})
-	value, _ := outcome["result"].(string)
-	return value
+	entry, _ := normalized[UpgradeOutcomeResultField].(map[string]interface{})
+	outcome, _ = entry["result"].(string)
+	failedPhase, _ = entry["failed_phase"].(string)
+	home, _ = entry["home"].(string)
+	return outcome, failedPhase, home
 }
 
 // ApprovedStackKitsUpgradeTarget is the only release an approved upgrade moves

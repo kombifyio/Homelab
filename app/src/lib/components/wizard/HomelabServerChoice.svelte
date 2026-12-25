@@ -73,6 +73,7 @@
           data-testid="homelab-server"
           data-server-id={server.id}
           data-state={server.state}
+          data-environment-class={server.environmentClass ?? ""}
           data-has-stackkit={Boolean(server.deploymentId)}
         >
           <input
@@ -86,7 +87,18 @@
           />
           <span class="server-icon"><Server size={20} strokeWidth={1.6} aria-hidden="true" /></span>
           <span class="server-copy">
-            <strong>{server.name}</strong>
+            <span class="server-title-row">
+              <strong>{server.name}</strong>
+              {#if server.environmentClass === "local"}
+                <span class="server-location-badge" data-testid="homelab-server-location">
+                  {tr("wizard.selfDisclosure.placement.home")}
+                </span>
+              {:else if server.environmentClass === "cloud"}
+                <span class="server-location-badge" data-testid="homelab-server-location">
+                  {tr("ui.services.placement.cloud")}
+                </span>
+              {/if}
+            </span>
             <small
               >{ready
                 ? server.deploymentId
@@ -265,6 +277,23 @@
   }
   .server-copy {
     min-width: 0;
+  }
+  .server-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .server-location-badge {
+    flex-shrink: 0;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.5;
   }
   .server-copy strong {
     display: block;

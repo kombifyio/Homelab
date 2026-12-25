@@ -1,9 +1,14 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { formatDateTime, tr } from "#lib/i18n.svelte.js";
   import { Check, Copy } from "@lucide/svelte";
   import { listSubstrates } from "#lib/api/substrates.js";
-  import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
+  import { listCanonicalServers } from "#lib/api/registry.js";
+  import { homelabServerChoices } from "#lib/creation/homelab-servers.js";
+  import {
+    connectedServerCreationHref,
+    NEW_SERVER_CREATION_HREF,
+  } from "#lib/server-links.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
 
   let {
@@ -13,6 +18,7 @@
     expiresAt,
     busy = false,
     error = "",
+    showConnectedServer = false,
     onRenew,
   }: {
     command: string;
@@ -22,6 +28,8 @@
     expiresAt: string;
     busy?: boolean;
     error?: string;
+    /** Offer the creation on a server that connects while this page is open. */
+    showConnectedServer?: boolean;
     onRenew: () => void;
   } = $props();
 
@@ -84,6 +92,51 @@
     }, PROXMOX_POLL_MS);
     return stop;
   });
+  // A server that connects under this page's pairing command is offered the
+  // creation with itself chosen, instead of a new server. The baseline is
+  // the server list before the command can have run, as with the hypervisor
+  // above; only a ready newcomer is offered, never one still connecting.
+  let connectedServer = $state<{ id: string; name: string } | null>(null);
+  if (untrack(() => showConnectedServer)) {
+    onMount(() => {
+      let known: Set<string> | null = null;
+      let inFlight = false;
+      let stopped = false;
+      let poll: ReturnType<typeof setInterval> | undefined;
+      const stop = () => {
+        stopped = true;
+        if (poll) clearInterval(poll);
+      };
+      const check = async () => {
+        if (inFlight || stopped) return;
+        inFlight = true;
+        try {
+          const current = homelabServerChoices(await listCanonicalServers());
+          if (stopped) return;
+          if (!known) {
+            known = new Set(current.map((entry) => entry.id));
+            return;
+          }
+          const added = current.find(
+            (entry) => entry.state === "ready" && !known?.has(entry.id),
+          );
+          if (added) {
+            connectedServer = { id: added.id, name: added.name };
+            stop();
+          }
+        } catch {
+          // No server list for this account: nothing to offer.
+        } finally {
+          inFlight = false;
+        }
+      };
+      void check();
+      poll = setInterval(() => {
+        if (ready) void check();
+      }, PROXMOX_POLL_MS);
+      return stop;
+    });
+  }
   async function copy(value: string, part: string) {
     if (!ready) return;
     try {
@@ -97,6 +150,27 @@
 </script>
 
 <div class="max-w-3xl" data-testid="own-server-connect">
+  {#if connectedServer}
+    <section
+      class="mb-5 rounded-xl border border-primary/40 bg-background p-4"
+      data-testid="connect-server-connected"
+      role="status"
+    >
+      <h3 class="text-sm font-semibold">
+        {tr("connect.serverConnected", { server: connectedServer.name })}
+      </h3>
+      <p class="mt-2 text-sm text-muted-foreground">
+        {tr("connect.serverConnectedBody")}
+      </p>
+      <a
+        href={connectedServerCreationHref(connectedServer.id)}
+        data-kx="control"
+        data-variant="primary"
+        class="mt-3 inline-flex rounded-lg px-3 py-2 text-sm"
+        >{tr("connect.serverCreate")}</a
+      >
+    </section>
+  {/if}
   {#if proxmoxHost}
     <section
       class="mb-5 rounded-xl border border-primary/40 bg-background p-4"

@@ -14,10 +14,11 @@ var (
 		`rnd_[A-Za-z0-9]{32,}|xox[abeprs]-[A-Za-z0-9-]{10,}|kpt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|tsra\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}|ks_[a-fA-F0-9]{64}|` +
 		`dckr_pat_[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|hf_[A-Za-z0-9]{30,}|tskey-[a-z]+-[A-Za-z0-9-]{10,})`)
 	// credentialName is a name that ends in what it holds: DB_PASSWORD, PGPASSWORD,
-	// dbPass, X-Api-Key.
-	credentialName = regexp.MustCompile(`(?i:password|passwd|passphrase|secret|token|apikey|credentials?|(?:^|[._-]|require)(?:pass|pwd|pw)|(?:api|access|auth|private|secret|encryption|signing|master|service|account|client)[_-]?key)$|[a-z](?:Pass|Pwd|Pw)$`)
-	// otherName is a directory, a program that asks and a file with credentials.
-	otherName = regexp.MustCompile(`^(?:OLD)?PWD$|(?i:askpass$|^GOOGLE_APPLICATION_CREDENTIALS$)`)
+	// dbPass, DBPASS, X-Api-Key.
+	credentialName = regexp.MustCompile(`(?i:password|passwd|passphrase|secret|token|apikey|credentials?|(?:^|[._-]|require)(?:pass|pwd|pw)|(?:db|pg|sql|mysql|mariadb|mongo|redis|ldap|smb|ftp|ssh|vnc|rdp|smtp|imap|pop|http|proxy|auth|admin|root|user|sudo|app|vpn|wifi|psk|key|vault|store|trust|cert|ca|tls|ssl|client|server|host|node|mail|git|docker|registry|backup|sync|rpc|api)pass|(?:api|access|auth|private|secret|encryption|signing|master|service|account|client)[_-]?key)$|[a-z](?:Pass|Pwd|Pw)$|[A-Z0-9]PASS$`)
+	// otherName is a directory, a program that asks, a file with credentials, or a
+	// non-credential word ending in pass (such as BYPASS or LOWPASS).
+	otherName = regexp.MustCompile(`^(?:OLD)?PWD$|(?i:askpass$|^GOOGLE_APPLICATION_CREDENTIALS$|(?:^|[._-])(?:by|com|tres|over|under|sur|encom|out|low|high|band|all|pre|post|multi|sub|single|double|two|first|second|third|next|last|final|dry)pass$)`)
 	// abbreviated is an option cut short, as many programs let it be.
 	abbreviated = regexp.MustCompile(`(?i)(?:^|[_-])(?:pass?|passwo?|passwor|passph|passphr|passphra|passphras|secre?|tok|toke|credent?|credenti|credentia|api-?ke?|oauth2|(?:oauth2-)?bea?r?e?r?)$`)
 	// noValue is an option about a credential that takes none.
@@ -46,6 +47,7 @@ var (
 
 	urlPassword = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#:@'"]*:(/[^\s@'"]*|[^\s/?#@'"]*[^0-9\s/?#@'"][^\s@'"]*|[^\s/?#@'"]+)@`)
 	hostUser    = regexp.MustCompile(`^[^\s/?#:@]+:([^\s/?#@]+)@`)
+	sqlPassword = regexp.MustCompile(`(?i)\b(?:identified(?:\s+with\s+[a-z0-9_]+)?\s+by\s+|(?:with\s+|encrypted\s+|unencrypted\s+)?password(?:\s*=\s*|\s+for\s+[^\s=]+\s*=\s*|\s+))(?:[Ee]?'([^']*)'|"([^"]*)"|\$\$((?:[^$]|\$[^$])*)\$\$)|\bpassword\s*\(\s*(?:[Ee]?'([^']*)'|"([^"]*)")\s*\)`)
 
 	fallback  = regexp.MustCompile(`\$\{\w+:?[-=+]([^{}]*)\}`)
 	variable  = regexp.MustCompile(`\$(?:\{\w+\}|[A-Za-z_]\w*|[0-9@*#?!$-])`)
@@ -202,8 +204,17 @@ func settingCarries(text string) bool {
 	})
 }
 
+func sqlPasswordCarries(text string) bool {
+	return slices.ContainsFunc(sqlPassword.FindAllStringSubmatch(text, -1), func(parts []string) bool {
+		return exposed(parts[1] + parts[2] + parts[3] + parts[4] + parts[5])
+	})
+}
+
 // passwordPrograms have a password option or argument of their own.
-var passwordPrograms = []string{"mysql", "mysqldump", "mariadb", "redis-cli", "ssh-keygen", "openssl", "curl", "wget", "htpasswd", "sshpass"}
+var passwordPrograms = []string{
+	"mysql", "mysqldump", "mariadb", "redis-cli", "ssh-keygen", "openssl", "curl", "wget", "htpasswd", "sshpass",
+	"useradd", "usermod", "docker", "podman", "ldapsearch", "ldapmodify", "ldapadd", "ldapdelete", "ldapwhoami", "ldappasswd", "ldapcompare", "ldapmodrdn", "smbclient", "nmcli",
+}
 
 // fits reports a word that is the program, or a pattern of file names for it.
 func fits(word, program string) bool {
@@ -221,7 +232,16 @@ func programCarries(program string, words []string) bool {
 		return sshpassCarries(words)
 	case program == "openssl":
 		return opensslCarries(words)
-	case program == "redis-cli", program == "ssh-keygen", program == "curl", program == "wget":
+	case program == "docker", program == "podman":
+		return containerLoginCarries(words)
+	case program == "smbclient":
+		return smbclientCarries(words)
+	case program == "nmcli":
+		return nmcliCarries(words)
+	case program == "redis-cli", program == "ssh-keygen", program == "curl", program == "wget",
+		program == "useradd", program == "usermod",
+		program == "ldapsearch", program == "ldapmodify", program == "ldapadd", program == "ldapdelete",
+		program == "ldapwhoami", program == "ldappasswd", program == "ldapcompare", program == "ldapmodrdn":
 	default:
 		return false
 	}
@@ -265,6 +285,14 @@ func programOption(program, word, next string) (string, bool) {
 		return shortOption(word, next, "a", "hpsuinrdXDtI")
 	case "ssh-keygen":
 		return shortOption(word, next, "NP", "abCDEFfIMmnORrsStVwWYzZ")
+	case "useradd":
+		return shortOption(word, next, "p", "bcdefgGkKPRsuZ")
+	case "usermod":
+		return shortOption(word, next, "p", "bcdefgGkKlPRsuvwWZ")
+	case "ldappasswd":
+		return shortOption(word, next, "was", "bDeEfFhHoOpPSTUXYyz")
+	case "ldapsearch", "ldapmodify", "ldapadd", "ldapdelete", "ldapwhoami", "ldapcompare", "ldapmodrdn":
+		return shortOption(word, next, "w", "abDeEfFhHoOpPsSTUXYyzl")
 	}
 	value, ok := word, program == "curl" || program == "wget"
 	if program == "curl" {
@@ -379,6 +407,111 @@ func htpasswdCarries(words []string) bool {
 		}
 	}
 	return batch && len(operands) > first && slices.ContainsFunc(operands[first:], exposed)
+}
+
+var containerGlobalValueFlag = map[string]bool{
+	"-H": true, "--host": true, "-c": true, "--context": true, "-l": true, "--log-level": true,
+	"--config": true, "--tlscacert": true, "--tlscert": true, "--tlskey": true,
+	"--connection": true, "--identity": true, "--root": true, "--runroot": true, "--storage-driver": true, "--url": true,
+}
+
+// containerLoginCarries catches -p on `docker login` / `podman login` without
+// flagging port-publish `-p` on other subcommands like `run`.
+func containerLoginCarries(words []string) bool {
+	index := 0
+	for index < len(words) && strings.HasPrefix(words[index], "-") {
+		flag := words[index]
+		index++
+		if !strings.Contains(flag, "=") && index < len(words) && !strings.HasPrefix(words[index], "-") && words[index] != "login" {
+			if containerGlobalValueFlag[flag] || strings.HasPrefix(flag, "--") {
+				index++
+			}
+		}
+	}
+	if index >= len(words) || words[index] != "login" {
+		return false
+	}
+	rest := words[index+1:]
+	for i, word := range rest {
+		next := ""
+		if i+1 < len(rest) {
+			next = rest[i+1]
+		}
+		if value, ok := shortOption(word, next, "p", "u"); ok && exposed(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// smbclientCarries catches `-U user%pass`, `--user=user%pass`, and the optional
+// second positional `[password]` operand of `smbclient //host/share [password]`.
+func smbclientCarries(words []string) bool {
+	takesValue := "UWcdsOMIpRTDAlnmbtieL"
+	operands := 0
+	hasService := false
+	for i := 0; i < len(words); i++ {
+		word := words[i]
+		next := ""
+		if i+1 < len(words) {
+			next = words[i+1]
+		}
+		if value, ok := shortOption(word, next, "U", "WcdsOMIpRTDAlnmbtieL"); ok {
+			if _, pw, cut := strings.Cut(value, "%"); cut && exposed(pw) {
+				return true
+			}
+			if word == "-U" {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(word, "--user") {
+			val := next
+			if after, cut := strings.CutPrefix(word, "--user="); cut {
+				val = after
+			} else if word == "--user" {
+				i++
+			} else {
+				continue
+			}
+			if _, pw, cut := strings.Cut(val, "%"); cut && exposed(pw) {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(word, "-") {
+			if !strings.HasPrefix(word, "--") && len(word) == 2 && strings.IndexByte(takesValue, word[1]) >= 0 {
+				i++
+			}
+			continue
+		}
+		operands++
+		if operands == 1 && (strings.HasPrefix(word, "//") || strings.HasPrefix(word, `\\`)) {
+			hasService = true
+			continue
+		}
+		if operands == 2 && hasService && exposed(word) {
+			return true
+		}
+	}
+	return false
+}
+
+// nmcliCarries catches bare key-value secret arguments such as
+// `nmcli dev wifi connect SSID password <pw>` and `wifi-sec.psk <pw>`.
+func nmcliCarries(words []string) bool {
+	for i := 0; i+1 < len(words); i++ {
+		key := strings.ToLower(words[i])
+		if key == "password" || key == "psk" ||
+			strings.HasSuffix(key, ".psk") || strings.HasSuffix(key, ".password") ||
+			strings.HasSuffix(key, ".secret") || strings.HasSuffix(key, ".secrets") ||
+			strings.HasSuffix(key, "-psk") || strings.HasSuffix(key, "-password") {
+			if !strings.HasPrefix(words[i+1], "-") && exposed(words[i+1]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // argumentTools take the name of a program as text: they search, list or manage

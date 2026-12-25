@@ -78,20 +78,27 @@ func (o *Orchestrator) ownHomeAddress(ctx context.Context, tenantID, stackID str
 }
 
 // ReleaseAddress gives a destroyed stack's own kombify.me address up, so it
-// no longer counts as one of the account's homelabs.
+// no longer counts as one of the account's homelabs. Of a homelab whose record
+// is removed it gives up the address the removal had left to the home: only the
+// erasure of the person's data asks for that.
 func (o *Orchestrator) ReleaseAddress(ctx context.Context, tenantID, ownerID, stackID string) error {
 	store := o.effectiveStackStore()
 	if store == nil || tenantID == "" || ownerID == "" || stackID == "" {
 		return nil
 	}
+	read := meenrollment.FromStackConfig
 	stack, err := store.GetStack(ctx, tenantID, stackID)
+	if archive, archived := store.(controlplane.ArchivedStackReceiptReader); archived && errors.Is(err, controlplane.ErrNotFound) {
+		read = meenrollment.KeptFromStackConfig
+		stack, err = archive.GetStackIncludingDeleted(ctx, tenantID, stackID)
+	}
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	enrollment, ok := meenrollment.FromStackConfig(stack.Config)
+	enrollment, ok := read(stack.Config)
 	if !ok || stack.OwnerSubjectID != ownerID {
 		return nil
 	}
@@ -99,6 +106,41 @@ func (o *Orchestrator) ReleaseAddress(ctx context.Context, tenantID, ownerID, st
 		return errors.New("this installation cannot release the home's kombify.me address")
 	}
 	return o.addressEnrollment.Release(ctx, meenrollment.Homelab{TenantID: tenantID, OwnerID: ownerID, StackID: stackID}, enrollment)
+}
+
+// keepAddress records the enrollment a removed homelab leaves to its home, which
+// goes on without this installation, and reports whether that home has an
+// address of its own. A repeat changes nothing.
+func (o *Orchestrator) keepAddress(ctx context.Context, tenantID, ownerID, stackID string) (bool, error) {
+	store := o.effectiveStackStore()
+	if store == nil || tenantID == "" || ownerID == "" || stackID == "" {
+		return false, nil
+	}
+	for attempt := 0; ; attempt++ {
+		stack, err := store.GetStack(ctx, tenantID, stackID)
+		if errors.Is(err, controlplane.ErrNotFound) {
+			return false, nil // An earlier attempt removed the record after this step and reported it.
+		}
+		if err != nil {
+			return false, err
+		}
+		if stack.OwnerSubjectID != ownerID {
+			return false, controlplane.ErrNotFound
+		}
+		holds := jobs.HoldsOwnHomeAddress(stack.Config)
+		enrollment, ok := meenrollment.FromStackConfig(stack.Config)
+		if _, kept := meenrollment.KeptFromStackConfig(stack.Config); !ok || kept {
+			return holds, nil
+		}
+		config := cloneProvisionSpec(stack.Config)
+		config[meenrollment.KeptConfigKey] = enrollment.KeptMap()
+		_, err = store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+			TenantID: tenantID, StackID: stackID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config,
+		})
+		if !errors.Is(err, controlplane.ErrConflict) || attempt == 4 {
+			return holds, err
+		}
+	}
 }
 
 // InspectPendingHomeAddress reads the stored pending home-address state for a

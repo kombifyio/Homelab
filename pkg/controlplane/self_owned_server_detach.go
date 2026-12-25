@@ -18,7 +18,12 @@ var (
 	ErrServerAgentCustody       = errors.New("controlplane: exact server agent is unavailable")
 )
 
-const selfOwnedServerDetachSource = "owner-byo-detach"
+const (
+	selfOwnedServerDetachSource = "owner-byo-detach"
+	// selfOwnedServerDetachCompleted is the lifecycle reason only the owner's
+	// own detach ends a server with.
+	selfOwnedServerDetachCompleted = "owner_detach_completed"
+)
 
 // SelfOwnedServerDetachRequest binds an Owner-approved detach to one exact
 // tenant/server/agent aggregate. ConfirmServerID is deliberately redundant:
@@ -62,7 +67,7 @@ func (s *PostgresStore) DetachSelfOwnedServer(ctx context.Context, request SelfO
 	}
 	return s.detachOwnerServer(ctx, request, "", ownerServerDetachPolicy{
 		source:          selfOwnedServerDetachSource,
-		requestedReason: "owner_detach_requested", completedReason: "owner_detach_completed",
+		requestedReason: "owner_detach_requested", completedReason: selfOwnedServerDetachCompleted,
 		eligible: func(current ServerRuntime, _ time.Time) error {
 			if !selfOwnedServerDetachAllowed(current) {
 				return ErrServerDetachUnsupported

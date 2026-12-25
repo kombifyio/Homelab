@@ -100,6 +100,7 @@ func upgradeHomeState(transaction map[string]interface{}, commandSucceeded bool)
 func upgradeRefusalHomeState(reason string) string {
 	switch reason {
 	case StackKitReasonServiceStopped, StackKitReasonTargetCLINotInstalled, StackKitReasonUpdatesOnHold,
+		StackKitReasonStaleOperationsDigest,
 		StackKitReasonUpgradeServiceStopped, StackKitReasonUpgradeSourceTooOld, StackKitReasonUpgradeKitUnsupported:
 		return controlplane.StackKitsHomeUnchanged
 	case StackKitReasonUpgradeUnfinished:
@@ -116,6 +117,7 @@ func UpgradeHomeState(job JobSnapshot) string {
 	}
 	for _, reason := range []string{
 		StackKitReasonServiceStopped, StackKitReasonTargetCLINotInstalled, StackKitReasonUpdatesOnHold,
+		StackKitReasonStaleOperationsDigest,
 		StackKitReasonUpgradeServiceStopped, StackKitReasonUpgradeSourceTooOld, StackKitReasonUpgradeKitUnsupported,
 		StackKitReasonUpgradeUnfinished,
 	} {

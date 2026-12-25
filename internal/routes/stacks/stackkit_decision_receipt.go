@@ -52,13 +52,13 @@ func (h crudRouteHandlers) stackKitDecisionReceiptEnabled(ctx context.Context, o
 	return err == nil && enabled
 }
 
-// stackKitDecisionPrincipal is the acting principal the decision is filed
+// ActingPrincipal is the acting principal a decision is filed
 // for (StackKits docs/DECISION-RECEIPTS.md, "Acting principal"): an agent
 // the Gateway attested (agent token or on-behalf-of exchange, or the MCP
 // origin proof) is agent_instance:<its instance id>; a direct human token is
 // the Owner, person:<the Owner's platform subject>. The answer always comes
 // from a person in the ledger, never from this route.
-func stackKitDecisionPrincipal(ctx context.Context, ownerID string) (string, error) {
+func ActingPrincipal(ctx context.Context, ownerID string) (string, error) {
 	if facts, verified := middleware.VerifiedStepUpFromContext(ctx); verified && facts.PrincipalType != "" && facts.PrincipalType != middleware.PrincipalTypeUser {
 		agent := strings.TrimSpace(facts.AgentID)
 		if agent == "" {
@@ -95,7 +95,7 @@ func (h crudRouteHandlers) admitStackKitDecisionReceipt(e *httpx.Event, input *j
 	if input.DryRun {
 		return httpx.BadRequest(e, "dry_run is not available for an operation that needs the Owner's signed confirmation")
 	}
-	principal, err := stackKitDecisionPrincipal(e.Request.Context(), input.OwnerID)
+	principal, err := ActingPrincipal(e.Request.Context(), input.OwnerID)
 	if err != nil {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The acting principal of this confirmation is unknown", map[string]interface{}{
 			"reason_code": "stackkit_decision_principal_unknown", "retryable": false,

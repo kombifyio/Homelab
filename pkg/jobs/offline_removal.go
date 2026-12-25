@@ -48,6 +48,9 @@ type OfflineRemovalServerEvidence struct {
 	LastHeartbeatAt     *time.Time `json:"last_heartbeat_at,omitempty"`
 	HeartbeatAgeSeconds int64      `json:"heartbeat_age_seconds"`
 	ServerRevision      int64      `json:"server_revision"`
+	// OwnerDisconnected: the owner detached this server before. What runs on it
+	// was left alone, so the home there may go on without Homelab.
+	OwnerDisconnected bool `json:"owner_disconnected,omitempty"`
 }
 
 // OfflineRemovalEvidence authorizes a destroy to proceed without node-side
@@ -174,6 +177,39 @@ func (evidence OfflineRemovalEvidence) CoversEveryGeneration(snapshot portinvent
 		}
 	}
 	return true
+}
+
+// HomeDisconnected reports whether every server that holds the home's port
+// claims was detached by its owner. A Modern Homelab's cloud server holds none,
+// so detaching only that one says nothing about the home. Without a claim no
+// home was ever applied.
+func (evidence OfflineRemovalEvidence) HomeDisconnected(snapshot portinventory.TeardownSnapshot) bool {
+	disconnected := map[string]bool{}
+	for _, server := range evidence.Servers {
+		disconnected[server.ServerID] = server.OwnerDisconnected
+	}
+	for _, generation := range snapshot.Generations {
+		if !disconnected[generation.ServerID] {
+			return false
+		}
+	}
+	return len(snapshot.Generations) > 0
+}
+
+// removesDisconnectedHome reports a removal that only deletes the entry of a
+// home whose server its owner detached: the home goes on there and needs its
+// address. Evidence that cannot be read is an error, never a no: giving the
+// address up cannot be taken back.
+func removesDisconnectedHome(job *Job) (bool, error) {
+	if _, exists := job.Snapshot().Result[OfflineRemovalEvidenceResultField]; !exists {
+		return false, nil
+	}
+	snapshot, err := boundPortTeardownSnapshot(job)
+	if err != nil {
+		return false, err
+	}
+	evidence, exists, err := boundOfflineRemovalEvidence(job, snapshot)
+	return exists && evidence.HomeDisconnected(snapshot), err
 }
 
 // boundOfflineRemovalEvidence returns the destroy job's offline-removal

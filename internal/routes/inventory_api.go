@@ -1381,6 +1381,9 @@ func inventoryAddressesFromMetadata(metadata, host map[string]any) inventoryAddr
 }
 
 func appendSafeIP(values []string, raw string, allowPrivate bool) []string {
+	if isFederationLinkAddress(raw) {
+		return values
+	}
 	ip := net.ParseIP(strings.TrimSpace(raw))
 	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalMulticast() || (!allowPrivate && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())) {
 		return values

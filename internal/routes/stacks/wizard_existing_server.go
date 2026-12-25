@@ -616,13 +616,15 @@ func (h wizardRunHandlers) validateJoinInterNodeReachability(e *httpx.Event, run
 	return false, nil
 }
 
+var existingSiteFederationLinkPrefix = netip.MustParsePrefix("198.18.0.0/15")
+
 func validExistingSiteAddress(raw string) bool {
 	addr, err := netip.ParseAddr(strings.TrimSpace(raw))
 	if err != nil {
 		return false
 	}
 	addr = addr.Unmap().WithZone("")
-	return addr.IsGlobalUnicast() && !addr.IsLoopback()
+	return addr.IsGlobalUnicast() && !addr.IsLoopback() && !existingSiteFederationLinkPrefix.Contains(addr)
 }
 
 func existingServerWorkerFromRecord(record controlplane.Worker, serverID string, now time.Time) core.Worker {

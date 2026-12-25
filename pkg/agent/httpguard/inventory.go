@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -926,8 +927,21 @@ func observedHostIPs() (publicIP, privateIP, localIP string, publicIPs []string)
 	return publicIP, privateIP, localIP, publicIPs
 }
 
+// federationLinkPrefix is the internal WireGuard link subnet (RFC 2544) used
+// between a homelab's Home and Cloud servers; it is never a server's public or
+// private host address.
+var federationLinkPrefix = netip.MustParsePrefix("198.18.0.0/15")
+
+func isFederationLinkIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	return ok && federationLinkPrefix.Contains(addr.Unmap())
+}
+
 func classifyPrimaryIP(primary net.IP) (publicIP, privateIP, localIP string) {
-	if primary == nil {
+	if primary == nil || isFederationLinkIP(primary) {
 		return "", "", ""
 	}
 	localIP = primary.String()
@@ -983,7 +997,7 @@ func observedAddressIP(address net.Addr) net.IP {
 		raw = raw[:slash]
 	}
 	ip := net.ParseIP(raw)
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() {
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsLinkLocalUnicast() || isFederationLinkIP(ip) {
 		return nil
 	}
 	return ip

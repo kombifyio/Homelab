@@ -55,6 +55,11 @@ const StackKitReasonUpgradeSourceTooOld = "stackkits_upgrade_source_too_old"
 // controlplane.StackKitsUpdatesOnHold took effect. The node was not contacted.
 const StackKitReasonUpdatesOnHold = "stackkits_updates_on_hold"
 
+// StackKitReasonStaleOperationsDigest marks Guard's pre-change refusal of an
+// upgrade on an older StackKits CLI whose saved Inventory operations digest no
+// longer matches the updated Guard executable.
+const StackKitReasonStaleOperationsDigest = "stale_operations_digest"
+
 // StackKitReasonUpgradeUnfinished ends an approved upgrade that ran longer than
 // one node command may. What was downloaded stays on the node, and the next
 // approved upgrade continues the interrupted one.
@@ -94,6 +99,7 @@ func StackKitRefusedBeforeChange(reasonCode string) bool {
 	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped ||
 		reasonCode == StackKitReasonRestartPlanChanged || reasonCode == stackKitReasonRuntimeConvergencePending ||
 		reasonCode == StackKitReasonTargetCLINotInstalled || reasonCode == StackKitReasonUpdatesOnHold ||
+		reasonCode == StackKitReasonStaleOperationsDigest ||
 		reasonCode == StackKitReasonUpgradeSourceTooOld || reasonCode == StackKitReasonUpgradeServiceStopped || storedPlanNeedsRollout(reasonCode)
 }
 
@@ -135,6 +141,10 @@ func (e *StackKitLifecycleFailedError) Error() string {
 	}
 	if e.Failure.ReasonCode == StackKitReasonUpdatesOnHold {
 		return ErrStackKitsUpdatesOnHold.Error() + " (" + StackKitReasonUpdatesOnHold + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonStaleOperationsDigest {
+		return "the server's StackKits command is too old for this update because the Homelab Guard was updated since the last one; nothing was changed (" +
+			StackKitReasonStaleOperationsDigest + ")"
 	}
 	if e.Failure.ReasonCode == StackKitReasonUpgradeServiceStopped {
 		return e.Failure.Message + " (" + StackKitReasonUpgradeServiceStopped + ")"
@@ -182,6 +192,7 @@ type stackKitFailureEnvelope struct {
 		RetryAfter       string   `json:"retryAfter"`
 		AccessPolicyRefs []string `json:"accessPolicyRefs"`
 		Output           string   `json:"output"`
+		Error            string   `json:"error"`
 		Message          string   `json:"message"`
 	} `json:"data"`
 }
@@ -220,6 +231,14 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 	var envelope stackKitFailureEnvelope
 	if json.Unmarshal(result.CommandResultJson, &envelope) != nil {
 		return typedStackKitFailure{}
+	}
+	if envelope.SchemaVersion == stackkitcommand.CommandResultVersion &&
+		envelope.Command == stackkitcommand.ResultCommandName(agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE) &&
+		envelope.Status == "failed" &&
+		envelope.Data.SchemaVersion == "" &&
+		envelope.Data.Output == "" &&
+		strings.HasPrefix(envelope.Data.Error, stackkitcommand.StaleOperationsDigestRefusalPrefix) {
+		return typedStackKitFailure{ReasonCode: StackKitReasonStaleOperationsDigest, Retryable: false}
 	}
 	if inner, ok := envelope.serviceDenial(); ok {
 		envelope = inner

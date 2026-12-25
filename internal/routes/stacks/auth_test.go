@@ -20,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
@@ -611,6 +612,302 @@ func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
 	}
 }
 
+func TestPrivilegedRouteDecisionForOlderRunningAndNotAppliedStacks(t *testing.T) {
+	committed := cloneTestSpec(map[string]any{
+		"kit":    map[string]any{"slug": "cloud-kit"},
+		"access": map[string]any{"cloud-public-admin": map[string]any{"exposure": "public", "privilege": "admin", "authentication": "human"}},
+		"routes": map[string]any{"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"}},
+	})
+
+	prev := currentSpecMigrator()
+	t.Cleanup(func() { ConfigureSpecMigrator(prev) })
+
+	// Ready corrector simulating the pinned StackKits CLI confirming the candidate.
+	ConfigureSpecMigrator(testPrivilegedRouteCorrector{correction: specv2.CorrectionReady})
+
+	t.Run("legacy_running_single_node_without_rollout_binding_is_ready", func(t *testing.T) {
+		stack := &controlplane.Stack{
+			ID: "legacy-running", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			Status: "running", Config: map[string]any{"stack_spec_v2": committed},
+		}
+		decision := PrivilegedRouteDecisionForStack(t.Context(), stack, nil)
+		if decision == nil || len(decision.Options) != 1 {
+			t.Fatalf("decision = %+v, want 1 option", decision)
+		}
+		// Without tenantguard active in unit tests, keep-remote becomes on_server;
+		// crucially it is NOT not_applied.
+		if decision.Options[0].Correction == specv2.CorrectionNotApplied {
+			t.Fatalf("legacy running single-node stack got correction=%q, want ready/on_server", decision.Options[0].Correction)
+		}
+		if !orchestrator.CanSettlePrivilegedRoutes(stack.Status, stack.Config) {
+			t.Fatal("CanSettlePrivilegedRoutes = false for legacy running single-node stack")
+		}
+	})
+
+	t.Run("legacy_running_stays_settleable_across_provisioning_and_failed_retry", func(t *testing.T) {
+		decision := specv2.PreparePrivilegedRouteDecision(committed)
+		settled := cloneTestSpec(decision.Options[0].CandidateSpec)
+		store := controlplane.NewMemoryStore()
+		stack, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+			ID: "legacy-lifecycle", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			Status: "running", Config: map[string]any{"stack_spec_v2": cloneTestSpec(committed)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !orchestrator.CanSettlePrivilegedRoutes(stack.Status, stack.Config) {
+			t.Fatal("running legacy stack must be settleable")
+		}
+		// Submit records PendingSettlement with LegacyRunningHome=true; the
+		// orchestrator then moves the stack to provisioning and, on failure, to error.
+		stack, err = store.CompareAndSwapStackConfig(t.Context(), controlplane.StackConfigCAS{
+			TenantID: "tenant-1", StackID: "legacy-lifecycle",
+			ExpectedUpdatedAt: stack.UpdatedAt, Config: stack.Config,
+			SubmitSettlement: &controlplane.PendingSettlement{JobID: "job-settle-1", Candidate: settled, LegacyRunningHome: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range []string{"provisioning", "error"} {
+			if !orchestrator.CanSettlePrivilegedRoutes(status, stack.Config) {
+				t.Fatalf("legacy stack with PendingSettlement lost eligibility in status=%q", status)
+			}
+			probe := *stack
+			probe.Status = status
+			got := PrivilegedRouteDecisionForStack(t.Context(), &probe, nil)
+			if got == nil || len(got.Options) != 1 || got.Options[0].Correction == specv2.CorrectionNotApplied {
+				t.Fatalf("status=%q decision=%+v, must not downgrade to not_applied", status, got)
+			}
+		}
+		// A PendingSettlement without LegacyRunningHome (e.g. from a never-applied
+		// stack retrying a failed source job) must NOT turn an error stack into a
+		// legacy running home.
+		nonLegacyStore := controlplane.NewMemoryStore()
+		nonLegacy, err := nonLegacyStore.CreateStack(t.Context(), controlplane.CreateStackRequest{
+			ID: "non-legacy-pending", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			Status: "error", Config: map[string]any{"stack_spec_v2": cloneTestSpec(committed)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonLegacy, err = nonLegacyStore.CompareAndSwapStackConfig(t.Context(), controlplane.StackConfigCAS{
+			TenantID: "tenant-1", StackID: "non-legacy-pending",
+			ExpectedUpdatedAt: nonLegacy.UpdatedAt, Config: nonLegacy.Config,
+			SubmitSettlement: &controlplane.PendingSettlement{JobID: "job-source-1", Candidate: settled},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if orchestrator.CanSettlePrivilegedRoutes("error", nonLegacy.Config) {
+			t.Fatal("never-applied stack with non-legacy PendingSettlement must not be treated as legacy running")
+		}
+		// Without PendingSettlement, a non-running stack without rollout binding
+		// is still not_applied.
+		if orchestrator.CanSettlePrivilegedRoutes("error", map[string]any{"stack_spec_v2": committed}) {
+			t.Fatal("error stack without PendingSettlement must not be treated as legacy running")
+		}
+	})
+
+	t.Run("kombify_me_address_prefix_running_stack_excluded", func(t *testing.T) {
+		kombifyMeInstallZone := cloneTestSpec(committed)
+		kombifyMeInstallZone["network"] = map[string]any{"domain": map[string]any{"base": "sh-abc123.kombify.me"}}
+		kombifyMeApex := cloneTestSpec(committed)
+		kombifyMeApex["network"] = map[string]any{"domain": map[string]any{"base": "kombify.me"}}
+		kombifyMeMetaMode := cloneTestSpec(committed)
+		kombifyMeMetaMode["metadata"] = map[string]any{"address_mode": "kombify-me"}
+		kombifyMeMetaPrefix := cloneTestSpec(committed)
+		kombifyMeMetaPrefix["metadata"] = map[string]any{"kombify_me_address_prefix": "abc123"}
+		for _, cfg := range []map[string]any{
+			{"stack_spec_v2": kombifyMeInstallZone},
+			{"stack_spec_v2": kombifyMeApex},
+			{"stack_spec_v2": kombifyMeMetaMode},
+			{"stack_spec_v2": kombifyMeMetaPrefix},
+			{"stack_spec_v2": committed, "kombify_me_address_prefix": "abc123"},
+			{"stack_spec_v2": committed, "user_config": map[string]any{"kombify_me_address_prefix": "abc123"}},
+			{"stack_spec_v2": committed, "bound_spec_path": "stack-spec.bound.yaml"},
+		} {
+			if orchestrator.CanSettlePrivilegedRoutes("running", cfg) {
+				t.Fatalf("CanSettlePrivilegedRoutes admitted split-prefix stack config: %v", cfg)
+			}
+		}
+	})
+
+	t.Run("bound_spec_running_stack_stays_not_applied", func(t *testing.T) {
+		stack := &controlplane.Stack{
+			ID: "bound-running", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			Status: "running", Config: map[string]any{
+				"stack_spec_v2":                        committed,
+				jobs.StackKitRolloutBindingResultField: map[string]any{"stackkit": "cloud-kit@0.70.0", "spec_path": "stack-spec.yaml", "bound_spec_path": "bound.yaml"},
+			},
+		}
+		if orchestrator.CanSettlePrivilegedRoutes(stack.Status, stack.Config) {
+			t.Fatal("CanSettlePrivilegedRoutes admitted a bound-spec stack")
+		}
+	})
+
+	t.Run("pending_not_applied_preserves_not_supported", func(t *testing.T) {
+		ConfigureSpecMigrator(testPrivilegedRouteCorrector{correction: specv2.CorrectionNotSupported})
+		t.Cleanup(func() { ConfigureSpecMigrator(testPrivilegedRouteCorrector{correction: specv2.CorrectionReady}) })
+		basement := cloneTestSpec(map[string]any{
+			"kit":    map[string]any{"slug": "basement-kit"},
+			"access": map[string]any{"cloud-public-admin": map[string]any{"exposure": "public", "privilege": "admin", "authentication": "human"}},
+			"routes": map[string]any{"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"}},
+		})
+		stack := &controlplane.Stack{
+			ID: "pending-unsupported", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			Status: "pending", Config: map[string]any{"stack_spec_v2": basement},
+		}
+		decision := PrivilegedRouteDecisionForStack(t.Context(), stack, nil)
+		if decision == nil || len(decision.Options) == 0 {
+			t.Fatalf("decision = %+v", decision)
+		}
+		for _, opt := range decision.Options {
+			if opt.Choice == specv2.PrivilegedRouteLocalOnly && opt.Correction != specv2.CorrectionNotSupported {
+				t.Fatalf("local-only correction = %q, want %q", opt.Correction, specv2.CorrectionNotSupported)
+			}
+		}
+	})
+}
+
+func TestDeployStackAdmitsNotAppliedPrivilegedRouteSettlement(t *testing.T) {
+	committed := cloneTestSpec(map[string]any{
+		"kit":    map[string]any{"slug": "cloud-kit"},
+		"access": map[string]any{"cloud-public-admin": map[string]any{"exposure": "public", "privilege": "admin", "authentication": "human"}},
+		"routes": map[string]any{"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"}},
+	})
+	decision := specv2.PreparePrivilegedRouteDecision(committed)
+	if decision == nil || len(decision.Options) != 1 {
+		t.Fatalf("decision = %+v", decision)
+	}
+	settled := cloneTestSpec(decision.Options[0].CandidateSpec)
+
+	newFixture := func(status string) (*controlplane.MemoryStore, crudRouteHandlers) {
+		store := controlplane.NewMemoryStore()
+		if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+			ID: "s-not-applied", TenantID: "owner-1", OwnerSubjectID: "owner-1", Name: "Legacy Home", Status: status,
+			Config: map[string]any{"stack_spec_v2": cloneTestSpec(committed)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return store, crudRouteHandlers{
+			stackStore:     store,
+			jobStore:       store,
+			deploymentMode: config.ModeSaaS,
+			specMigrator:   testPrivilegedRouteCorrector{correction: specv2.CorrectionReady},
+		}
+	}
+
+	makeEvent := func(t *testing.T, claims middleware.StepUpClaims, body any) (*httpx.Event, *httptest.ResponseRecorder) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s-not-applied/deploy", bytes.NewReader(raw))
+		req.SetPathValue("id", "s-not-applied")
+		ctx := identity.NewContext(signedInContext(t), &identity.Identity{UserID: "owner-1"})
+		ctx = middleware.WithVerifiedStepUp(ctx, claims)
+		rec := httptest.NewRecorder()
+		return &httpx.Event{Request: req.WithContext(ctx), Response: rec}, rec
+	}
+
+	freshOwner := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser, ACR: middleware.ACRMultiFactor, AuthTime: time.Now().UTC()}
+	plainOwner := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser}
+	agent := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "ainst-1"}
+
+	t.Run("agent_is_refused", func(t *testing.T) {
+		store, h := newFixture("pending")
+		stack, _ := store.GetStack(t.Context(), "owner-1", "s-not-applied")
+		e, rec := makeEvent(t, agent, map[string]any{"candidate_spec": settled, "owner_approved": true})
+		if _, err := h.admitNotAppliedDeploySettlement(e, stack, settled, true); err == nil || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), reasonPrivilegedRoutePersonOnly) {
+			t.Fatalf("agent = %v status=%d body=%s", err, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("owner_without_mfa_needs_step_up", func(t *testing.T) {
+		store, h := newFixture("pending")
+		stack, _ := store.GetStack(t.Context(), "owner-1", "s-not-applied")
+		e, rec := makeEvent(t, plainOwner, map[string]any{"candidate_spec": settled, "owner_approved": true})
+		if _, err := h.admitNotAppliedDeploySettlement(e, stack, settled, true); err == nil || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), reasonPrivilegedRouteStepUp) {
+			t.Fatalf("plain owner = %v status=%d body=%s", err, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("unapproved_or_tampered_candidate_refused", func(t *testing.T) {
+		store, h := newFixture("pending")
+		stack, _ := store.GetStack(t.Context(), "owner-1", "s-not-applied")
+		e, rec := makeEvent(t, freshOwner, map[string]any{"candidate_spec": settled, "owner_approved": false})
+		if _, err := h.admitNotAppliedDeploySettlement(e, stack, settled, false); err == nil || rec.Code != http.StatusBadRequest {
+			t.Fatalf("unapproved = %v status=%d body=%s", err, rec.Code, rec.Body.String())
+		}
+		tampered := cloneTestSpec(settled)
+		tampered["extra"] = "unexpected"
+		e, rec = makeEvent(t, freshOwner, map[string]any{"candidate_spec": tampered, "owner_approved": true})
+		if _, err := h.admitNotAppliedDeploySettlement(e, stack, tampered, true); err == nil || rec.Code != http.StatusBadRequest {
+			t.Fatalf("tampered = %v status=%d body=%s", err, rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("running_stack_is_rejected_by_deploy", func(t *testing.T) {
+		_, h := newFixture("running")
+		e, _ := makeEvent(t, freshOwner, map[string]any{"candidate_spec": settled, "owner_approved": true})
+		err := h.deployStack(e)
+		if err == nil || !strings.Contains(err.Error(), "already running") {
+			t.Fatalf("running stack deploy err=%v, want already running error", err)
+		}
+	})
+
+	t.Run("owner_with_fresh_mfa_persists_corrected_spec_for_deploy", func(t *testing.T) {
+		store, h := newFixture("pending")
+		stack, _ := store.GetStack(t.Context(), "owner-1", "s-not-applied")
+		e, rec := makeEvent(t, freshOwner, map[string]any{"candidate_spec": settled, "owner_approved": true})
+		updated, err := h.admitNotAppliedDeploySettlement(e, stack, settled, true)
+		if err != nil {
+			t.Fatalf("admitNotAppliedDeploySettlement: %v (status=%d body=%s)", err, rec.Code, rec.Body.String())
+		}
+		if refs := specv2.LegacyPrivilegedPolicies(StoredStackSpec(updated)); len(refs) != 0 {
+			t.Fatalf("stored spec still has refused policies after settlement: %v", refs)
+		}
+		reloaded, err := store.GetStack(t.Context(), "owner-1", "s-not-applied")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refs := specv2.LegacyPrivilegedPolicies(StoredStackSpec(reloaded)); len(refs) != 0 {
+			t.Fatalf("persisted stack still has refused policies: %v", refs)
+		}
+		// Re-submitting the identical candidate after a transient deploy-start
+		// failure (e.g. ErrNoAssignedWorkers) stays idempotent instead of 400.
+		e2, rec2 := makeEvent(t, freshOwner, map[string]any{"candidate_spec": settled, "owner_approved": true})
+		again, err := h.admitNotAppliedDeploySettlement(e2, reloaded, settled, true)
+		if err != nil || again == nil {
+			t.Fatalf("idempotent retry of already-saved candidate = %v (status=%d body=%s)", err, rec2.Code, rec2.Body.String())
+		}
+	})
+}
+
+type testPrivilegedRouteCorrector struct {
+	correction string
+}
+
+func (c testPrivilegedRouteCorrector) MigrateBootstrapLevel(_ context.Context, stored map[string]any) (*specv2.BootstrapLevelMigrationResult, error) {
+	return &specv2.BootstrapLevelMigrationResult{CanonicalSpec: stored}, nil
+}
+
+func (c testPrivilegedRouteCorrector) MigrateAdminConsolePolicies(_ context.Context, stored map[string]any) (*specv2.AdminConsolePolicyMigrationResult, error) {
+	return &specv2.AdminConsolePolicyMigrationResult{CanonicalSpec: stored}, nil
+}
+
+func (c testPrivilegedRouteCorrector) CorrectPrivilegedRoutes(_ context.Context, committed map[string]any) *specv2.PrivilegedRouteDecision {
+	decision := specv2.PreparePrivilegedRouteDecision(committed)
+	if decision == nil {
+		return nil
+	}
+	for i := range decision.Options {
+		decision.Options[i].Correction = c.correction
+	}
+	return decision
+}
+
 // Identity reads must authorize the exact owner/tenant before consulting runtime
 // state, including the normal no-provider response.
 func TestStackIdentityReadAuthorizationAndAvailability(t *testing.T) {
@@ -708,6 +1005,9 @@ func TestWizardInvitationRequiresScopedOwnerApproval(t *testing.T) {
 		{"open", `["photos","files"]`, `"all"`, 409, true},
 		{"different", `["photos","files"]`, `["files","media"]`, 409, true},
 		{"exact", `["photos","files"]`, `["files","photos"]`, 201, true},
+		{"agent through MCP", `["photos","files"]`, `["files","photos"]`, 403, false},
+		{"signed agent", `["photos","files"]`, `["files","photos"]`, 403, false},
+		{"on behalf of the owner", `["photos","files"]`, `["files","photos"]`, 403, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
@@ -747,11 +1047,22 @@ func TestWizardInvitationRequiresScopedOwnerApproval(t *testing.T) {
 			event, rec := stackStoreRequestEvent("owner", "tenant")
 			event.Request.SetPathValue("id", "stack")
 			event.Request.Body = io.NopCloser(bytes.NewReader(raw))
+			switch tc.name {
+			case "agent through MCP":
+				event.Request = event.Request.WithContext(preenrollment.MarkAgentCall(event.Request.Context()))
+			case "signed agent":
+				event.Request = event.Request.WithContext(middleware.WithVerifiedStepUp(event.Request.Context(), middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "agent-1"}))
+			case "on behalf of the owner":
+				event.Request = event.Request.WithContext(middleware.WithVerifiedStepUp(event.Request.Context(), middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeDelegatedUser, AgentID: "agent-1"}))
+			}
 			if err := h.createHouseholdInvitation(event); err != nil {
 				t.Fatal(err)
 			}
 			if dispatched != tc.dispatch || rec.Code != tc.want {
 				t.Fatalf("status %d, dispatched %t, want %d/%t", rec.Code, dispatched, tc.want, tc.dispatch)
+			}
+			if tc.want == 403 && (!strings.Contains(rec.Body.String(), householdInvitationPersonOnly) || !strings.Contains(rec.Body.String(), "/settings?tab=homelab")) {
+				t.Fatalf("the refusal names no reason or no route for the person: %s", rec.Body.String())
 			}
 			if rec.Code != 201 && strings.Contains(rec.Body.String(), "https://id.example.test/setup") {
 				t.Fatal("unconfirmed link disclosed")
@@ -763,6 +1074,120 @@ func TestWizardInvitationRequiresScopedOwnerApproval(t *testing.T) {
 				if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || !slices.Equal(reply.Data.Invitation.Apps, []string{"files", "photos"}) {
 					t.Fatal("missing confirmed scope")
 				}
+			}
+		})
+	}
+}
+
+// Every answer that carries the owner-spec access gives the bootstrap token to
+// the person's own call; an agent reads that the rollout holds it.
+func TestOwnerSpecBootstrapTokenIsAnsweredOnlyToThePerson(t *testing.T) {
+	access := ownerSpecBootstrapAccess{Token: "bootstrap-token-value", Endpoint: ownerSpecEndpoint("stack-1"), ExpiresAt: time.Now().Add(time.Minute)}
+	answers := map[string]func(*testing.T, *httpx.Event) error{
+		"create": func(_ *testing.T, e *httpx.Event) error {
+			return crudRouteHandlers{jobStore: controlplane.NewMemoryStore()}.dispatchCreateStack(e, createStackDispatch{tenantID: "tenant", stackID: "stack-1", name: "Home", ownerSpecAccess: access})
+		},
+		"deploy": func(_ *testing.T, e *httpx.Event) error { return deployAccepted(e, "job-1", access) },
+		"resume and retry": func(_ *testing.T, e *httpx.Event) error {
+			return writeRecoveryAccepted(e, recoveryAcceptedResponse{StackID: "stack-1", JobID: "job-1"}, access)
+		},
+		"wizard run": func(t *testing.T, e *httpx.Event) error {
+			store := controlplane.NewMemoryStore()
+			h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
+			run := &wizardRunState{tenantID: "tenant", ownerID: "owner", runID: "run-1", key: "key-1", requestHash: strings.Repeat("a", 64), effectiveKind: specv2.RunKindFirstRun, homelab: &controlplane.Homelab{ID: "home"}}
+			run.request.Intent.Server.Transport = specv2.TransportKombifyCloud
+			run.request.Intent.RunKind = specv2.RunKindFirstRun
+			err := h.finishWizardFound(e, run, wizardFoundOutcome{stack: &persistedStack{Id: "stack-1", Name: "Home"}, name: "Home", projection: &specv2.Projection{}, ownerSpecAccess: access})
+			// A replay answers from the ledger, so the token must not be in it.
+			stored, readErr := store.GetWizardRunByKey(t.Context(), "tenant", "owner", run.key)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if raw, _ := json.Marshal(stored); strings.Contains(string(raw), access.Token) {
+				t.Fatal("the run ledger stores the bootstrap token")
+			}
+			return err
+		},
+	}
+	for caller, origin := range map[string]func(context.Context) context.Context{
+		"person": func(ctx context.Context) context.Context { return ctx },
+		"MCP":    preenrollment.MarkAgentCall,
+		"signed agent": func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "agent-1"})
+		},
+	} {
+		for name, answer := range answers {
+			t.Run(name+"/"+caller, func(t *testing.T) {
+				event, rec := stackStoreRequestEvent("owner", "tenant")
+				event.Request = event.Request.WithContext(origin(event.Request.Context()))
+				if err := answer(t, event); err != nil {
+					t.Fatal(err)
+				}
+				body, person := rec.Body.String(), caller == "person"
+				if rec.Code != http.StatusAccepted || strings.Contains(body, access.Token) != person || strings.Contains(body, `"guidance"`) == person {
+					t.Fatalf("status %d: %s", rec.Code, body)
+				}
+			})
+		}
+	}
+}
+
+// The owner's sign-in link goes to the person's own call. For an agent no link
+// is created, and a home without a sign-in service refuses it.
+func TestOwnerActivationLinkGoesOnlyToThePerson(t *testing.T) {
+	const link = "https://id.example.test/setup"
+	signed := func(principalType, agentID string) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: principalType, AgentID: agentID})
+		}
+	}
+	for name, tc := range map[string]struct {
+		origin   func(context.Context) context.Context
+		stack    string
+		want     int
+		wantLink bool
+	}{
+		"local session":             {func(ctx context.Context) context.Context { return ctx }, "stack", 200, true},
+		"signed person":             {signed(middleware.PrincipalTypeUser, ""), "stack", 200, true},
+		"MCP":                       {preenrollment.MarkAgentCall, "stack", 200, false},
+		"signed agent":              {signed(middleware.PrincipalTypeAgent, "agent-1"), "stack", 200, false},
+		"on behalf of the person":   {signed(middleware.PrincipalTypeDelegatedUser, "agent-1"), "stack", 200, false},
+		"no signed principal type":  {signed("", ""), "stack", 200, false},
+		"agent, no sign-in service": {preenrollment.MarkAgentCall, "bare", 409, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			for id, config := range map[string]map[string]any{
+				"stack": {stackConfigKeySpecV2: map[string]any{"metadata": map[string]any{"identity_provider": "pocketid"}}},
+				"bare":  {},
+			} {
+				if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{ID: id, TenantID: "tenant", OwnerSubjectID: "owner", Name: id, Config: config}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
+			h.identitySnapshots = newIdentitySnapshotCoalescer()
+			issued := false
+			h.cfg.IdentityRuntime = orchestratorWizardIdentityRuntime{orch: identitySnapshotCommandRunner(func(_ context.Context, req orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error) {
+				if req.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE {
+					return nil, errors.New("unexpected operation")
+				}
+				issued = true
+				return &agentpb.StackKitResult{SensitiveResultJson: []byte(`{"data":{"status":"pending","origin":"https://id.example.test","activationURL":"` + link + `"}}`)}, nil
+			})}
+			event, rec := stackStoreRequestEvent("owner", "tenant")
+			event.Request = event.Request.WithContext(tc.origin(event.Request.Context()))
+			event.Request.SetPathValue("id", tc.stack)
+			event.Request.Body = io.NopCloser(strings.NewReader(`{"owner_approved":true}`))
+			if err := h.issueOwnerActivation(event); err != nil {
+				t.Fatal(err)
+			}
+			body := rec.Body.String()
+			if rec.Code != tc.want || issued != tc.wantLink || strings.Contains(body, link) != tc.wantLink {
+				t.Fatalf("status %d, issued %t: %s", rec.Code, issued, body)
+			}
+			if guided := strings.Contains(body, "/settings?tab=homelab") && strings.Contains(body, "step=login"); guided != (tc.want == 200 && !tc.wantLink) {
+				t.Fatalf("guidance = %t: %s", guided, body)
 			}
 		})
 	}

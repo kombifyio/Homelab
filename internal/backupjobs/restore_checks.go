@@ -115,8 +115,9 @@ type RestoreCheckNotice struct {
 type RestoreCheckNotifier func(ctx context.Context, tx *sql.Tx, notice RestoreCheckNotice) error
 
 // RestoreCheckStarter starts the test of exactly the server with this agent, as
-// the job with this id.
-type RestoreCheckStarter func(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID string) error
+// the job with this id. requestedBy is who asked for it, empty for a test of the
+// schedule.
+type RestoreCheckStarter func(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID, requestedBy string) error
 
 // RestoreCheckerConfig wires the RestoreChecker.
 type RestoreCheckerConfig struct {
@@ -220,12 +221,20 @@ func (r *RestoreChecker) start(ctx context.Context, due restoreCheck, now time.T
 	if err != nil || !claimed {
 		return false, err
 	}
-	if err := r.cfg.Start(ctx, check.tenantID, check.ownerID, check.stackID, check.nodeRef, check.agentID, check.jobID); err != nil {
-		err = fmt.Errorf("start the restore test: %w", err)
-		// Nothing ran. The home keeps its place and waits for the next night.
-		return false, errors.Join(err, r.cfg.Store.releaseRestoreCheck(context.WithoutCancel(ctx), check, now))
+	if err := r.startClaimed(ctx, check, "", now); err != nil {
+		return false, err
 	}
 	return true, nil
+}
+
+// startClaimed starts the job of a test that was claimed.
+func (r *RestoreChecker) startClaimed(ctx context.Context, check restoreCheck, requestedBy string, now time.Time) error {
+	if err := r.cfg.Start(ctx, check.tenantID, check.ownerID, check.stackID, check.nodeRef, check.agentID, check.jobID, requestedBy); err != nil {
+		err = fmt.Errorf("start the restore test: %w", err)
+		// Nothing ran. The home keeps its place and waits for the next night.
+		return errors.Join(err, r.cfg.Store.releaseRestoreCheck(context.WithoutCancel(ctx), check, now))
+	}
+	return nil
 }
 
 func (r *RestoreChecker) report(tenantID, stackID string, err error) {

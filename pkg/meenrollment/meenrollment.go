@@ -34,6 +34,13 @@ import (
 // ConfigKey is where a stack's user configuration keeps its Enrollment.
 const ConfigKey = "me_enrollment"
 
+// KeptConfigKey is where the record of a removed homelab keeps the Enrollment
+// of a home that goes on without this installation. It stands beside the user
+// configuration, which is wiped with the removal: without it nobody here could
+// give the address up when the person's data is erased. It holds the ID and the
+// Ref, which is all Release needs, and neither the e-mail address nor the name.
+const KeptConfigKey = "kept_me_enrollment"
+
 const (
 	keyLabel       = "homelab.kombify-me.enrollment-key/v1"
 	refLabel       = "homelab.kombify-me.enrollment-ref/v1"
@@ -77,8 +84,14 @@ type Enrollment struct {
 
 // Valid reports whether the enrollment can be used.
 func (e Enrollment) Valid() bool {
-	return enrollmentID.MatchString(e.ID) && ValidRef(e.Ref) && strings.Contains(e.Email, "@")
+	return e.Releasable() && strings.Contains(e.Email, "@")
 }
+
+// Releasable reports whether the enrollment can be given up.
+func (e Enrollment) Releasable() bool { return enrollmentID.MatchString(e.ID) && ValidRef(e.Ref) }
+
+// KeptMap is the form the record of a removed homelab keeps.
+func (e Enrollment) KeptMap() map[string]any { return map[string]any{"id": e.ID, "ref": e.Ref} }
 
 // ValidRef reports whether ref has the form Request answers.
 func ValidRef(ref string) bool { return keyRef.MatchString(ref) }
@@ -91,15 +104,26 @@ func (e Enrollment) Map() map[string]any {
 // FromStackConfig reads the enrollment of a stored stack configuration.
 func FromStackConfig(config map[string]any) (Enrollment, bool) {
 	user, _ := config["user_config"].(map[string]any)
-	raw, err := json.Marshal(user[ConfigKey])
-	if err != nil {
-		return Enrollment{}, false
-	}
-	var enrollment Enrollment
-	if json.Unmarshal(raw, &enrollment) != nil || !enrollment.Valid() {
+	enrollment := parse(user[ConfigKey])
+	if !enrollment.Valid() {
 		return Enrollment{}, false
 	}
 	return enrollment, true
+}
+
+// KeptFromStackConfig reads the enrollment a removed homelab left to its home:
+// enough to give it up, and nothing else.
+func KeptFromStackConfig(config map[string]any) (Enrollment, bool) {
+	enrollment := parse(config[KeptConfigKey])
+	return Enrollment{ID: enrollment.ID, Ref: enrollment.Ref}, enrollment.Releasable()
+}
+
+func parse(value any) (enrollment Enrollment) {
+	raw, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(raw, &enrollment) != nil {
+		return Enrollment{}
+	}
+	return enrollment
 }
 
 // Service runs the pinned StackKits CLI for enrollments.
@@ -175,7 +199,7 @@ func (s *Service) Enroll(ctx context.Context, homelab Homelab, enrollment Enroll
 // Release gives the enrollment and its address up at kombify Me. An
 // enrollment that is already gone is released.
 func (s *Service) Release(ctx context.Context, homelab Homelab, enrollment Enrollment) error {
-	if !enrollment.Valid() {
+	if !enrollment.Releasable() {
 		return errors.New("the kombify Me enrollment is incomplete")
 	}
 	return s.workspace(homelab, enrollment.Ref, func(dir string) error {

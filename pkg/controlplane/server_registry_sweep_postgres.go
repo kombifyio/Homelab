@@ -289,8 +289,11 @@ func (s *PostgresStore) PruneServerInventory(ctx context.Context, tenantID strin
 		if err != nil {
 			return err
 		}
-		// Find the fifth revision through the per-server latest index. OFFSET
-		// on a locking query would lock the five live snapshots as well.
+		// Find the second newest revision through the per-server latest index.
+		// OFFSET on a locking query would lock the two live snapshots as well.
+		// Keep two revisions (current + immediate predecessor) so a transient
+		// non-manifest Guard report leaves serviceInventorySeenAtSQL able to read
+		// the previous revision's observed_at without locking live rows.
 		result, err = tx.ExecContext(ctx, `
 			DELETE FROM server_inventory_snapshots
 			WHERE tenant_id = $1 AND id IN (
@@ -301,7 +304,7 @@ func (s *PostgresStore) PruneServerInventory(ctx context.Context, tenantID strin
 					  AND snap.revision < (
 						SELECT revision FROM server_inventory_snapshots
 						WHERE tenant_id = $1 AND server_id = s.id
-						ORDER BY revision DESC OFFSET 4 LIMIT 1
+						ORDER BY revision DESC OFFSET 1 LIMIT 1
 					  )
 					ORDER BY snap.revision LIMIT 500 FOR UPDATE SKIP LOCKED
 				) stale

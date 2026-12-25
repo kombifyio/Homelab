@@ -92,6 +92,7 @@ const TOPIC_CODES = {
     "stackkits_updates_on_hold",
     "stackkits_upgrade_required",
     "stackkits_upgrade_source_too_old",
+    "stale_operations_digest",
     "upgrade_kit_unsupported",
   ],
   tookLong: ["deadline_exceeded", "guard_heartbeat_timeout"],

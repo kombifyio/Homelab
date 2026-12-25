@@ -83,6 +83,27 @@
       "wizard.server.fit.pending.provider_package_unavailable",
   };
 
+  const statusHeadingKey = $derived.by<MessageKey>(() => {
+    if (status !== "pending") return `wizard.server.fit.${status}`;
+    if (
+      fit?.capacity_origin === "observed_inventory" ||
+      fit?.pending_reason === "host_offline" ||
+      fit?.pending_reason === "inventory_stale" ||
+      fit?.pending_reason === "inventory_unavailable" ||
+      fit?.pending_reason === "usage_unobserved"
+    ) {
+      return "wizard.server.fit.pending.incomplete";
+    }
+    if (
+      fit?.pending_reason === "ssh_unmeasured" ||
+      fit?.pending_reason === "host_unmeasured" ||
+      fit?.pending_reason === "substrate_unmeasured"
+    ) {
+      return "wizard.server.fit.pending.hardware";
+    }
+    return "wizard.server.fit.pending";
+  });
+
   const pendingMessage = $derived.by(() => {
     if (status !== "pending" || !fit) return undefined;
     const key: MessageKey = fit.pending_reason
@@ -247,7 +268,7 @@
   aria-live="polite"
 >
   <header class="fit-header">
-    <strong>{tr(`wizard.server.fit.${status}`)}</strong>
+    <strong>{tr(statusHeadingKey)}</strong>
     {#if fit && status !== "checking" && fit.capacity_origin !== "unmeasured"}
       <span class="fit-origin">{tr(originKey)}</span>
     {/if}

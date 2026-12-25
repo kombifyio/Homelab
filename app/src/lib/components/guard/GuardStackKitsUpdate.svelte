@@ -71,6 +71,7 @@
     "stackkits_upgrade_service_stopped",
     "stackkits_upgrade_source_too_old",
     "stackkits_updates_on_hold",
+    "stale_operations_digest",
     "upgrade_kit_unsupported",
   ];
   const unrecorded = $derived(

@@ -134,6 +134,10 @@
     homelab?: HomelabServerSelection;
     /** The connected server a new homelab is set up on, when it is known. */
     targetServerId?: string;
+    /** The server chosen inside an existing deployment to pin added use cases to. */
+    preferredLayoutServerId?: string;
+    /** Canonical goals already running on that deployment (excluded from default pins). */
+    preferredLayoutExcludedGoals?: readonly string[];
   }
 
   let {
@@ -153,6 +157,8 @@
     nodeAlternative,
     homelab,
     targetServerId,
+    preferredLayoutServerId,
+    preferredLayoutExcludedGoals,
   }: Props = $props();
 
   // Inside the embedded module the host owns the page around this frame: its
@@ -217,6 +223,12 @@
     },
     get targetServerId() {
       return targetServerId;
+    },
+    get preferredLayoutServerId() {
+      return preferredLayoutServerId;
+    },
+    get preferredLayoutExcludedGoals() {
+      return preferredLayoutExcludedGoals;
     },
   });
   const session = frame.session;
@@ -680,16 +692,27 @@
       return false;
     }
 
+    // A chosen server pin must settle and be accepted before anything is sent:
+    // never fall through to an unpinned run when a pinned preview is pending,
+    // refused, or infeasible.
+    const requiresPinnedLayout = Boolean(
+      frame.layoutSelection?.pins &&
+        Object.keys(frame.layoutSelection.pins).length > 0,
+    );
+    if (requiresPinnedLayout && !frame.layoutSettled) {
+      confirmAfterLayout = "pinned";
+      return false;
+    }
     // An app whose data the person keeps home goes to the Home server: ask
     // again with that choice and confirm once the new recommendation is
     // verified. Without one, nothing is sent.
-    if (afterHomeAsk && !frame.layoutAcceptance) {
+    if ((afterHomeAsk || requiresPinnedLayout) && !frame.layoutAcceptance) {
       cloudDataNotice = frame.layoutFailed ? "unavailable" : "home-unfit";
       return false;
     }
     switch (frame.askCloudDataHome(afterHomeAsk)) {
       case "pin":
-        confirmAfterLayout = true;
+        confirmAfterLayout = "home-ask";
         return false;
       case "no-home":
         cloudDataNotice = "home-unfit";
@@ -729,12 +752,19 @@
     return true;
   }
 
-  let confirmAfterLayout = $state(false);
+  let confirmAfterLayout = $state<"pinned" | "home-ask" | null>(null);
   let cloudDataNotice = $state<"home-unfit" | "unavailable" | null>(null);
   $effect(() => {
+    void layoutStackId;
+    void preferredLayoutServerId;
+    confirmAfterLayout = null;
+    cloudDataNotice = null;
+  });
+  $effect(() => {
     if (!confirmAfterLayout || !frame.layoutSettled) return;
-    confirmAfterLayout = false;
-    untrack(() => void handleCreate(true));
+    const pending = confirmAfterLayout;
+    confirmAfterLayout = null;
+    untrack(() => void handleCreate(pending === "home-ask"));
   });
 
   /*

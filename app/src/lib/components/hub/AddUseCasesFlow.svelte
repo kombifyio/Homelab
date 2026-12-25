@@ -38,6 +38,8 @@
     initialGoals?: string[];
     /** Preserve the guided answers handed over with the selected use case. */
     initialConfig?: StackConfig;
+    /** Optional server id from ?server= to pin added use cases onto that server. */
+    preferredServerId?: string;
     /** Remove page-owned chrome and spacing when mounted by a host. */
     embedded?: boolean;
   }
@@ -47,6 +49,7 @@
     embedded = false,
     initialGoals = [],
     initialConfig,
+    preferredServerId,
   }: Props = $props();
 
   const run = new AddUseCasesRun();
@@ -74,6 +77,7 @@
   );
   let homelabName = $state("");
   let running = $state(false);
+  let runningGoals = $state<string[]>([]);
   let deferredGoals = $state<string[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
@@ -89,6 +93,12 @@
       const deployment = await getKitDeployment(stackId);
       homelabName = deployment?.name ?? "";
       running = Boolean(deployment?.home_runs);
+      runningGoals = [
+        ...new Set([
+          ...(deployment?.desired_workloads ?? []).map((w) => w.id),
+          ...(deployment?.services ?? []),
+        ]),
+      ];
       // Profile wishes are non-executable. The owner starts one explicitly;
       // the ordinary wizard still checks catalog, placement and admission.
       const home = await getHomelab().catch(() => null);
@@ -197,6 +207,8 @@
       submitLabel={tr("layout.addUseCases.submit")}
       submittingLabel={tr("layout.addUseCases.submitting")}
       layoutStackId={stackId}
+      preferredLayoutServerId={preferredServerId}
+      preferredLayoutExcludedGoals={runningGoals}
       layoutReplacement={run.replacement}
       layoutRefresh={run.refresh}
     >

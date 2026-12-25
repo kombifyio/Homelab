@@ -14,6 +14,9 @@
       .map((goal) => goal.trim())
       .filter(Boolean),
   );
+  const preferredServerId = $derived(
+    page.url.searchParams.get("server")?.trim() || undefined,
+  );
 </script>
 
 <svelte:head>
@@ -21,5 +24,5 @@
 </svelte:head>
 
 {#key `${stackId}:${page.url.search}`}
-  <AddUseCasesFlow {stackId} {initialGoals} {initialConfig} />
+  <AddUseCasesFlow {stackId} {initialGoals} {initialConfig} {preferredServerId} />
 {/key}

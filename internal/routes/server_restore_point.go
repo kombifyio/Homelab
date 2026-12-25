@@ -31,8 +31,8 @@ import (
 // This file adds no backup engine: the read is the backup record the server's
 // Guard last reported (the same record the server detail and get_backup_status
 // show), and the operation is the governed run-backup card the managed service
-// action `backup` already runs. Nothing here refuses another action for want
-// of a restore point.
+// action `backup` already runs. One other action asks for a restore point: an
+// OS update that an agent starts (agentUpdateRestorePoint).
 
 // ServerRestorePointPosture reads the backup record one Guard last reported and
 // judges its age. *guardposture.Service implements it.
@@ -120,11 +120,43 @@ type serverRestorePointAccepted struct {
 
 // serverMaintenanceImpactView is the maintenance impact with the server's
 // newest restore point beside it. The restore point is no part of the impact
-// digest and decides nothing. It does not undo the update or the restart: it
-// tells the person or agent whether the application data has a recent copy.
+// digest. It does not undo the update or the restart: it tells the person or
+// agent whether the application data has a recent copy.
 type serverMaintenanceImpactView struct {
 	*controlplane.ServerMaintenanceImpact
 	RestorePoint serverRestorePoint `json:"restore_point"`
+	// AgentRestorePoint is set for an OS update only, whoever reads it.
+	AgentRestorePoint *agentRestorePointRequirement `json:"agent_restore_point,omitempty"`
+}
+
+// agentUpdateRestorePointMaxAge is how old the newest restore point may be when
+// an agent starts an OS update.
+const agentUpdateRestorePointMaxAge = 24 * time.Hour
+
+// agentRestorePointRequirement says whether an agent may start an OS update now
+// as far as the restore point goes. The impact shows it and the maintenance
+// action enforces it, so the two cannot drift apart.
+type agentRestorePointRequirement struct {
+	Met           bool   `json:"met"`
+	MaxAgeSeconds int64  `json:"max_age_seconds"`
+	ReasonCode    string `json:"reason_code,omitempty"`
+}
+
+// agentUpdateRestorePoint judges the restore point an agent needs before it
+// starts an OS update. Everything but a restore point known to be recent enough
+// is a refusal, an unknown backup state included. A server that makes its own
+// nightly backup has its own reason, because no agent can make one there.
+func agentUpdateRestorePoint(point serverRestorePoint) agentRestorePointRequirement {
+	out := agentRestorePointRequirement{MaxAgeSeconds: int64(agentUpdateRestorePointMaxAge / time.Second)}
+	switch {
+	case point.State == restorePointAvailable && point.AgeSeconds != nil && *point.AgeSeconds <= out.MaxAgeSeconds:
+		out.Met = true
+	case point.Create.ReasonCode == restorePointReasonManagedCustody:
+		out.ReasonCode = maintenanceReasonNightlyBackup
+	default:
+		out.ReasonCode = maintenanceReasonRestorePoint
+	}
+	return out
 }
 
 // restorePointOf is the newest restore point of one server and whether one can

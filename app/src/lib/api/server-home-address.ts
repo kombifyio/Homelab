@@ -2,6 +2,13 @@ import { fetchApi } from "./client";
 
 export type HomeAddressState = "none" | "waiting" | "confirmed" | "open";
 
+export type SignInReadinessState =
+  | "served"
+  | "waiting"
+  | "setting_up"
+  | "home_only"
+  | "unavailable";
+
 export interface HomeAddress {
   server_id: string;
   support: "available" | "update_required" | "offline" | "not_applicable";
@@ -13,26 +20,25 @@ export interface HomeAddress {
   /** Where the confirmation mail went, and the name it gives this home. */
   email?: string;
   key_label?: string;
+  /** Backend-derived sign-in readiness for every home type (no browser probes). */
+  sign_in_state?: SignInReadinessState;
+  sign_in_host?: string;
+  sign_in_reason?: string;
 }
 
 /**
  * What the owner's first passkey has to know about the home's address.
  * "device": the home is used only at home and this device does not open it yet.
+ * "setting_up": backend has not confirmed the sign-in host is served yet.
+ * "unavailable": server/status cannot be read, so the link stays withheld.
  */
-export type HomeAddressReach = "checking" | "closed" | "device" | "open";
-
-/**
- * A home at a kombify.me address signs in at a name that exists only while the
- * address is open. Asked for earlier, a network can remember for half an hour
- * that it does not exist.
- */
-export function signInNeedsOpenAddress(origin: string | undefined): boolean {
-  try {
-    return /\.(kombifyid\.com|kombify\.me)$/.test(new URL(origin ?? "").hostname);
-  } catch {
-    return false;
-  }
-}
+export type HomeAddressReach =
+  | "checking"
+  | "closed"
+  | "device"
+  | "setting_up"
+  | "unavailable"
+  | "open";
 
 function path(serverId: string): string {
   return `/api/v1/servers/${encodeURIComponent(serverId)}/home-address`;

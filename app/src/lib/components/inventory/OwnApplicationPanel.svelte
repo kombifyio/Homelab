@@ -161,7 +161,11 @@
       <dd>{stateLabel(status?.state)}</dd>
       <dt class="text-muted-foreground">{tr("ui.ownApp.health")}</dt>
       <dd data-testid="own-app-health">
-        {tr(HEALTH_KEYS[health] ?? "ui.ownApp.health.unknown")}
+        {tr(
+          health === "unknown" && status?.at
+            ? "ui.ownApp.health.unreported"
+            : (HEALTH_KEYS[health] ?? "ui.ownApp.health.unknown"),
+        )}
         {#if status?.at}<span class="text-xs text-muted-foreground">
             · {formatDateTime(status.at)}</span
           >{/if}
