@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import type { GuidanceStep } from "#lib/support/server-outcome.js";
+  import { homeNames } from "#lib/stores/home-names.svelte.js";
   import { cn } from "#lib/utils.js";
   import Button from "#lib/components/ui/Button.svelte";
 
@@ -50,6 +51,7 @@
           onclick={() => {
             if (!action.href) return;
             if (action.kind === "external") {
+              if (homeNames.hold(action.href)) return;
               window.open(action.href, "_blank", "noopener,noreferrer");
               return;
             }

@@ -6,7 +6,9 @@ package features
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
@@ -335,6 +337,7 @@ type Service struct {
 	definitions map[string]FeatureDefinition
 	edition     config.Edition
 	log         *logger.Logger
+	unanswered  sync.Map
 }
 
 type ServiceConfig struct {
@@ -399,6 +402,9 @@ func (s *Service) IsEnabled(ctx context.Context, featureKey string, userID strin
 	if !exists {
 		return false, fmt.Errorf("unknown feature: %s", featureKey)
 	}
+	if def.Key != ManagedWikiInstall && def.Key != PilotLogSeed { // these two name themselves
+		warnUnansweredFlag(ctx, &s.unanswered, signedFlagKey(def.Key))
+	}
 	value, _ := s.flagDecision(ctx, def)
 	if !value || !def.RequiresConsent || def.DefaultValue {
 		return value, nil
@@ -411,6 +417,30 @@ func (s *Service) IsEnabled(ctx context.Context, featureKey string, userID strin
 		return false, fmt.Errorf("read feature consent: %w", err)
 	}
 	return consent, nil
+}
+
+// unansweredOwnFlags notes the two flags read without a Service; a Service,
+// one per process, notes its own.
+var unansweredOwnFlags sync.Map
+
+// warnUnansweredFlag logs, once per flag and process, that Homelab decides on a
+// flag the Gateway's signed decision holds no answer for. The decision stays
+// what it is, off. The usual cause is a flag the Gateway does not ask for on
+// this route (docs/API.md "Feature flags behind the Gateway"); a rollout flag
+// without a rule at the provider looks the same. The line names the flag and
+// the evaluation state only: no person, tenant or path.
+func warnUnansweredFlag(ctx context.Context, noted *sync.Map, signedKey string) {
+	flags, present := edgeauth.FlagsFromContext(ctx)
+	if !present || flags.EvaluationState() == edgeauth.FlagEvaluationUnstated || flags.Decision(signedKey) != edgeauth.FlagUnanswered {
+		return
+	}
+	if _, asked := flags.Flags[signedKey]; asked {
+		return
+	}
+	if _, before := noted.LoadOrStore(signedKey, true); before {
+		return
+	}
+	slog.Warn("feature_flag_not_answered", "flag", signedKey, "evaluation", string(flags.EvaluationState()))
 }
 
 // flagDecision returns whether the feature is enabled and centrally controlled.
@@ -445,6 +475,7 @@ func ManagedWikiInstallEnabled(ctx context.Context, ownerID, tenantID string) bo
 		return false
 	}
 	binding, verified := flags.VerifiedDecisionBinding()
+	warnUnansweredFlag(ctx, &unansweredOwnFlags, ManagedWikiInstall)
 	return verified && binding.SubjectID == ownerID && binding.TenantID == tenantID &&
 		binding.Audience == "homelab" && binding.PublicPrefix == "/v1/homelab" && flags.Decision(ManagedWikiInstall) == edgeauth.FlagGranted
 }
@@ -458,6 +489,7 @@ func PilotLogSeedEnabled(ctx context.Context, ownerID, tenantID string) bool {
 		return false
 	}
 	binding, verified := flags.VerifiedDecisionBinding()
+	warnUnansweredFlag(ctx, &unansweredOwnFlags, PilotLogSeed)
 	return verified && binding.SubjectID == ownerID && binding.TenantID == tenantID &&
 		binding.Audience == "homelab" && binding.PublicPrefix == "/v1/homelab" && flags.Decision(PilotLogSeed) == edgeauth.FlagGranted
 }

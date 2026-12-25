@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/homerestore"
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -29,9 +31,50 @@ type stackKitLifecycleNotifier struct {
 	// releaseChanges summarizes the released notes between two StackKits
 	// releases for the use cases of the job's home.
 	releaseChanges func(ctx context.Context, tenantID, ownerID, stackID, from, to string) (changes []string, security bool, changelogURL string)
+	// restoring says what this failed job means for the restore that brings the
+	// home back from its backup, if there is one.
+	restoring func(ctx context.Context, tenantID, stackID, jobID string) (homerestore.Stop, error)
 }
 
 func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job jobs.JobSnapshot) error {
+	if jobs.HomeChangeNotReturned(job) {
+		return n.ObserveHomeChangeNotReturned(ctx, job)
+	}
+	return n.observe(ctx, job, false)
+}
+
+// ObserveHomeChangeNotReturned tells that a repair or a change set stopped
+// partway and that the home did not arrive back, whichever way the server said
+// so: in the answer of the job or when it settled the command that was cut off.
+func (n stackKitLifecycleNotifier) ObserveHomeChangeNotReturned(ctx context.Context, job jobs.JobSnapshot) error {
+	if n.outbox == nil {
+		return nil
+	}
+	notice := productnotifications.HomeChangeNotice{
+		TenantID: stackKitNotificationString(job, "tenant_id"), OwnerID: stackKitNotificationString(job, "owner_id"),
+		JobID: strings.TrimSpace(job.ID), StackID: strings.TrimSpace(job.TargetID), NodeID: stackKitNotificationNodeID(job),
+		At: time.Now(),
+	}
+	events := notice.Events()
+	if len(events) == 0 {
+		logger.Get().Warn("home_change_notification_context_incomplete", "job_id", job.ID, "tenant_id", notice.TenantID,
+			"kit_deployment_id", notice.StackID, "has_owner", notice.OwnerID != "")
+	}
+	for _, event := range events {
+		if err := n.outbox.Enqueue(ctx, event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ObserveLateHomeReturn tells how an update ended whose server could say so only
+// after the job had ended.
+func (n stackKitLifecycleNotifier) ObserveLateHomeReturn(ctx context.Context, job jobs.JobSnapshot) error {
+	return n.observe(ctx, job, true)
+}
+
+func (n stackKitLifecycleNotifier) observe(ctx context.Context, job jobs.JobSnapshot, late bool) error {
 	if n.outbox == nil {
 		return nil
 	}
@@ -60,11 +103,35 @@ func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job j
 	if job.Type == jobs.JobTypeStackKitLifecycle && strings.EqualFold(stackKitNotificationString(job, "operation"), jobs.StackKitLifecycleUpgrade) {
 		return n.observeReleaseUpdate(ctx, job, productnotifications.ReleaseUpdateNotice{
 			TenantID: tenantID, OwnerID: ownerID, JobID: strings.TrimSpace(job.ID), StackID: kitDeploymentID,
-			StackKitID: stackKitID, NodeID: nodeID, State: state, CompletedAt: completedAt,
+			StackKitID: stackKitID, NodeID: nodeID, State: state, CompletedAt: completedAt, Late: late,
 		})
 	}
 	deepLink := "/dashboard"
-	subject, body := stackKitLifecycleNotificationCopy(stackKitID, operation, state)
+	name := strings.TrimSpace(job.TargetName)
+	if name == "" {
+		name = firstStackKitNotificationString(job, "stack_name")
+	}
+	if name == "" {
+		name = stackKitID
+	}
+	subject, body, message := productnotifications.StackKitLifecycleNotice(name, operation, state)
+	// A set-up that fails while the home is being brought back is that restore
+	// stopping, not a first installation.
+	stoppedRestore := ""
+	if operation == "install" && state == string(jobs.JobStateFailed) && n.restoring != nil {
+		stop, err := n.restoring(ctx, tenantID, kitDeploymentID, job.ID)
+		if err != nil {
+			logger.Get().Warn("stackkit_lifecycle_notification_restore_unknown", "job_id", job.ID, "error", err)
+		}
+		if stop.Restore != "" {
+			if !stop.Stopped {
+				return nil // Homelab tries again by itself.
+			}
+			stoppedRestore = stop.Restore
+			subject, body, message = productnotifications.HomeRestoreStopped(stop.Continues)
+			deepLink = "/dashboard?restore=" + url.QueryEscape(kitDeploymentID)
+		}
+	}
 	payload := map[string]any{
 		"subject": subject, "body": body, "link_url": deepLink,
 		"stackkit_id": stackKitID, "kit_deployment_id": kitDeploymentID,
@@ -78,13 +145,18 @@ func (n stackKitLifecycleNotifier) ObserveTerminalJob(ctx context.Context, job j
 		priority = "high"
 	}
 	for _, channel := range []string{"in_app", "push"} {
+		key := fmt.Sprintf("homelab:stackkit:%s:%s:%s", job.ID, eventKey, channel)
+		if stoppedRestore != "" {
+			// One line for a restore that stopped, however often its set-up fails.
+			key = fmt.Sprintf("homelab:home-restore-stopped:%s:%s", stoppedRestore, channel)
+		}
 		if err := n.outbox.Enqueue(ctx, productnotifications.ProductEvent{
 			Topic: stackKitLifecycleNotificationTopic, Channel: channel,
 			Auth0UserID: ownerID, TenantID: tenantID,
-			IdempotencyKey: fmt.Sprintf("homelab:stackkit:%s:%s:%s", job.ID, eventKey, channel),
+			IdempotencyKey: key,
 			Payload:        payload, SourceApp: notificationSourceApp, EventKey: eventKey,
 			SubjectRef: "stackkit:" + stackKitID, DeepLink: deepLink,
-			GroupKey: "kit_deployment:" + kitDeploymentID, Priority: priority,
+			GroupKey: "kit_deployment:" + kitDeploymentID, Priority: priority, Message: message,
 		}); err != nil {
 			return err
 		}
@@ -138,19 +210,6 @@ func stackKitLifecycleNotificationIdentity(job jobs.JobSnapshot) (eventKey, oper
 		return "", "", "", false
 	}
 	return "stackkit." + operation + "." + state, operation, state, true
-}
-
-func stackKitLifecycleNotificationCopy(stackKitID, operation, state string) (string, string) {
-	if operation == "install" && state == string(jobs.JobStateCompleted) {
-		return "StackKit installed", fmt.Sprintf("StackKit %s was installed successfully.", stackKitID)
-	}
-	if operation == "install" {
-		return "StackKit installation failed", fmt.Sprintf("StackKit %s could not be installed.", stackKitID)
-	}
-	if state == string(jobs.JobStateCompleted) {
-		return "StackKit updated", fmt.Sprintf("StackKit %s was updated successfully.", stackKitID)
-	}
-	return "StackKit update failed", fmt.Sprintf("StackKit %s could not be updated.", stackKitID)
 }
 
 func firstStackKitNotificationString(job jobs.JobSnapshot, keys ...string) string {

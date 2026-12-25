@@ -6,6 +6,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/backupjobs"
 	"github.com/kombifyio/homelab/internal/homerestore"
+	stackroutes "github.com/kombifyio/homelab/internal/routes/stacks"
 	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -63,6 +64,7 @@ func homeRestoreOrders(deps routeDeps, actions jobs.RuntimeActions) homerestore.
 		RecordProvider: deps.orch.RecordManagedProvider,
 		Movable:        deps.orch.CanChangeManagedProvider,
 		PlanState:      homeRestorePlanState(deps.startup.cfg.DeploymentMode.IsSaaS()),
+		SetUp:          stackroutes.RestoredHomeSetUp(deps.startup.cfg.DeploymentMode, deps.orch),
 	}
 }
 

@@ -32,6 +32,7 @@
   import { companion } from "#lib/companion/ask.svelte.js";
   import type { CanonicalService } from "#lib/api/services.js";
   import {
+    applicationEntryUrl,
     applicationOpenUrl,
     applicationState,
     serviceDisplayName,
@@ -817,7 +818,8 @@
             size="sm"
             disabled={openAction.state === "disabled"}
             testId="app-sheet-open"
-            onclick={() => url && openServiceUrl({ url })}
+            onclick={() => url &&
+              openServiceUrl({ url: applicationEntryUrl(members, url) })}
           >
             <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
             {openAction.label}

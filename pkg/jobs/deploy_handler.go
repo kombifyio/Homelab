@@ -190,6 +190,10 @@ func deployPrepare(ctx context.Context, cfg *ProvisionConfig, job *Job, q *Queue
 		return nil, wrapProvisionCause(StepPrepareRollout, projectionErr,
 			"Could not rebuild the native v2 StackKits projection from the saved stack configuration.")
 	}
+	if deploySpecHasUnresolvedInstallZonePreview(persister, kombSpec, job.Snapshot().Payload) {
+		return nil, wrapProvisionCause(StepPrepareRollout, errors.New("refusing to deploy unresolved install zone preview sh.kombify.me"),
+			"The home's kombify.me address must be confirmed before setup starts.")
+	}
 	stackSpecPath, err = deployApplyRoutingOverlay(ctx, cfg, job, persister, kombSpec)
 	if err != nil {
 		return nil, err

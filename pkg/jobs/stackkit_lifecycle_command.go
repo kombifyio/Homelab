@@ -183,6 +183,9 @@ func addOperationInputs(command *agentpb.StackKitCommand, req StackKitLifecycleR
 		addHandoffInputs(command, req)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
 		addApplicationUpdateInputs(command, req)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
+		// Only the name of the step; the home knows its own address.
+		command.HomeReach = req.homeReachStep
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT:
 		// Trust import reads only the bundle; it needs no Inventory.
 		if len(req.AdvancedTrustBundle) == 0 {
@@ -305,6 +308,7 @@ var lifecycleAgentOperations = map[string]agentpb.StackKitOperation{
 	StackKitLifecycleMonitoringReconcile:              agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE,
 	StackKitLifecycleBackupConfigure:                  agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE,
 	StackKitLifecycleBackupRestore:                    agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE,
+	StackKitLifecycleHomeReach:                        agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE,
 	StackKitLifecycleBackupRestoreAbandon:             agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON,
 	StackKitLifecycleBackupRestoreActivate:            agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
 	StackKitLifecycleBackupRestoreRecover:             agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER,

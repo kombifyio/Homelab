@@ -89,8 +89,20 @@ func TestIntegrationSaaSMigrateRefusesImplicitGenesis(t *testing.T) {
 	}
 }
 
+// openIsolatedFullMigrateTestDB creates an empty database with its own public
+// schema and non-bypass migration owner, because migrations 151+ qualify
+// public.* objects explicitly and cannot run inside a non-public schema.
+func openIsolatedFullMigrateTestDB(t *testing.T) *DB {
+	t.Helper()
+	dsn := forwardNamesDSN(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	target, _, _ := newForwardBatchDatabase(t, ctx, dsn)
+	return target
+}
+
 func TestIntegrationSaaSMigrateGenesisOptInAppliesChainOnce(t *testing.T) {
-	d := openIsolatedGuardTestDB(t)
+	d := openIsolatedFullMigrateTestDB(t)
 	clearGuardEnv(t)
 	t.Setenv("KOMBIFY_EDITION", "saas-standalone")
 	t.Setenv(EnvAllowDBGenesis, "true")
@@ -107,7 +119,7 @@ func TestIntegrationSaaSMigrateGenesisOptInAppliesChainOnce(t *testing.T) {
 }
 
 func TestIntegrationSelfHostMigrateGenesisStaysPermissive(t *testing.T) {
-	d := openIsolatedGuardTestDB(t)
+	d := openIsolatedFullMigrateTestDB(t)
 	clearGuardEnv(t)
 
 	if err := d.Migrate(context.Background()); err != nil {
@@ -119,7 +131,7 @@ func TestIntegrationSelfHostMigrateGenesisStaysPermissive(t *testing.T) {
 }
 
 func TestIntegrationMigrateEnforcesExpectedDatabaseIdentityPin(t *testing.T) {
-	d := openIsolatedGuardTestDB(t)
+	d := openIsolatedFullMigrateTestDB(t)
 	clearGuardEnv(t)
 	ctx := context.Background()
 
@@ -159,9 +171,9 @@ func TestIntegrationMigrateEnforcesExpectedDatabaseIdentityPin(t *testing.T) {
 	}
 }
 
-// A database leg that ran before its service leg must leave the previous
-// binary serving only when the newer ledger entries are marked additive. The
-// isolated schema carries this binary's exact ledger and the required tables.
+// Under schema-floor verification (D-2026-10-27-06), a populated ledger that
+// meets SchemaFloor admits ahead entries (so database and service legs may roll
+// out in either order) and refuses any missing migration at or below SchemaFloor.
 func TestIntegrationVerifyAdmitsOnlyAdditiveAheadLedger(t *testing.T) {
 	d := openIsolatedGuardTestDB(t)
 	clearGuardEnv(t)
@@ -177,17 +189,26 @@ func TestIntegrationVerifyAdmitsOnlyAdditiveAheadLedger(t *testing.T) {
 		"breakglass_admin", "ril_workflow_runs", "ril_workflow_timers", "techstack_notification_outbox",
 		"provider_desired_spec_revisions", "provider_operations", "provider_operation_receipts",
 		"provider_operation_resources", "provider_operation_evidence", "provider_operation_execution_claims",
-		"provider_provision_dispatch_guards", "managed_runtime_server_slots", "managed_runtime_server_slot_generations"} {
+		"provider_provision_dispatch_guards", "managed_runtime_server_slots", "managed_runtime_server_slot_generations",
+		"managed_runtime_support_replacements"} {
 		exec("CREATE TABLE " + pgx.Identifier{table}.Sanitize() + " ()")
 	}
 	entries, err := migrationsFS.ReadDir("migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
-	newest := ""
+	floorEntry := ""
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		exec("INSERT INTO schema_migrations (version) VALUES ($1)", entry.Name())
-		newest = entry.Name()
+		if n, ok := migrationNumber(entry.Name()); ok && n <= SchemaFloor {
+			floorEntry = entry.Name()
+		}
+	}
+	if floorEntry == "" {
+		t.Fatalf("no embedded migration found at or below SchemaFloor %d", SchemaFloor)
 	}
 	var currentDatabase string
 	if err := d.QueryRowContext(ctx, "SELECT current_database()").Scan(&currentDatabase); err != nil {
@@ -203,12 +224,12 @@ func TestIntegrationVerifyAdmitsOnlyAdditiveAheadLedger(t *testing.T) {
 		t.Fatalf("additive ahead ledger refused: %v", err)
 	}
 	exec("INSERT INTO schema_migrations (version) VALUES ($1)", "998_future_drop.sql")
-	if err := d.VerifyMigrations(ctx); err == nil || !strings.Contains(err.Error(), "998_future_drop.sql") {
-		t.Fatalf("non-additive ahead ledger error = %v", err)
+	if err := d.VerifyMigrations(ctx); err != nil {
+		t.Fatalf("ahead ledger refused under schema floor: %v", err)
 	}
 	exec("DELETE FROM schema_migrations WHERE version = $1", "998_future_drop.sql")
-	exec("DELETE FROM schema_migrations WHERE version = $1", newest)
-	if err := d.VerifyMigrations(ctx); err == nil || !strings.Contains(err.Error(), "missing ["+newest+"]") {
-		t.Fatalf("missing ledger error = %v", err)
+	exec("DELETE FROM schema_migrations WHERE version = $1", floorEntry)
+	if err := d.VerifyMigrations(ctx); !errors.Is(err, ErrSchemaFloorUnmet) || !strings.Contains(err.Error(), floorEntry) {
+		t.Fatalf("missing floor ledger error = %v, want ErrSchemaFloorUnmet naming %s", err, floorEntry)
 	}
 }

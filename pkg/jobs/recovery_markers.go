@@ -39,6 +39,9 @@ func ManagedProvisionWaitCheckpoint(result map[string]interface{}) (string, bool
 		return reason, true
 	case WaitReasonCanonicalGuardEvidence:
 		return reason, resultString(result, "runtime_phase") == string(RuntimePhaseLeaseReady)
+	case WaitReasonHomeAddressConfirmation:
+		phase := resultString(result, "runtime_phase")
+		return reason, phase == RuntimePhaseAwaitingHomeAddress || phase == string(RuntimePhaseLeaseReady)
 	default:
 		return "", false
 	}

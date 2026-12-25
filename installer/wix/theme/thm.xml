@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The setup window: one light look, because the WiX standard bootstrapper knows no dark one. Colours are written
+  blue-green-red (paper F7F9FB, ink 0A0D0E). The pictures are drawn at four times their size on the paper colour.
+  Arabic and Chinese get their own copy, which build-windows-installer.ps1 makes from this file.
+-->
+<Theme xmlns="http://wixtoolset.org/schemas/v4/thmutil">
+  <Font Id="0" Height="-14" Weight="400" Foreground="0E0D0A" Background="FBF9F7">Segoe UI</Font>
+  <Font Id="1" Height="-22" Weight="600" Foreground="0E0D0A" Background="FBF9F7">Segoe UI</Font>
+  <Font Id="2" Height="-13" Weight="400" Foreground="68615B" Background="FBF9F7">Segoe UI</Font>
+  <Font Id="3" Height="-18" Weight="600" Foreground="0E0D0A" Background="FBF9F7">Segoe UI</Font>
+  <Font Id="4" Height="-14" Weight="600" Foreground="FFFFFF">Segoe UI</Font>
+  <Font Id="5" Height="-14" Weight="600" Foreground="0E0D0A">Segoe UI</Font>
+
+  <Window Width="480" Height="340" HexStyle="100a0000" FontId="0" Caption="#(loc.Caption)">
+    <ImageControl X="32" Y="28" Width="48" Height="48" ImageFile="logo.png" Visible="yes" />
+    <Label X="94" Y="25" Width="-32" Height="30" FontId="1" Visible="yes" DisablePrefix="yes">#(loc.Title)</Label>
+    <Label X="95" Y="56" Width="-32" Height="20" FontId="2" Visible="yes" DisablePrefix="yes">
+      <Text>#(loc.SetupWithoutAccount)</Text>
+      <Text Condition="HomelabAccount = 1">#(loc.SetupWithAccount)</Text>
+    </Label>
+
+    <Page Name="Help">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">#(loc.HelpHeader)</Label>
+      <Label X="32" Y="132" Width="-32" Height="136" FontId="2" DisablePrefix="yes">#(loc.HelpText)</Label>
+      <Button Name="HelpCloseButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.HelpCloseButton)</Text>
+        <CloseWindowAction />
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+
+    <Page Name="Loading">
+      <Label Name="CheckingForUpdatesLabel" X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes" Visible="no" />
+    </Page>
+
+    <Page Name="Install">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">#(loc.InstallHeader)</Label>
+      <Label X="32" Y="132" Width="-32" Height="62" FontId="0" DisablePrefix="yes">#(loc.InstallMessage)</Label>
+      <Hypertext Name="EulaHyperlink" X="32" Y="214" Width="-32" Height="42" TabStop="yes" FontId="2" HideWhenDisabled="yes">#(loc.InstallLicenseLinkText)</Hypertext>
+      <Button Name="InstallButton" X="-175" Y="-28" Width="130" Height="36" TabStop="yes" FontId="4">
+        <Text>#(loc.InstallInstallButton)</Text>
+        <ButtonImage ImageFile="primary.png" /><ButtonHoverImage ImageFile="primary-hover.png" /><ButtonSelectedImage ImageFile="primary-pressed.png" /><ButtonFocusImage ImageFile="primary-focus.png" />
+      </Button>
+      <Button Name="InstallCancelButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.InstallCancelButton)</Text>
+        <CloseWindowAction />
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+
+    <Page Name="Progress">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">#(loc.ProgressHeader)</Label>
+      <Progressbar Name="OverallCalculatedProgressbar" X="32" Y="146" Width="-32" Height="4">
+        <ProgressbarImage ImageFile="progress.png" />
+      </Progressbar>
+      <Button Name="ProgressCancelButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.ProgressCancelButton)</Text>
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+
+    <!-- Windows opens this page for "Uninstall" (command line action 4) as well as for "Modify". -->
+    <Page Name="Modify">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">
+        <Text>#(loc.ModifyHeader)</Text>
+        <Text Condition="WixBundleCommandLineAction = 4">#(loc.RemoveHeader)</Text>
+      </Label>
+      <Label X="32" Y="132" Width="-32" Height="124" FontId="0" DisablePrefix="yes">
+        <Text>#(loc.ModifyMessage)</Text>
+        <Text Condition="WixBundleCommandLineAction = 4">#(loc.RemoveMessage)</Text>
+      </Label>
+      <Button Name="RepairButton" X="-318" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5" HideWhenDisabled="yes" VisibleCondition="WixBundleCommandLineAction &lt;&gt; 4">
+        <Text>#(loc.ModifyRepairButton)</Text>
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+      <Button Name="UninstallButton" X="-175" Y="-28" Width="130" Height="36" TabStop="yes" FontId="4">
+        <Text>#(loc.ModifyUninstallButton)</Text>
+        <ButtonImage ImageFile="primary.png" /><ButtonHoverImage ImageFile="primary-hover.png" /><ButtonSelectedImage ImageFile="primary-pressed.png" /><ButtonFocusImage ImageFile="primary-focus.png" />
+      </Button>
+      <Button Name="ModifyCancelButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.ModifyCancelButton)</Text>
+        <CloseWindowAction />
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+
+    <!-- WixBundleAction: 3 and 4 remove, 6 install, 8 repair. -->
+    <Page Name="Success">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">
+        <Text>#(loc.SuccessHeader)</Text>
+        <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 6">#(loc.SuccessInstallHeader)</Text>
+        <Text Condition="WixBundleAction = 8">#(loc.SuccessRepairHeader)</Text>
+      </Label>
+      <Label X="32" Y="132" Width="-32" Height="62" FontId="0" DisablePrefix="yes" VisibleCondition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallMessage)</Label>
+      <Label X="32" Y="200" Width="-32" Height="62" FontId="0" DisablePrefix="yes" VisibleCondition="WixStdBARestartRequired">
+        <Text>#(loc.SuccessRestartText)</Text>
+        <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.SuccessUninstallRestartText)</Text>
+      </Label>
+      <Button Name="LaunchButton" X="-175" Y="-28" Width="130" Height="36" TabStop="yes" FontId="4" HideWhenDisabled="yes">
+        <Text>#(loc.SuccessLaunchButton)</Text>
+        <ButtonImage ImageFile="primary.png" /><ButtonHoverImage ImageFile="primary-hover.png" /><ButtonSelectedImage ImageFile="primary-pressed.png" /><ButtonFocusImage ImageFile="primary-focus.png" />
+      </Button>
+      <Button Name="SuccessRestartButton" X="-175" Y="-28" Width="130" Height="36" TabStop="yes" FontId="4" HideWhenDisabled="yes">
+        <Text>#(loc.SuccessRestartButton)</Text>
+        <ButtonImage ImageFile="primary.png" /><ButtonHoverImage ImageFile="primary-hover.png" /><ButtonSelectedImage ImageFile="primary-pressed.png" /><ButtonFocusImage ImageFile="primary-focus.png" />
+      </Button>
+      <Button Name="SuccessCloseButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.SuccessCloseButton)</Text>
+        <CloseWindowAction />
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+
+    <Page Name="Failure">
+      <Label X="32" Y="98" Width="-32" Height="28" FontId="3" DisablePrefix="yes">
+        <Text>#(loc.FailureHeader)</Text>
+        <Text Condition="WixBundleAction = 3 OR WixBundleAction = 4">#(loc.FailureUninstallHeader)</Text>
+        <Text Condition="WixBundleAction = 6">#(loc.FailureInstallHeader)</Text>
+        <Text Condition="WixBundleAction = 8">#(loc.FailureRepairHeader)</Text>
+      </Label>
+      <Hypertext Name="FailureLogFileLink" X="32" Y="132" Width="-32" Height="42" FontId="0" TabStop="yes" HideWhenDisabled="yes">#(loc.FailureHyperlinkLogText)</Hypertext>
+      <Hypertext Name="FailureMessageText" X="32" Y="176" Width="-32" Height="92" FontId="2" TabStop="yes" HideWhenDisabled="yes" VisibleCondition="NOT WixStdBARestartRequired" />
+      <Label X="32" Y="232" Width="-32" Height="38" FontId="2" DisablePrefix="yes" VisibleCondition="WixStdBARestartRequired">#(loc.FailureRestartText)</Label>
+      <Button Name="FailureRestartButton" X="-175" Y="-28" Width="130" Height="36" TabStop="yes" FontId="4" HideWhenDisabled="yes">
+        <Text>#(loc.FailureRestartButton)</Text>
+        <ButtonImage ImageFile="primary.png" /><ButtonHoverImage ImageFile="primary-hover.png" /><ButtonSelectedImage ImageFile="primary-pressed.png" /><ButtonFocusImage ImageFile="primary-focus.png" />
+      </Button>
+      <Button Name="FailureCloseButton" X="-32" Y="-28" Width="130" Height="36" TabStop="yes" FontId="5">
+        <Text>#(loc.FailureCloseButton)</Text>
+        <CloseWindowAction />
+        <ButtonImage ImageFile="secondary.png" /><ButtonHoverImage ImageFile="secondary-hover.png" /><ButtonSelectedImage ImageFile="secondary-pressed.png" /><ButtonFocusImage ImageFile="secondary-focus.png" />
+      </Button>
+    </Page>
+  </Window>
+</Theme>

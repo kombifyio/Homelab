@@ -22,6 +22,9 @@ type Credential struct {
 }
 
 func ValidateCustody(mode config.DeploymentMode, log *logger.Logger) error {
+	if err := auth.ValidateEncryptionKeyEnv(); err != nil {
+		return fmt.Errorf("wallet encryption configuration is invalid: %w", err)
+	}
 	if auth.GetEncryptor() != nil {
 		return nil
 	}

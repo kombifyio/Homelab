@@ -10,13 +10,14 @@ import (
 )
 
 // StartRestoreCheck starts the restore test Homelab repeats for one server by
-// itself, as the job with the id the schedule chose. A backup that is proven to come back is part of
-// every home (D-2026-12-21-17): the test changes nothing on the server and
-// removes its own copy, so it needs no approval of its own. agentID is the server
-// the schedule judged: when the home has another one by now, nothing starts.
+// itself, as the job with the id the schedule chose. A backup that is proven to
+// come back is part of every home (D-2026-12-21-17): the test changes nothing on
+// the server and removes its own copy, so it needs no approval of its own.
+// agentID is the server the schedule judged: when the home has another one by
+// now, nothing starts.
 //
-// A Modern Homelab is refused like any other repeated drill there: the pinned
-// StackKits release does not admit restore.drill on either of its servers.
+// Each server of a Modern Homelab proves its own backup, named by nodeRef. The
+// test of the Cloud server also needs Home, which approves it.
 func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID string) error {
 	request, err := o.resolveBackupNode(ctx, tenantID, ownerID, stackID, nodeRef)
 	if err != nil {

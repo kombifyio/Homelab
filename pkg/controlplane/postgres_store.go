@@ -129,25 +129,33 @@ func queryTenantRows[T any](ctx context.Context, s *PostgresStore, tenantID, que
 	}
 	var out []T
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		queryArgs := append([]any{tenantID}, args...)
-		rows, err := tx.QueryContext(ctx, query, queryArgs...)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			item, err := scan(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, *item)
-		}
-		return rows.Err()
+		var err error
+		out, err = queryTenantRowsTx(ctx, tx, tenantID, query, scan, args...)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// queryTenantRowsTx is queryTenantRows inside a transaction withTenant opened
+// for the same tenant.
+func queryTenantRowsTx[T any](ctx context.Context, tx *sql.Tx, tenantID, query string, scan func(rowScanner) (*T, error), args ...any) ([]T, error) {
+	rows, err := tx.QueryContext(ctx, query, append([]any{tenantID}, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []T
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
 }
 
 func (s *PostgresStore) withTenant(ctx context.Context, tenantID string, fn func(*sql.Tx) error) error {

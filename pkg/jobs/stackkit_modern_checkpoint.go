@@ -33,7 +33,8 @@ const (
 // admitted), followed by the member's identity renewal; link is step 5;
 // cloud_plan, the two Applies and verify are step 6. cloud_plan and verify
 // always run: they are the proof that both nodes hold Home's plan and that
-// the link works.
+// the link works. cloud_apply always runs too: cloud_plan generates the Cloud's
+// files again, and Verify accepts only an Apply of that generation.
 const (
 	modernPhaseHome       = "home"
 	modernPhaseMember     = "member"
@@ -47,7 +48,7 @@ const (
 
 // modernResumablePhases are the phases a retry may carry, in order. A retry
 // carries the longest prefix the failed rollout completed.
-var modernResumablePhases = []string{modernPhaseHome, modernPhaseMember, modernPhaseRenewal, modernPhaseLink, modernPhaseHomeApply, modernPhaseCloudApply}
+var modernResumablePhases = []string{modernPhaseHome, modernPhaseMember, modernPhaseRenewal, modernPhaseLink, modernPhaseHomeApply}
 
 // How the member phase ended.
 const (
@@ -92,32 +93,36 @@ type ModernRolloutBinding struct {
 // ModernRolloutCheckpoint is the record of one Modern rollout. It names only
 // public facts: ids, hashes, addresses and phase names.
 type ModernRolloutCheckpoint struct {
-	Version         string                `json:"version"`
-	JobID           string                `json:"job_id"`
-	Release         string                `json:"release"`
-	ReleaseArchive  string                `json:"release_archive_sha256"`
-	ReleaseIndex    string                `json:"release_index_sha256"`
-	CandidateSHA256 string                `json:"candidate_sha256"`
-	HomeAgentID     string                `json:"home_agent_id"`
-	HomeServerID    string                `json:"home_server_id"`
-	CloudAgentID    string                `json:"cloud_agent_id"`
-	CloudServerID   string                `json:"cloud_server_id"`
-	CloudAddress    string                `json:"cloud_address"`
-	PlanHash        string                `json:"plan_hash,omitempty"`
-	Binding         *ModernRolloutBinding `json:"binding,omitempty"`
-	Member          string                `json:"member,omitempty"`
-	IdentityRenewal string                `json:"identity_renewal,omitempty"`
-	HomeApplyStatus string                `json:"home_apply_status,omitempty"`
-	LeaseIssuedAt   string                `json:"lease_issued_at,omitempty"`
-	LeaseNotAfter   string                `json:"lease_not_after,omitempty"`
-	MemberIdentity  string                `json:"member_identity,omitempty"`
+	Version         string `json:"version"`
+	JobID           string `json:"job_id"`
+	Release         string `json:"release"`
+	ReleaseArchive  string `json:"release_archive_sha256"`
+	ReleaseIndex    string `json:"release_index_sha256"`
+	CandidateSHA256 string `json:"candidate_sha256"`
+	// OperationsSHA256 is the digest of the Guard's operations executable in
+	// the Inventory Home generated from. Both nodes refuse an Apply of a plan
+	// that names another one, so a Guard update ends the resume.
+	OperationsSHA256 string                `json:"operations_sha256,omitempty"`
+	HomeAgentID      string                `json:"home_agent_id"`
+	HomeServerID     string                `json:"home_server_id"`
+	CloudAgentID     string                `json:"cloud_agent_id"`
+	CloudServerID    string                `json:"cloud_server_id"`
+	CloudAddress     string                `json:"cloud_address"`
+	PlanHash         string                `json:"plan_hash,omitempty"`
+	Binding          *ModernRolloutBinding `json:"binding,omitempty"`
+	Member           string                `json:"member,omitempty"`
+	IdentityRenewal  string                `json:"identity_renewal,omitempty"`
+	HomeApplyStatus  string                `json:"home_apply_status,omitempty"`
+	LeaseIssuedAt    string                `json:"lease_issued_at,omitempty"`
+	LeaseNotAfter    string                `json:"lease_not_after,omitempty"`
+	MemberIdentity   string                `json:"member_identity,omitempty"`
 	// CertificateValidUntil and BundleExpiresAt are the windows of the member
 	// evidence certificate and identity bundle this rollout issued (RFC
 	// 3339); the link renewal (S7) renews both before they run out.
 	CertificateValidUntil string `json:"certificate_valid_until,omitempty"`
 	BundleExpiresAt       string `json:"bundle_expires_at,omitempty"`
 	// CloudApplyJob is the job whose Cloud Apply this record's cloud_apply
-	// stands for: this job once its Cloud Apply began, or the carried one.
+	// stands for: this job once its Cloud Apply began.
 	// Deletion reads the Cloud's Apply output from that job (S6b).
 	CloudApplyJob string `json:"cloud_apply_job,omitempty"`
 	// Retired names the retirements of a later change this rollout
@@ -165,6 +170,28 @@ func modernCandidateSHA256(candidate []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// modernOperationsSHA256 is the operations executable digest of Home's channel
+// in the rollout's Inventory; empty when it names none.
+func modernOperationsSHA256(inventory []byte) string {
+	var document struct {
+		ExecutionChannels map[string]struct {
+			NodeRef           string `json:"nodeRef"`
+			OperationsProcess struct {
+				ExecutableSHA256 string `json:"executableSha256"`
+			} `json:"operationsProcess"`
+		} `json:"executionChannels"`
+	}
+	if json.Unmarshal(inventory, &document) != nil {
+		return ""
+	}
+	for _, channel := range document.ExecutionChannels {
+		if channel.NodeRef == modernHomeNodeRef {
+			return channel.OperationsProcess.ExecutableSHA256
+		}
+	}
+	return ""
+}
+
 // modernAttempt is one Modern rollout's progress: its own record, published
 // into the job result at every phase boundary, and the carried record of the
 // failed rollout it resumes, if any.
@@ -180,14 +207,14 @@ type modernAttempt struct {
 
 // newModernAttempt starts the record of this rollout and admits the carried
 // record only for the same rollout: the same release (version, archive and
-// release index digests), candidate, nodes and Cloud address, a complete
-// binding and plan hash, and a home phase.
-func newModernAttempt(jobID string, seam *modernRolloutSeam, release stackkitrelease.Release, candidate []byte) *modernAttempt {
+// release index digests), candidate, operations executable, nodes and Cloud
+// address, a complete binding and plan hash, and a home phase.
+func newModernAttempt(jobID string, seam *modernRolloutSeam, release stackkitrelease.Release, candidate, inventory []byte) *modernAttempt {
 	attempt := &modernAttempt{publish: seam.Publish, record: ModernRolloutCheckpoint{
 		Version: modernRolloutVersion, JobID: jobID, Release: release.Receipt().Version,
 		ReleaseArchive: release.Receipt().ArchiveSHA256, ReleaseIndex: release.Receipt().IndexSHA256,
-		CandidateSHA256: modernCandidateSHA256(candidate),
-		HomeAgentID:     seam.Home.AgentID, HomeServerID: seam.Home.ServerID,
+		CandidateSHA256: modernCandidateSHA256(candidate), OperationsSHA256: modernOperationsSHA256(inventory),
+		HomeAgentID: seam.Home.AgentID, HomeServerID: seam.Home.ServerID,
 		CloudAgentID: seam.Cloud.AgentID, CloudServerID: seam.Cloud.ServerID, CloudAddress: seam.CloudAddress,
 		Completed: []string{},
 	}}
@@ -207,6 +234,7 @@ func modernCarriedRecordMatches(current, carried ModernRolloutCheckpoint) bool {
 	binding := carried.Binding
 	return carried.Version == modernRolloutVersion && strings.TrimSpace(carried.JobID) != "" && carried.JobID != current.JobID &&
 		carried.Release == current.Release && carried.CandidateSHA256 == current.CandidateSHA256 &&
+		carried.OperationsSHA256 == current.OperationsSHA256 &&
 		// The same version names one published artifact; the digests prove it.
 		current.ReleaseArchive != "" && current.ReleaseIndex != "" &&
 		carried.ReleaseArchive == current.ReleaseArchive && carried.ReleaseIndex == current.ReleaseIndex &&
@@ -345,8 +373,6 @@ func (a *modernAttempt) carry(phase string) {
 			record.IdentityRenewal, record.BundleExpiresAt = carried.IdentityRenewal, carried.BundleExpiresAt
 		case modernPhaseHomeApply:
 			record.HomeApplyStatus = carried.HomeApplyStatus
-		case modernPhaseCloudApply:
-			record.CloudApplyJob = carried.CloudApplyJob
 		}
 	})
 }

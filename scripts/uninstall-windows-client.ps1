@@ -77,13 +77,8 @@ foreach ($process in $processes) {
 }
 
 $shortcutPaths = @(
-    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\kombify\Homelab Runtime Desktop Client.lnk"),
-    (Join-Path ([Environment]::GetFolderPath("Desktop")) "Homelab Runtime Desktop Client.lnk"),
-    # Shortcuts written by releases before the rename ("Techstack Client") and before the product name lost its prefix ("kombify TechStack Client").
-    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\kombify\Techstack Client.lnk"),
-    (Join-Path ([Environment]::GetFolderPath("Desktop")) "Techstack Client.lnk"),
-    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\kombify\kombify TechStack Client.lnk"),
-    (Join-Path ([Environment]::GetFolderPath("Desktop")) "kombify TechStack Client.lnk")
+    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\kombify\Homelab Runtime (portable).lnk"),
+    (Join-Path ([Environment]::GetFolderPath("Desktop")) "Homelab Runtime (portable).lnk")
 )
 foreach ($shortcutPath in $shortcutPaths) {
     if (!(Test-Path -LiteralPath $shortcutPath)) { continue }
@@ -128,7 +123,7 @@ if (Test-Path -LiteralPath $resolvedInstall) {
 }
 
 if ($RemoveState) {
-    Write-Host "Homelab Runtime Desktop Client uninstalled with state removal."
+    Write-Host "Homelab Runtime uninstalled with state removal."
 } else {
-    Write-Host "Homelab Runtime Desktop Client uninstalled; state and Credential Manager entries preserved at $resolvedState"
+    Write-Host "Homelab Runtime uninstalled; state and Credential Manager entries preserved at $resolvedState"
 }

@@ -7,12 +7,7 @@
  * and fail closed without the Postgres control plane (503).
  */
 import { fetchApi, ApiRequestError } from "./client";
-import {
-  addressConfirmationOf,
-  addressRefusalOf,
-  confirmHomelabAddress,
-  type AddressEnrollment,
-} from "./homelabAddress";
+import { withConfirmedAddress, type AddressEnrollment } from "./homelabAddress";
 import type { LayoutRecommendationAcceptance } from "./layout";
 
 import { tr } from "#lib/i18n.svelte.js";
@@ -270,9 +265,6 @@ async function apiRequest<T>(
   return res.data;
 }
 
-/** Confirmations one submit goes through; each earlier failed try uses one. */
-const MAX_ADDRESS_ROUNDS = 5;
-
 /**
  * Execute a wizard run. Pass a stable idempotency key per semantic attempt:
  * the backend replays completed runs and resumes failed ones on the same key
@@ -296,19 +288,10 @@ export async function createWizardRun(
       330_000,
     );
   // A homelab on a server of one's own gets its kombify.me address under the
-  // person's account: confirm it with their session and send the run again. An
-  // earlier try may have given its enrollment up; the run then names the next.
-  let enrollment: AddressEnrollment | undefined;
-  for (let round = 0; ; round += 1) {
-    try {
-      return wizardRunResponseFromWire(await send(enrollment));
-    } catch (error) {
-      const confirmation = addressConfirmationOf(error);
-      if (!confirmation || round === MAX_ADDRESS_ROUNDS)
-        throw addressRefusalOf(error);
-      enrollment = await confirmHomelabAddress(confirmation);
-    }
-  }
+  // person's account.
+  return wizardRunResponseFromWire(
+    await withConfirmedAddress(send, "wizard.create.accountAddress.retry"),
+  );
 }
 
 /**

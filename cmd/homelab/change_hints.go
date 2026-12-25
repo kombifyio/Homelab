@@ -92,7 +92,8 @@ func terminalJobChangesLists(job jobs.JobSnapshot) bool {
 			jobs.StackKitLifecycleRemove, jobs.StackKitLifecycleAddressBind, jobs.StackKitLifecycleNetworkRebind,
 			jobs.StackKitLifecycleAdvancedChangeSet, jobs.StackKitLifecycleRollback,
 			jobs.StackKitLifecycleBackupRestoreActivate, jobs.StackKitLifecycleBackupRestoreRecover,
-			jobs.StackKitLifecycleAIProvider, jobs.StackKitLifecycleHomeTakeover:
+			jobs.StackKitLifecycleAIProvider, jobs.StackKitLifecycleHomeTakeover,
+			jobs.StackKitLifecycleHomeReach:
 			return true
 		}
 	}

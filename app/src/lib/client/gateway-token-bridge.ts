@@ -34,8 +34,9 @@ const READY_EVENT = "kombify-homelab-device-context-ready";
 // The shell injects the document binding when the page finished loading; a WebView2 host that is not this
 // client never does.
 const BINDING_WAIT_MS = 8_000;
-// The shell's own mint is bounded at 60 s (device sign-in retry rules).
-const ANSWER_WAIT_MS = 70_000;
+// The shell's own mint is bounded at 60 s (device sign-in retry rules), after up to 32 s for the Gateway's
+// window between two exchanges.
+const ANSWER_WAIT_MS = 100_000;
 
 export type ShellGatewayTokenAnswer =
   | { status: "ok"; accessToken: string; expiresAt: number }

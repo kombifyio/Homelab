@@ -212,7 +212,20 @@ func sameDesiredRouting(left, right DesiredState) bool {
 		left.LeaseID == right.LeaseID &&
 		left.Mode == right.Mode &&
 		left.Domain == right.Domain &&
+		sameAdditionalDomains(left.AdditionalDomains, right.AdditionalDomains) &&
 		left.Provenance == right.Provenance && expectationsEqual(left.Expectations, right.Expectations)
+}
+
+func sameAdditionalDomains(left, right []AdditionalDomain) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 var _ Store = (*MemoryStore)(nil)

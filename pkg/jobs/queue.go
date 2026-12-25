@@ -122,6 +122,12 @@ type Job struct {
 	managedRuntimeTarget  *ManagedRuntimeTarget `json:"-"`
 	suppressPersistence   bool                  `json:"-"`
 	executionClaimPending bool                  `json:"-"`
+	// Interrupted: an earlier process ran a part of this job. Restart is what
+	// the job came through until now.
+	Interrupted bool        `json:"-"`
+	Restart     *JobRestart `json:"-"`
+	// handOver is the state the next process goes on from, once this one stops.
+	handOver *JobSnapshot `json:"-"`
 	// H5: Per-job cancellation support
 	cancelFunc            context.CancelFunc `json:"-"` // Not serialized
 	cancellationRequested bool               `json:"-"`
@@ -313,6 +319,7 @@ func (q *Queue) Start(ctx context.Context) {
 func (q *Queue) Stop() {
 	q.log.Info("stopping_job_queue")
 	q.running.Store(false)
+	q.prepareHandOver()
 	q.cancel() // Signal workers and scheduled resumptions to stop.
 	q.cancelAllResumes()
 	q.cancelJobsForShutdown()
@@ -346,8 +353,12 @@ func (q *Queue) cancelJobsForShutdown() {
 			job.suppressPersistence = true
 			job.cancelFunc = nil
 		case JobStateRunning:
-			// The handler owns the terminal transition. Cancel its context but
-			// keep the durable execution active until the handler has unwound.
+			// The handler ends first. The queue's own end cancels its context;
+			// a job the next process goes on with is handed over then, and only
+			// the others are canceled here.
+			if q.executionSnapshotSyncer() != nil && ResumesAfterRestart(job.Type, job.TargetID, job.Payload) {
+				break
+			}
 			job.cancellationRequested = true
 			job.cancellationReason = "Job canceled during orchestrator shutdown"
 			cancel = job.cancelFunc
@@ -603,13 +614,20 @@ func (q *Queue) beginJobExecution(ctx context.Context, job *Job) (*jobExecutionA
 		q.log.Warn("job_execution_not_owned", "reason", releasechannel.ErrTenantNotOwned)
 		return nil, false
 	}
-	jobCtx, jobCancel := context.WithCancel(ctx)
-	stopQueueCancellation := context.AfterFunc(q.ctx, jobCancel)
+	jobCtx, cancelJob := context.WithCancelCause(ctx)
+	jobCancel := func() { cancelJob(nil) }
+	stopQueueCancellation := context.AfterFunc(q.ctx, func() {
+		if q.goesOnAfterRestart(job) {
+			cancelJob(errInterruptedByRestart)
+			return
+		}
+		jobCancel()
+	})
 	cleanup := func() {
 		stopQueueCancellation()
 		jobCancel()
 	}
-	jobCtx = contextWithJobAuthorization(jobCtx, job)
+	jobCtx = contextWithInterruptedRun(contextWithJobAuthorization(jobCtx, job), job)
 	if jobCtx.Err() != nil {
 		cleanup()
 		return nil, false
@@ -664,6 +682,10 @@ func (q *Queue) beginJobExecution(ctx context.Context, job *Job) (*jobExecutionA
 	if requested, reason := q.jobCancellation(job, jobCtx); requested {
 		attempt.cleanup()
 		q.clearExecutionDefer(job.ID)
+		if q.ShuttingDown() && q.goesOnAfterRestart(job) {
+			q.handOverJob(job)
+			return nil, false
+		}
 		q.cancelJobInternal(job, reason)
 		return nil, false
 	}
@@ -745,6 +767,12 @@ func (q *Queue) jobCancellation(job *Job, jobCtx context.Context) (bool, string)
 }
 
 func (q *Queue) finishJobExecution(ctx, jobCtx context.Context, job *Job, handlerErr error) {
+	if q.ShuttingDown() && q.goesOnAfterRestart(job) {
+		// Also after a handler that ended without an error: it may have left
+		// out what its canceled context did not allow any more.
+		q.handOverJob(job)
+		return
+	}
 	if requested, reason := q.jobCancellation(job, jobCtx); requested {
 		q.cancelJobInternal(job, reason)
 		return
@@ -1655,6 +1683,10 @@ func (q *Queue) Cancel(jobID string) error {
 	if state != JobStatePending && state != JobStateWaiting && state != JobStateRunning {
 		job.mu.Unlock()
 		return fmt.Errorf("cannot cancel job in state: %s", state)
+	}
+	if job.handOver != nil {
+		job.mu.Unlock()
+		return ErrRestarting
 	}
 	if state != JobStateRunning {
 		now := time.Now()

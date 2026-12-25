@@ -50,8 +50,13 @@ func (h registryRouteHandlers) attachRegistryMoveStatuses(e *httpx.Event, payloa
 		httpx.RecordDependencyFailure(e, "registry.list.move_status", err)
 		return httpx.NewInternalServerError("Failed to fetch application moves", nil)
 	}
-	if len(statuses) == 0 {
-		return nil
+	applyRegistryMoveStatuses(payload, statuses, stacks)
+	return nil
+}
+
+func applyRegistryMoveStatuses(payload *registryPayload, statuses []controlplane.WorkloadRelocationStatus, stacks []controlplane.Stack) {
+	if len(statuses) == 0 || len(stacks) == 0 || len(payload.Services) == 0 {
+		return
 	}
 	covered := registryMoveStatusCoverage(statuses, stacks)
 	for index := range payload.Services {
@@ -63,7 +68,6 @@ func (h registryRouteHandlers) attachRegistryMoveStatuses(e *httpx.Event, payloa
 			service.MoveStatus = view
 		}
 	}
-	return nil
 }
 
 // registryMoveStatusCoverage maps each runtime ref a move covers to the

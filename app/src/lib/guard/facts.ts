@@ -793,8 +793,17 @@ function reachReasonMessage(code: string | undefined): GuardMessage[] {
   return code ? [msg("guard.detail.reasonCode", { code })] : [];
 }
 
+function homeOpenFact(address: string): GuardFact {
+  return fact("reachable", "ok", msg("guard.fact.reachable.homeOpen"), {
+    details: [msg("guard.fact.reachable.address", { address })],
+  });
+}
+
 function reachableFact(evidence: GuardEvidence, now: number): GuardFact {
   const reach = evidence.reach;
+  if (!reach && evidence.home_open_at) return homeOpenFact(evidence.home_open_at);
+  if (!reach && evidence.home_without_address)
+    return fact("reachable", "ok", msg("guard.fact.reachable.notEnabled"));
   if (!reach) {
     return fact(
       "reachable",
@@ -911,6 +920,8 @@ function reachableFact(evidence: GuardEvidence, now: number): GuardFact {
               next: reasonNext ?? msg("guard.fact.reachable.pendingNext"),
             });
       }
+      // The homelab's own address is another way in than a published service.
+      if (evidence.home_open_at) return homeOpenFact(evidence.home_open_at);
       return fact("reachable", "ok", msg("guard.fact.reachable.notEnabled"), {
         observedAt,
         next: msg("guard.fact.reachable.notEnabledNext"),

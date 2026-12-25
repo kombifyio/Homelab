@@ -82,6 +82,9 @@ type ServerRuntimeRouteConfig struct {
 	// HomeAddress serves GET and POST /api/v1/servers/{serverId}/home-address.
 	// Nil leaves them unregistered.
 	HomeAddress *ServerHomeAddressRouteConfig
+	// HomeReach serves GET and POST /api/v1/servers/{serverId}/home-reach.
+	// Nil leaves them unregistered.
+	HomeReach *ServerHomeReachRouteConfig
 	// BindingRepair registers POST /api/v1/servers/{serverId}/binding-repair
 	// and advertises re_pair. Nil leaves both absent.
 	BindingRepair BindingRepairMinter
@@ -149,14 +152,16 @@ type serverRuntimeHandlers struct {
 	hostOps                 *serverHostOperationsHandlers
 	drives                  *ServerDriveRouteConfig
 	// driveReads keeps the last state each server reported of its drives.
-	driveReads *readcoalesce.Group[serverDriveState]
-	homeAddress             *ServerHomeAddressRouteConfig
+	driveReads  *readcoalesce.Group[serverDriveState]
+	homeAddress *ServerHomeAddressRouteConfig
+	homeReach   *ServerHomeReachRouteConfig
 	// availabilityReader and availabilityConfirmer back the node availability
 	// routes. They are the canonical server store itself; a store that cannot
 	// serve a windowed transition read or the confirmation write leaves the
 	// routes unregistered.
 	availabilityReader    serverTransitionWindowReader
 	availabilityConfirmer controlplane.ServerAvailabilityConfirmer
+	eventStore            controlplane.ServerEventStore
 	// maintenanceWindows writes the owner's maintenance window; offsite tells
 	// which servers hold a finished remote copy. Both are the canonical
 	// server store itself and optional.
@@ -327,7 +332,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	_, reachControl := cfg.Reach.(ServerReachControl)
-	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.RestorePoints != nil || cfg.Home != nil) && cfg.Policy == nil {
+	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.HomeReach != nil || cfg.RestorePoints != nil || cfg.Home != nil) && cfg.Policy == nil {
 		panic("RegisterServerRuntimeRoutes: inventory policy required for server detach, maintenance, security repair and reach")
 	}
 	h := serverRuntimeHandlers{
@@ -344,6 +349,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		drives:                  cfg.Drives,
 		driveReads:              newServerDriveReads(),
 		homeAddress:             cfg.HomeAddress,
+		homeReach:               cfg.HomeReach,
 		home:                    cfg.Home,
 		restorePoints:           cfg.RestorePoints,
 	}
@@ -359,8 +365,12 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		r.GET("/api/v1/servers/{serverId}/applied-state", h.appliedState)
 	}
 	h.availabilityConfirmer, _ = cfg.Store.(controlplane.ServerAvailabilityConfirmer)
+	h.eventStore, _ = cfg.Store.(controlplane.ServerEventStore)
 	h.maintenanceWindows, _ = cfg.Store.(controlplane.ServerMaintenanceWindowWriter)
 	h.offsite, _ = cfg.Store.(controlplane.OffsiteBackupServerReader)
+	if h.eventStore != nil {
+		r.PUT("/api/v1/servers/{serverId}/location", h.locationSet)
+	}
 	if h.maintenanceWindows != nil {
 		r.PUT("/api/v1/servers/{serverId}/maintenance-window", h.maintenanceWindowSet)
 		r.DELETE("/api/v1/servers/{serverId}/maintenance-window", h.maintenanceWindowEnd)
@@ -391,6 +401,10 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	if h.homeAddress != nil {
 		r.GET("/api/v1/servers/{serverId}/home-address", h.serverHomeAddress)
 		r.POST("/api/v1/servers/{serverId}/home-address", h.serverHomeAddressAction)
+	}
+	if h.homeReach != nil {
+		r.GET("/api/v1/servers/{serverId}/home-reach", h.serverHomeReach)
+		r.POST("/api/v1/servers/{serverId}/home-reach", h.serverHomeReachChange)
 	}
 	if _, ok := h.reach.(ServerReachControl); ok {
 		r.PUT("/api/v1/servers/{serverId}/reach", h.reachSetPublic)

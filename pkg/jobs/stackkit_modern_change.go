@@ -356,7 +356,7 @@ func repairModernMemberKey(ctx context.Context, sender StackKitCommandSender, jo
 	if err != nil {
 		return err
 	}
-	homePlanHash, err := inspectModernHomePlan(ctx, sender, jobID+"-retire", base, release)
+	homePlanHash, _, err := inspectModernHomePlan(ctx, sender, jobID+"-retire", base, release)
 	if err != nil {
 		return modernNodeFailure(err, modernLinkPhaseRetire, StackKitLifecyclePlan, seam.Home, modernFailureCapability)
 	}

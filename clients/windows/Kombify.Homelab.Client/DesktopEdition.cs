@@ -13,6 +13,7 @@ internal static class DesktopEdition
     public const string InstallDirectoryName = "homelab-cloud";
     // The installer's registry key below Software\kombify\Homelab (Homelab.wxs, $(var.DesktopEdition)).
     public const string RegistryEditionName = "Cloud";
+    public const string OtherRegistryEditionName = "Local";
     // The edition's own URL scheme for open-in-app (kombify-homelab-<variant>, AppLink v2).
     public const string ActivationScheme = "kombify-homelab-cloud";
     public static bool IsLocal => false;
@@ -24,6 +25,7 @@ internal static class DesktopEdition
     public const string VerifierFileName = "homelab.exe";
     public const string InstallDirectoryName = "homelab";
     public const string RegistryEditionName = "Local";
+    public const string OtherRegistryEditionName = "Cloud";
     public const string ActivationScheme = "kombify-homelab";
     public static bool IsLocal => true;
 #endif

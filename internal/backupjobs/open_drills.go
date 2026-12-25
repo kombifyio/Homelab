@@ -129,8 +129,7 @@ func (r *OpenDrillCloser) report(tenantID, stackID string, err error) {
 // rollout that ended at another step had no test, or one that passed.
 const openDrillsSQL = `
 	SELECT DISTINCT ON (s.id, v.id) s.id, s.owner_subject_id,
-		CASE WHEN COALESCE(s.config_json #>> ARRAY[$2, 'stackkit'], '') = 'modern-homelab'
-			THEN COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, '') ELSE '' END,
+		` + controlplane.ServerNodeRefSQL + `,
 		a.agent_id, d.command_id
 	FROM stacks s
 	JOIN servers v ON v.tenant_id = s.tenant_id AND v.stack_id = s.id AND v.decommissioned_at IS NULL

@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
 import type { CanonicalServer } from "../src/lib/api/registry.js";
 import { driveRefusals, drivesLook } from "./drives-look.js";
+import { homeReachLook } from "./home-reach-look.js";
 import { RECOVERY_COOKIE, identity, recoveryPost } from "./homelab-look.js";
 import { cookieValues } from "./move-look.js";
 
@@ -370,6 +371,21 @@ export function terminalLook(backend: string, flagOn = true): Plugin {
             });
           const data = drivesLook(path, change);
           return send(data ? 200 : 404, { data });
+        }
+        const reach = /^\/api\/v1\/servers\/(look-[a-z-]+)\/home-reach$/.exec(
+          path,
+        );
+        if (reach?.[1] && (req.method === "GET" || req.method === "POST")) {
+          let raw = "";
+          for await (const chunk of req) {
+            raw += chunk;
+            if (raw.length > 4096) return send(400, null);
+          }
+          const answer = homeReachLook(
+            reach[1],
+            req.method === "POST" ? JSON.parse(raw || "{}") : undefined,
+          );
+          return send(answer.status, answer.body);
         }
         // The key that opens a drive's copy is made with the homelab's recovery.
         const recovery =

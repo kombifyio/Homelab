@@ -7,7 +7,7 @@ Build the WiX v4 MSI and Burn setup.exe from the staged Windows client.
 .DESCRIPTION
 The stage is produced by scripts/package-windows-client.ps1. This script does
 not build or copy product binaries itself. It creates two scopes per edition
-(Connected adds -Cloud after kombify-Homelab):
+(Cloud adds -Cloud after kombify-Homelab):
 
   kombify-Homelab-x64.msi           per-user MSI (the default, no administrator rights)
   kombify-Homelab-Setup.exe         per-user Burn setup (the default download)
@@ -64,6 +64,30 @@ function ConvertTo-WixIdentifier([string]$Value) {
 
 function Escape-Xml([string]$Value) {
     return [System.Security.SecurityElement]::Escape($Value)
+}
+
+# The setup window of one language, made from the theme: Chinese in its own typeface, because Windows in another language
+# draws it with an old one, and Arabic read from the right. A theme measures from the right edge with negative numbers,
+# so left and right change places. The pictures stay in the folder above the language's own.
+function New-LanguageTheme([string]$ThemePath, [string]$LanguagePath, [string]$Typeface = "", [switch]$RightToLeft) {
+    $theme = [xml]::new()
+    $theme.PreserveWhitespace = $true
+    $theme.Load($ThemePath)
+    if ($Typeface) { foreach ($font in $theme.SelectNodes("//*[local-name()='Font']")) { $font.InnerText = $Typeface } }
+    foreach ($control in @(if ($RightToLeft) { $theme.SelectNodes("//*[@X]") })) {
+        $x = [int]$control.X
+        if ([int]$control.Width -gt 0) {
+            $control.X = [string](-$x)
+        } else {
+            $control.X = [string](-[int]$control.Width)
+            $control.Width = [string](-$x)
+        }
+        # SS_RIGHT and LWS_RIGHT.
+        if ($control.LocalName -eq "Label") { $control.SetAttribute("HexStyle", "2") }
+        if ($control.LocalName -eq "Hypertext") { $control.SetAttribute("HexStyle", "20") }
+    }
+    foreach ($image in $theme.SelectNodes("//*[@ImageFile]")) { $image.ImageFile = "..\$($image.ImageFile)" }
+    $theme.Save($LanguagePath)
 }
 
 function New-StageFragment([string]$StagePath, [string]$FragmentPath) {
@@ -146,10 +170,12 @@ $output = if ([IO.Path]::IsPathRooted($OutputDir)) {
 }
 $intermediate = Join-Path $output "wix-intermediate"
 $stageFragment = Join-Path $intermediate "stage-files.wxs"
+# Both scopes install the same files. The second MSI takes the finished cabinets of the first instead of compressing
+# them again; WiX compares every file's id, size and time before it reuses one.
+$cabinets = Join-Path $intermediate "cabinets"
 $suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
-# Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
-# (feed, file names, install folder, upgrade codes, registry key); only display text uses this value.
-$desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
+# Local runs without an account, Cloud with the kombify account. People read one name, "Homelab Runtime"
+# (D-2026-12-24-18); these identifiers stay in file names, install folders, upgrade codes and registry keys.
 $installDirectoryName = if ($DesktopEdition -eq "Cloud") { "homelab-cloud" } else { "homelab" }
 # Permanent codes; never regenerate them. The all-users codes are the ones every release up to
 # 0.56.x shipped, so an existing all-users installation upgrades only through the -Machine package.
@@ -187,10 +213,10 @@ foreach ($required in @(
     }
 }
 if ($DesktopEdition -eq "Local" -and !(Test-Path -LiteralPath (Join-Path $stage "homelab.exe") -PathType Leaf)) {
-    throw "Standalone Windows client stage is incomplete; missing homelab.exe"
+    throw "The Windows stage without an account is incomplete; missing homelab.exe"
 }
 if ($DesktopEdition -eq "Cloud" -and (Test-Path -LiteralPath (Join-Path $stage "homelab.exe"))) {
-    throw "Connected Windows client stage cannot contain the local Homelab Runtime."
+    throw "The Windows stage with the kombify account cannot contain the local Homelab Runtime."
 }
 
 $buildMsi = $Part -ne "Bundle"
@@ -208,7 +234,7 @@ if ($buildMsi) {
         }
     }
 }
-New-Item -ItemType Directory -Force -Path $intermediate | Out-Null
+New-Item -ItemType Directory -Force -Path $intermediate, $cabinets | Out-Null
 foreach ($scope in $scopes) {
     Remove-Item -LiteralPath $scope.BundlePath -Force -ErrorAction SilentlyContinue
     $bundleIntermediate = Join-Path $intermediate "bundle-$($scope.Name)"
@@ -217,6 +243,13 @@ foreach ($scope in $scopes) {
     }
 }
 if ($buildMsi) { New-StageFragment -StagePath $stage -FragmentPath $stageFragment }
+$arabicTheme = Join-Path $intermediate "thm-arabic.xml"
+$chineseTheme = Join-Path $intermediate "thm-chinese.xml"
+if ($buildBundle) {
+    $theme = Join-Path $PSScriptRoot "theme\thm.xml"
+    New-LanguageTheme -ThemePath $theme -LanguagePath $arabicTheme -RightToLeft
+    New-LanguageTheme -ThemePath $theme -LanguagePath $chineseTheme -Typeface "Microsoft YaHei UI"
+}
 
 $built = @()
 foreach ($scope in $scopes) {
@@ -227,10 +260,10 @@ foreach ($scope in $scopes) {
             "-arch", "x64",
             "-ext", "WixToolset.Firewall.wixext",
             "-intermediatefolder", (Join-Path $intermediate "msi-$($scope.Name)"),
+            "-cabcache", $cabinets,
             "-d", "HomelabVersion=$Version",
             "-d", "StageDir=$stage",
             "-d", "DesktopEdition=$DesktopEdition",
-            "-d", "DesktopEditionName=$desktopEditionName",
             "-d", "InstallDirectoryName=$installDirectoryName",
             "-d", "InstallScope=$($scope.InstallScope)",
             "-d", "MsiUpgradeCode=$($scope.MsiUpgradeCode)",
@@ -250,7 +283,8 @@ foreach ($scope in $scopes) {
             "-d", "HomelabVersion=$Version",
             "-d", "StageDir=$stage",
             "-d", "DesktopEdition=$DesktopEdition",
-            "-d", "DesktopEditionName=$desktopEditionName",
+            "-d", "ArabicTheme=$arabicTheme",
+            "-d", "ChineseTheme=$chineseTheme",
             "-d", "InstallDirectoryName=$installDirectoryName",
             "-d", "InstallRoot=$($scope.InstallRoot)",
             "-d", "BundleUpgradeCode=$($scope.BundleUpgradeCode)",

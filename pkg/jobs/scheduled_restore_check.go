@@ -9,6 +9,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -33,11 +34,16 @@ const (
 
 // Why a restore test waits.
 const (
-	RestoreCheckServerOff     = "server_off"
-	RestoreCheckServerBusy    = "server_busy"
-	RestoreCheckNoBackup      = "no_backup"
-	RestoreCheckNeedsUpdate   = "needs_update"
-	RestoreCheckOwnerDecision = "owner_decision"
+	RestoreCheckServerOff = "server_off"
+	// RestoreCheckHomeOff: the home server of a Modern Homelab does not answer,
+	// and only it can approve the test of the Cloud server.
+	RestoreCheckHomeOff = "home_off"
+	// RestoreCheckServerUnconfirmed: nobody confirmed the Cloud server at home yet.
+	RestoreCheckServerUnconfirmed = controlplane.RestoreCheckServerUnconfirmed
+	RestoreCheckServerBusy        = "server_busy"
+	RestoreCheckNoBackup          = "no_backup"
+	RestoreCheckNeedsUpdate       = "needs_update"
+	RestoreCheckOwnerDecision     = "owner_decision"
 	// RestoreCheckNoRoom: the test copy would not fit beside the home's data.
 	// RestoreCheckRoomUnknown: nobody could tell, so nothing is copied.
 	RestoreCheckNoRoom      = "no_room"
@@ -248,6 +254,7 @@ func restoreCheckOutcome(summary map[string]interface{}, err error) (status, cod
 	var refused *StackKitLifecycleFailedError
 	var blocked *restoreCheckBlockedError
 	var denied *AdvancedOperationDeniedError
+	var unavailable *AdvancedOperationUnavailableError
 	switch {
 	case err == nil:
 		return RestoreCheckPassed, ""
@@ -260,7 +267,8 @@ func restoreCheckOutcome(summary map[string]interface{}, err error) (status, cod
 	case errors.Is(err, errServerSilent), errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch):
 		// The server never got the command, or the test had not begun.
 		return RestoreCheckWaiting, RestoreCheckServerOff
-	case errors.As(err, &outdated):
+	case errors.As(err, &outdated), errors.As(err, &unavailable):
+		// The Guard, or the StackKits release of this home, does not know the test.
 		return RestoreCheckWaiting, RestoreCheckNeedsUpdate
 	case errors.As(err, &refused) && refused.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision:
 		return RestoreCheckWaiting, RestoreCheckOwnerDecision

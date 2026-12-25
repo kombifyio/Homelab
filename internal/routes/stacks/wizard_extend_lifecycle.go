@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
@@ -63,6 +64,12 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			return nil
 		}
 		run.captureGoalActivations(projection)
+		if strings.TrimSpace(stack.Status) == stackStatusRunning && wizardExtendSpecDigest(projection.Spec) == wizardExtendSpecDigest(specv2.WithSortedCapabilities(base)) {
+			// The home runs exactly this setup. StackKits refuses a change set
+			// without a change, and that refusal would mark the home as failed.
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This homelab already has these use cases", wizardRunDetails(
+				"wizard_extend_nothing_new", false, "You already have these", "These use cases are set up the way you chose. Pick another one or change a setting; nothing was changed."))
+		}
 		modern, err := h.crud.orch.IsModernStack(e.Request.Context(), run.tenantID, run.ownerID, stack.ID)
 		if err != nil {
 			return wizardExtendUnavailable(e, err.Error())

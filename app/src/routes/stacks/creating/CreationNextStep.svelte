@@ -2,6 +2,9 @@
   import { UseCaseFirstSteps } from "@kombiverselabs/ui/usecase";
   import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { creation } from "./creation-controller.svelte.js";
+  import HomeNamesStep from "#lib/components/HomeNamesStep.svelte";
+  import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import { homeNames } from "#lib/stores/home-names.svelte.js";
   import CreationInstallCommand from "./CreationInstallCommand.svelte";
   import {
     readyHead,
@@ -24,13 +27,21 @@
   // A verified Modern Homelab: the passkey at home is left, or nothing is.
   const modern = $derived(connectServer ? null : creation.modernOutcome);
 
-  // The rollout is done: the use cases it made ready show their first steps
+  // A home used only at home is ready for the person once this device opens it.
+  const closedHome = $derived(
+    !connectServer && installed ? homeNames.closedFor(creation.stackId) : undefined,
+  );
+  const checkingHome = $derived(!connectServer && installed && homeNames.waiting);
+
+  // Once the rollout is done: the use cases it made ready show their first steps
   // above the way on to the homelab.
   const locale = $derived(getLocale());
   const choices = new FirstStepChoices();
   let ready = $state<ReadyUseCase[]>([]);
   $effect(() => {
-    const stackId = connectServer ? "" : creation.stackId;
+    // Chosen use cases are only "ready" when the setup has run.
+    const stackId =
+      !connectServer && (installed || modern) ? creation.stackId : "";
     if (!stackId) {
       ready = [];
       return;
@@ -59,6 +70,10 @@
   <p class="mt-2 text-lg font-semibold text-foreground">
     {#if connectServer}
       {tr("creation.next.connectHeadline")}
+    {:else if closedHome}
+      {tr("homeNames.title")}
+    {:else if checkingHome}
+      {tr("creation.next.installedStatus")}
     {:else if modern === "passkey"}
       {tr("stack.link.done.passkeyHeadline")}
     {:else if modern === "done"}
@@ -69,7 +84,7 @@
       {tr("creation.next.reviewHeadline")}
     {/if}
   </p>
-  <p class="mt-1 max-w-2xl text-sm text-muted-foreground">
+  {#if !closedHome && !checkingHome}<p class="mt-1 max-w-2xl text-sm text-muted-foreground">
     {#if connectServer}
       {tr("creation.next.connectBody")}
     {:else if modern === "passkey"}
@@ -81,12 +96,16 @@
     {:else}
       {tr("creation.next.reviewBody")}
     {/if}
-  </p>
+  </p>{/if}
 
   {#if connectServer}
     <div class="mt-5">
       <CreationInstallCommand />
     </div>
+  {:else if closedHome}
+    <div class="mt-3"><HomeNamesStep home={closedHome} /></div>
+  {:else if checkingHome}
+    <LoadingNote class="mt-2" label={tr("homeNames.checking")} />
   {:else if ready.length > 0}
     <div class="mt-4 grid gap-3.5" data-testid="use-case-ready-steps">
       {#each ready as useCase, index (useCase.slug)}
@@ -128,7 +147,7 @@
     type="button"
     onclick={creation.goToStack}
     data-kx="control"
-    data-variant={connectServer ? undefined : "primary"}
+    data-variant={connectServer || closedHome || checkingHome ? undefined : "primary"}
     class="mt-5 inline-flex w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 py-3 text-sm font-medium disabled:pointer-events-none disabled:opacity-50 sm:w-auto"
     data-testid="continue-to-stackkit-rollout"
   >

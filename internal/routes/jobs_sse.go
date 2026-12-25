@@ -356,7 +356,7 @@ func apiJobResumeAvailability(reason, nextResumeAt string, now time.Time) (strin
 // over to an exact-target replacement.
 func managedRolloutRecoveryWaitReason(reason string) bool {
 	switch strings.TrimSpace(reason) {
-	case jobs.WaitReasonManagedRuntimeEnrollment, jobs.WaitReasonManagedRuntimeProvider, jobs.WaitReasonCanonicalGuardEvidence:
+	case jobs.WaitReasonManagedRuntimeEnrollment, jobs.WaitReasonManagedRuntimeProvider, jobs.WaitReasonCanonicalGuardEvidence, jobs.WaitReasonHomeAddressConfirmation:
 		return true
 	default:
 		return false
@@ -619,6 +619,8 @@ func streamJobFromStore(e *httpx.Event, stores JobRouteStores, tenantID, jobID, 
 	for {
 		select {
 		case <-e.Request.Context().Done():
+			return nil
+		case <-httpx.Draining(e.Request.Context()):
 			return nil
 		case <-timeout:
 			sendSSEEvent(e.Response, "timeout", map[string]string{

@@ -1,13 +1,19 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
@@ -181,5 +187,159 @@ func TestRegistryServicesShowsMoveStatusThroughTheHandler(t *testing.T) {
 	// The same tenant and stack read by another owner lists none of them.
 	if code, services = read(&identity.Identity{UserID: "owner-2", OrgID: "tenant-1"}); code != http.StatusOK || len(services) != 0 {
 		t.Fatalf("another owner reads %d %v", code, services)
+	}
+}
+
+// registryPageOf answers the page read from the separate reads of a store, or
+// fails like a page transaction whose one statement failed.
+type registryPageOf struct {
+	*controlplane.MemoryStore
+	fail error
+	read int
+}
+
+func (p *registryPageOf) ReadRegistryPage(ctx context.Context, tenantID, ownerID string, now time.Time) (*controlplane.RegistryPage, error) {
+	p.read++
+	if p.fail != nil {
+		return nil, p.fail
+	}
+	page := &controlplane.RegistryPage{StackJobs: map[string][]controlplane.Job{}}
+	var err [6]error
+	page.Stacks, err[0] = p.ListStacksByTenant(ctx, tenantID)
+	page.Workers, err[1] = p.ListWorkersByTenant(ctx, tenantID)
+	page.Servers, err[2] = p.ListServerRuntimesByTenant(ctx, tenantID, "")
+	page.Nodes, err[3] = p.ListNodesByTenant(ctx, tenantID)
+	page.Runtimes, err[4] = p.ListServiceRuntimes(ctx, tenantID, "", "") // every row is measured, so Services stays empty
+	page.Moves, err[5] = p.ListWorkloadRelocationStatuses(ctx, tenantID, ownerID, now)
+	return page, errors.Join(err[:]...)
+}
+
+type failingRegistryParts struct {
+	*controlplane.MemoryStore
+	workers, nodes error
+}
+
+func (s failingRegistryParts) ListWorkersByTenant(ctx context.Context, tenantID string) ([]controlplane.Worker, error) {
+	if s.workers != nil {
+		return nil, s.workers
+	}
+	return s.MemoryStore.ListWorkersByTenant(ctx, tenantID)
+}
+
+func (s failingRegistryParts) ListNodesByTenant(ctx context.Context, tenantID string) ([]controlplane.Node, error) {
+	if s.nodes != nil {
+		return nil, s.nodes
+	}
+	return s.MemoryStore.ListNodesByTenant(ctx, tenantID)
+}
+
+// The page read answers what the separate reads answer, for the owner alone,
+// and after a failed page the separate reads decide: workers are optional,
+// nodes end the request.
+func TestRegistryPageReadAnswersLikeTheSeparateReads(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	at := time.Now().UTC().Add(-time.Hour)
+	for _, stack := range [][2]string{{"source-stack", "owner-1"}, {"foreign-stack", "owner-2"}} {
+		if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: stack[0], TenantID: "tenant-1", OwnerSubjectID: stack[1], Name: stack[0], Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpsertServiceRuntime(ctx, controlplane.ServiceRuntime{ID: "svc-" + stack[0], TenantID: "tenant-1", StackID: stack[0], ServiceKey: "photos", Name: "Photos",
+			Source:   serviceregistry.SourceStackKitsInventory,
+			Metadata: map[string]any{"runtime_identity": map[string]any{"adapter": "application-compose", "runtime_ref": "photos-node-src"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedRegistryMove(t, store, at, "move-photos", "tenant-1", "owner-1", "failed", map[string]any{"workloads": []any{"photos"}},
+		map[string]any{"state": "source_resume_required", "unwind_protocol": 1})
+	read := func(h registryRouteHandlers) (string, error) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/registry/services", nil)
+		req = req.WithContext(identity.NewContext(ctx, &identity.Identity{UserID: "owner-1", OrgID: "tenant-1"}))
+		rec := httptest.NewRecorder()
+		err := h.services(&httpx.Event{Request: req, Response: rec})
+		var body struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if err == nil && json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("registry body %s", rec.Body.String())
+		}
+		return string(body.Data), err
+	}
+	parts := registryRouteHandlers{stackStore: store, workerStore: store, registryStore: store, jobStore: store, serverStore: store, serviceStore: store}
+	want, err := read(parts)
+	if err != nil || !strings.Contains(want, "move-photos") || strings.Contains(want, "foreign-stack") {
+		t.Fatalf("separate reads: %v %s", err, want)
+	}
+	page := &registryPageOf{MemoryStore: store}
+	parts.page = page
+	if got, err := read(parts); err != nil || got != want || page.read != 1 {
+		t.Fatalf("page read: %v\n got %s\nwant %s", err, got, want)
+	}
+	// Without its service store the separate reads answer, as before the page.
+	withoutServices := parts
+	withoutServices.serviceStore = nil
+	separate := withoutServices
+	separate.page = nil
+	wantWithout, _ := read(separate)
+	if got, err := read(withoutServices); err != nil || got != wantWithout || page.read != 1 {
+		t.Fatalf("without a service store: %v, page reads %d\n got %s\nwant %s", err, page.read, got, wantWithout)
+	}
+	page.fail = errors.New("one statement failed")
+	if got, err := read(parts); err != nil || got != want {
+		t.Fatalf("after a failed page: %v %s", err, got)
+	}
+	parts.workerStore = failingRegistryParts{MemoryStore: store, workers: errors.New("workers down")}
+	if got, err := read(parts); err != nil || got != want {
+		t.Fatalf("workers are optional: %v %s", err, got)
+	}
+	parts.registryStore = failingRegistryParts{MemoryStore: store, nodes: errors.New("nodes down")}
+	if _, err := read(parts); err == nil {
+		t.Fatal("a failed node read must end the request")
+	}
+}
+
+// A page the database itself keeps failing is skipped for a moment; what one
+// caller was refused, or one home's data, never decides for the next caller.
+func TestFailedPageReadPausesOnlyForDatabaseFaults(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	for name, tc := range map[string]struct {
+		err    error
+		pauses bool
+	}{
+		"statement does not fit the schema": {fmt.Errorf("read: %w", &pgconn.PgError{Code: "42703"}), true},
+		"no connection left":                {&pgconn.PgError{Code: "53300"}, true},
+		"server goes down":                  {&pgconn.PgError{Code: "57P01"}, true},
+		"refused privilege":                 {&pgconn.PgError{Code: "42501"}, false},
+		"another tenant's context":          {tenantdb.ErrContextMismatch, false},
+		"rejected context":                  {tenantdb.ErrContextRejected, false},
+		"no identity":                       {tenantdb.ErrNoIdentity, false},
+		"caller left":                       {context.Canceled, false},
+		"deadline":                          {context.DeadlineExceeded, false},
+		"statement cancelled":               {&pgconn.PgError{Code: "57014"}, false},
+		"one home's data":                   {&pgconn.PgError{Code: "22P02"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page := &registryPageOf{MemoryStore: store, fail: tc.err}
+			h := registryRouteHandlers{stackStore: store, workerStore: store, registryStore: store, jobStore: store, serverStore: store, serviceStore: store, page: page, pagePause: &pageReadPause{}}
+			read := func(owner string) {
+				t.Helper()
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/registry/services", nil)
+				req = req.WithContext(identity.NewContext(t.Context(), &identity.Identity{UserID: owner, OrgID: "usr:" + owner}))
+				if err := h.services(&httpx.Event{Request: req, Response: httptest.NewRecorder()}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read("owner-1")
+			page.fail = nil
+			read("owner-2")
+			if paused := page.read == 1; paused != tc.pauses {
+				t.Fatalf("paused %v, want %v", paused, tc.pauses)
+			}
+			h.pagePause.until.Store(time.Now().UnixNano()) // the pause ran out
+			before := page.read
+			if read("owner-2"); page.read != before+1 {
+				t.Fatal("the page must be read again after the pause")
+			}
+		})
 	}
 }

@@ -54,27 +54,22 @@ if (!$NoShortcuts) {
     $programsDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\kombify"
     New-Item -ItemType Directory -Force -Path $programsDir | Out-Null
     $shell = New-Object -ComObject WScript.Shell
-    # Earlier releases named the shortcut "kombify TechStack Client" and then "Techstack Client"; both are removed.
-    Remove-Item -LiteralPath (Join-Path $programsDir "kombify TechStack Client.lnk") -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath (Join-Path $programsDir "Techstack Client.lnk") -Force -ErrorAction SilentlyContinue
-    $shortcut = $shell.CreateShortcut((Join-Path $programsDir "Homelab Runtime Desktop Client.lnk"))
+    $shortcut = $shell.CreateShortcut((Join-Path $programsDir "Homelab Runtime (portable).lnk"))
     $shortcut.TargetPath = Join-Path $InstallDir "kombify-homelab-client.exe"
     $shortcut.WorkingDirectory = $InstallDir
-    $shortcut.Description = "Homelab Runtime Desktop Client"
+    $shortcut.Description = "Homelab Runtime"
     $shortcut.IconLocation = Join-Path $InstallDir "kombify-homelab-client.exe"
     $shortcut.Save()
 
     if ($DesktopShortcut) {
-        Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "kombify TechStack Client.lnk") -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath("Desktop")) "Techstack Client.lnk") -Force -ErrorAction SilentlyContinue
-        $desktopShortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Homelab Runtime Desktop Client.lnk"))
+        $desktopShortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Homelab Runtime (portable).lnk"))
         $desktopShortcut.TargetPath = Join-Path $InstallDir "kombify-homelab-client.exe"
         $desktopShortcut.WorkingDirectory = $InstallDir
-        $desktopShortcut.Description = "Homelab Runtime Desktop Client"
+        $desktopShortcut.Description = "Homelab Runtime"
         $desktopShortcut.IconLocation = Join-Path $InstallDir "kombify-homelab-client.exe"
         $desktopShortcut.Save()
     }
 }
 
-Write-Host "Homelab Runtime Desktop Client installed at $InstallDir"
+Write-Host "Homelab Runtime installed at $InstallDir"
 if ($Launch) { Start-Process -FilePath (Join-Path $InstallDir "kombify-homelab-client.exe") }

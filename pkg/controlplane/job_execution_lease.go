@@ -89,6 +89,9 @@ type ResumeExpiredJobExecutionRequest struct {
 	ExpectedOwnerID    string
 	LeaseExpiredBefore time.Time
 	ResumedAt          time.Time
+	// ResultPatch is merged into result_json. It records what the next process
+	// has to know about the interruption.
+	ResultPatch map[string]any
 }
 
 // JobExecutionReclaimStore is the narrow surface the reclaimer drives. It is

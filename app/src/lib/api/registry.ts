@@ -251,6 +251,16 @@ export interface CanonicalServerCapabilities {
     required: boolean;
     code: string;
   };
+  /**
+   * The names the home on this server opens under. With an address it is used
+   * only at home: the DNS server there alone knows the names.
+   */
+  home_names?: {
+    domain: string;
+    address?: string;
+    sign_in_host?: string;
+    ca_sha256?: string;
+  };
   /** Persisted Connected evidence; see GuardRoundTripEvidence. */
   command_round_trip?: {
     state: "verified" | "stale" | "superseded" | "absent";

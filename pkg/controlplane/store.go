@@ -156,10 +156,13 @@ type StackConfigCAS struct {
 	// stored StackSpec and removes the record (pending_settlement.go).
 	SubmitSettlement     *PendingSettlement
 	ApplySettlementJobID string
-	TenantID             string
-	StackID              string
-	ExpectedUpdatedAt    time.Time
-	Config               map[string]any
+	// HomeReach writes the record of a change of the home's address; only such
+	// a write changes the StackSpec while one is open (home_reach_change.go).
+	HomeReach         *HomeReachWrite
+	TenantID          string
+	StackID           string
+	ExpectedUpdatedAt time.Time
+	Config            map[string]any
 }
 
 func normalizeStackConfigCAS(command StackConfigCAS) (StackConfigCAS, error) {
@@ -313,6 +316,10 @@ type SyncJobSnapshotRequest struct {
 	FailureOccurrence *failureknowledge.Occurrence
 	RepairPlaybook    string
 	StackKitVersion   string
+	// HandOver is the last word of a process that stops: the job stays running
+	// and keeps its home, and the lease ends now instead of being renewed, so
+	// that the next process goes on with the job at once.
+	HandOver bool
 }
 
 // RestoreActivationAdmissionResultKey binds the original node, plan, staged

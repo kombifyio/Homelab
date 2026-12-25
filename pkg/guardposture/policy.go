@@ -22,9 +22,8 @@ type Policy struct {
 	// may be before the drill is stale.
 	RestoreDrillMaxAge time.Duration
 	// RestoreDrillAlertAfter is how long a stale drill waits before the owner is
-	// told: the repeated test (backupjobs.RestoreChecker, off for now) settles it
-	// by itself, so the owner hears of it only when that did not work out for two
-	// more weeks.
+	// told: the repeated test (backupjobs.RestoreChecker) settles it by itself, so
+	// the owner hears of it only when that did not work out for two more weeks.
 	RestoreDrillAlertAfter time.Duration
 	// VerifyInterval is how often a Guard is asked to observe the host.
 	VerifyInterval time.Duration

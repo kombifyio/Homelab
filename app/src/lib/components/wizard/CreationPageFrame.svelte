@@ -65,8 +65,11 @@
     type CreationStepKey,
   } from "#lib/creation/core/index.js";
   import { CreationFrame } from "#lib/creation/frame.svelte.js";
+  import ConnectServerFirst from "./ConnectServerFirst.svelte";
   import HomeAddressConfirm from "./HomeAddressConfirm.svelte";
   import RemoteAddressPrompt from "./RemoteAddressPrompt.svelte";
+  import { ApiRequestError } from "#lib/api/client.js";
+  import { connectTarget } from "#lib/wizard/connected-server.js";
   import { getHomeAddress } from "#lib/api/server-home-address.js";
   import { CREATION_MODULES } from "#lib/creation/modules.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
@@ -536,19 +539,28 @@
     await revealStep();
   }
 
-  // The address question at Create, shown until it is answered.
+  // The questions at Create, shown until they are answered. They belong to the
+  // step with Create on it: an answer given on another step creates nothing.
+  const atCreate = $derived(frame.current === frame.lastStep);
   let addressAsked = $state(false);
   let ownDomainAsked = $state(false);
   let addressPrompt = $state<HTMLDivElement>();
   const showsAddressPrompt = $derived(
-    ownDomainAsked || (addressAsked && frame.remoteAccessNeedsAddress),
+    atCreate &&
+      (ownDomainAsked || (addressAsked && frame.remoteAccessNeedsAddress)),
+  );
+  // A server that is not connected yet is connected first, right here.
+  let connectAsked = $state(false);
+  const showsConnect = $derived(
+    atCreate && connectAsked && !ownDomainAsked && frame.connectsServerFirst,
   );
   // A homelab without kombify Cloud gets its own kombify.me address before it
   // is created: Create opens the question, the click in the mail answers it.
   let homeAddressAsked = $state(false);
   let homeAddressConfirmedFor = $state("");
   const showsHomeAddress = $derived(
-    homeAddressAsked &&
+    atCreate &&
+      homeAddressAsked &&
       frame.homeAddressServer !== "" &&
       homeAddressConfirmedFor !== frame.homeAddressServer,
   );
@@ -571,8 +583,27 @@
         if (answer.state === "waiting" && frame.homeAddressServer === server)
           homeAddressAsked = true;
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // The server of an old draft is gone: Create connects it again.
+        if (error instanceof ApiRequestError && error.status === 404)
+          delete frame.config.serverProvisioning.connectedServer;
+      });
   });
+  /** The field for an own domain: in the access step, or right here without one. */
+  function askOwnDomain() {
+    connectAsked = false;
+    homeAddressAsked = false;
+    if (frame.process.inactive.access) {
+      ownDomainAsked = true;
+      void revealAddressPrompt();
+    } else void openAccessStep();
+  }
+  function useOnlyAtHome() {
+    frame.useHomeAccessOnly();
+    connectAsked = false;
+    homeAddressAsked = false;
+    void handleCreate();
+  }
   async function revealAddressPrompt() {
     await tick();
     addressPrompt?.focus({ preventScroll: true });
@@ -620,6 +651,11 @@
         session.open("server");
         writeStep("server", false);
       }
+      return false;
+    }
+    if (frame.connectsServerFirst) {
+      connectAsked = true;
+      await revealAddressPrompt();
       return false;
     }
     // Access from home and on the go needs an address on any server but a
@@ -864,6 +900,36 @@
       </div>
     {/if}
   </div>
+  {#if showsConnect}
+    <div
+      bind:this={addressPrompt}
+      tabindex="-1"
+      class="mx-auto w-full min-w-0 max-w-4xl scroll-mt-6 outline-none {hosted
+        ? 'mt-3 shrink-0'
+        : 'mt-8'}"
+    >
+      {#key connectTarget(frame.config)}
+        <ConnectServerFirst
+          config={frame.config}
+          getsAddress={frame.remoteAccessNeedsAddress}
+          disabled={isDeploying}
+          onConnected={(target, serverId) => {
+            frame.config.serverProvisioning.connectedServer = { target, serverId };
+            // The person may have gone back to a step meanwhile.
+            if (!connectAsked || !atCreate) return;
+            connectAsked = false;
+            void handleCreate();
+          }}
+          onServerStep={() => {
+            connectAsked = false;
+            openServerStep();
+          }}
+          onHomeOnly={useOnlyAtHome}
+          onOwnDomain={askOwnDomain}
+        />
+      {/key}
+    </div>
+  {/if}
   {#if showsHomeAddress}
     <div
       bind:this={addressPrompt}
@@ -887,19 +953,10 @@
             void handleCreate();
           }}
           onEmail={frame.useOwnerEmail}
-          onHomeOnly={() => {
-            frame.useHomeAccessOnly();
-            homeAddressAsked = false;
-            void handleCreate();
-          }}
-          onOwnDomain={() => {
-            homeAddressAsked = false;
-            if (frame.process.inactive.access) {
-              // This flow has no access step: the field appears right here.
-              ownDomainAsked = true;
-              void revealAddressPrompt();
-            } else void openAccessStep();
-          }}
+          onHomeOnly={frame.homeAccessOnlyAvailable
+            ? useOnlyAtHome
+            : undefined}
+          onOwnDomain={askOwnDomain}
         />
       {/key}
     </div>
@@ -919,11 +976,6 @@
         disabled={isDeploying}
         homeOnly={frame.homeAccessOnlyAvailable}
         chosen={ownDomainAsked}
-        onConnectServer={!ownDomainAsked &&
-        frame.managedAddressAvailable &&
-        !process.inactive.server
-          ? openServerStep
-          : undefined}
         onDomain={(domain) => {
           frame.useRemoteAddress(domain);
           addressAsked = false;

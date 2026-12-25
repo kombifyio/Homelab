@@ -456,6 +456,16 @@ enum StackKitOperation {
   // data and no running application. Homelab names only operations of its own
   // restore tests, never one a person started. Owner approval required.
   STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON = 108;
+  // Switch a home that already runs between "only at home" (lab.home) and its
+  // own kombify.me address, and back (agent capability stackkit.home-reach.v1,
+  // a root daemon with a StackKits release that keeps the home's sign-in
+  // address). home_reach names one of four fixed steps: check reads the home's
+  // setup and changes nothing, away and home run `stackkit user owner
+  // migrate-domain --to kombify.me|lab.home`, abort gives up a change that is
+  // not finished. The answer is a closed homelab.home-reach/v1 document with the
+  // home's setup as it is afterwards, also when the change failed. Owner
+  // approval required.
+  STACKKIT_OPERATION_HOME_REACH_CHANGE = 109;
 }
 
 enum StackKitDriftMode {
@@ -773,8 +783,12 @@ message StackKitCommand {
   // One canonical stackkit.advanced-capability/v1 document (at most 64 KiB)
   // issued for this command's operator operation. Required by the
   // capability-gated ADVANCED_* operations (25 to 29, 44, 45) and rejected by every
-  // other operation. The Agent writes it to a 0600 file in the working
-  // directory for --capability and removes the file afterwards.
+  // other operation, except where its own comment names it.
+  // ADVANCED_RESTORE_DRILL on the Cloud server of a Modern Homelab carries
+  // Home's approval in handoff_document instead; Home gets the capability with
+  // the hand-off step member-restore-drill-authorize. The Agent writes it to a
+  // 0600 file in the working directory for --capability and removes the file
+  // afterwards.
   bytes advanced_capability = 36;
   // ADVANCED_CHANGE_SET_APPLY and ADVANCED_DRIFT_RECONCILE: the change set
   // ADVANCED_CHANGE_SET_CREATE returned and the SHA-256 of its stored bytes,
@@ -814,7 +828,9 @@ message StackKitCommand {
   // binding-adopt, link-requirement, the identity join steps, and the
   // inter-site link steps link-key-home, link-key-cloud, link-bind-home,
   // link-bind-cloud, link-lease-sign, link-lease-install, link-remove,
-  // member-revoke and member-update-plan. handoff_ref and handoff_ref2 are the
+  // member-revoke, member-update-plan and member-restore-drill-authorize
+  // (handoff_ref the Cloud node, handoff_ref2 the command id of its restore
+  // test, snapshot_anchor_id the backup). handoff_ref and handoff_ref2 are the
   // step's references (node, peer, Home key id, origin server name, Home root
   // digest, tunnel addresses, the Cloud's public IPv4 or a fabric reference);
   // each is empty unless the step takes it. handoff_document is the public
@@ -1019,6 +1035,8 @@ message StackKitCommand {
   // BACKUP_RESTORE_ABANDON only: the exact restore operation to close, named as
   // StackKits names the one of a restore test (-restore, -restore-2 and so on).
   string restore_operation_id = 126;
+  // HOME_REACH_CHANGE only: check, away, home or abort.
+  string home_reach = 127;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.

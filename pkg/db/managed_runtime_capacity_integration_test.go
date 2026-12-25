@@ -2113,6 +2113,11 @@ func TestIntegrationMigration208NeverEnrolledRuntimeDirectoryUnderForceRLS(t *te
 		inTenant(tenantID, `INSERT INTO techstack_tenants (id, display_name, kind, status)
 			VALUES ($1, $1, 'saas', 'active') ON CONFLICT DO NOTHING`, tenantID)
 	}
+	// Keep catalog-ne in draft so the seeded active catalog stays intact:
+	// migration 208 does not read provider_catalog_versions.status, whereas the
+	// later migration loop runs 243_every_managed_provider_every_offering.sql,
+	// which asserts the single active catalog preserves all six seeded ionos and
+	// centron offerings.
 	inTenant(tenantA, `INSERT INTO provider_catalog_versions (catalog_version, status) VALUES ('catalog-ne', 'draft')`)
 	inTenant(tenantA, `
 		INSERT INTO provider_catalog_profiles (
@@ -2130,8 +2135,6 @@ func TestIntegrationMigration208NeverEnrolledRuntimeDirectoryUnderForceRLS(t *te
 			true, 'pause', true, '{}'::jsonb, $2, 'native_idempotency'
 		)
 	`, basicManifest, memoryManifest)
-	inTenant(tenantA, `UPDATE provider_catalog_versions SET status = 'retired', retired_at = clock_timestamp() WHERE status = 'active'`)
-	inTenant(tenantA, `UPDATE provider_catalog_versions SET status = 'active', activated_at = clock_timestamp() WHERE catalog_version = 'catalog-ne'`)
 
 	// seedLease writes one native managed lease exactly as native admission
 	// does: server, lease, execution authority, desired spec, the initial

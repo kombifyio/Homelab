@@ -59,6 +59,7 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	// document the pinned CLI executes.
 	normalized.UserConfig["stackkit"] = run.request.Intent.KitAssignment.KitSlug
 	normalized.HomeAddressEmail = run.homeAddressEmail
+	normalized.PendingHomeAddress = run.pendingHomeAddress
 	if run.addressEnrollment != nil {
 		normalized.UserConfig[meenrollment.ConfigKey] = run.addressEnrollment.Map()
 	}

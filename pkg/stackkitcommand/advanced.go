@@ -103,6 +103,12 @@ func validateAdvancedCapability(command *agentpb.StackKitCommand) error {
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE || command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWN_APPLICATION {
 		return nil // Their own validators admit the scoped release or lifecycle capability.
 	}
+	if IsMemberRestoreDrill(command) {
+		return validateMemberRestoreDrill(command)
+	}
+	if IsHandoffOperation(command.Operation) && IsMemberRestoreDrillStep(command.HandoffStep) {
+		return validateMemberRestoreDrillAuthorize(command)
+	}
 	advanced := IsAdvancedOperation(command.Operation)
 	if !advanced && len(command.AdvancedCapability) != 0 {
 		return fmt.Errorf("StackKit advanced_capability is only valid for the Advanced operations")
@@ -255,7 +261,7 @@ type advancedData struct {
 // its data is the payload the catalog binds to that operation and it names
 // the dispatched change set.
 func ParseAdvancedOperationResult(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (AdvancedOperationResult, error) {
-	operation := AdvancedCatalogOperation(command.GetOperation())
+	operation := AdvancedCommandOperation(command)
 	if operation == "" || result == nil || !result.Success {
 		return AdvancedOperationResult{}, fmt.Errorf("successful StackKit Advanced operation evidence is required")
 	}

@@ -25,6 +25,10 @@
     NoCurrentAnswerError,
     readUntilCurrent,
   } from "#lib/api/current-answer.js";
+  import {
+    signInNeedsOpenAddress,
+    type HomeAddressReach,
+  } from "#lib/api/server-home-address.js";
   import { ownerUsernameFromEmail } from "#lib/wizard/session-owner.js";
   import { tr, stateLabel, getLocale } from "#lib/i18n.svelte.js";
   import OwnerReadiness from "./OwnerReadiness.svelte";
@@ -33,16 +37,25 @@
   /**
    * `all` is the post-creation card. The Homelab settings wizard shows the
    * owner sign-in (`owner`) and the household (`household`) as separate
-   * modules over the same identity runtime.
+   * modules over the same identity runtime. `address` is what the page knows
+   * about the home's own address: the sign-in page is offered once it can open.
    */
   let {
     deploymentId,
     section = "all",
-  }: { deploymentId: string; section?: "all" | "owner" | "household" } =
-    $props();
+    address,
+  }: {
+    deploymentId: string;
+    section?: "all" | "owner" | "household";
+    address?: HomeAddressReach;
+  } = $props();
   const showOwner = $derived(section !== "household");
   const showHousehold = $derived(section !== "owner");
   let status = $state<HomelabIdentityStatus | null>(null);
+  const addressMissing = $derived(
+    address === "device" ||
+      (!!address && address !== "open" && signInNeedsOpenAddress(status?.owner.origin)),
+  );
   let loading = $state(true);
   let busy = $state(false);
   let error = $state("");
@@ -349,11 +362,18 @@
     </div>
   </div>
   <div aria-live="polite">
-    {#if (loading && !status) || checking}<p>{tr("wizard.identity.loading")}</p>
+    {#if (loading && !status) || checking || (addressMissing && address === "checking" && status?.owner.status !== "active")}<p>{tr("wizard.identity.loading")}</p>
     {:else if status?.owner.status === "active"}<p class="ready">
         <Check size={17} aria-hidden="true" />{tr("wizard.identity.active")}
       </p>
       <OwnerReadiness owner={status.owner} {deploymentId} onChanged={refresh} />
+    {:else if addressMissing}<p data-testid="identity-address-missing">
+        {tr(
+          address === "device"
+            ? "homeNames.passkeyWaits"
+            : "wizard.identity.addressMissing",
+        )}
+      </p>
     {:else}<p>
         {tr(
           status?.owner.status === "expired"
@@ -368,7 +388,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
   </div>
   <div class="actions">
-    {#if status && ["pending", "expired"].includes(status.owner.status)}
+    {#if status && !addressMissing && ["pending", "expired"].includes(status.owner.status)}
       <button type="button" class="primary" disabled={busy} onclick={activate}
         ><Fingerprint size={16} aria-hidden="true" />{tr(
           status.owner.status === "expired"
@@ -377,7 +397,7 @@
         )}<ArrowUpRight size={14} aria-hidden="true" /></button
       >
     {/if}
-    {#if activationUrl}<a
+    {#if activationUrl && !addressMissing}<a
         href={activationUrl}
         target="_blank"
         rel="noopener noreferrer"
@@ -397,7 +417,7 @@
       )}</button
     >
   </div>
-  {#if status?.owner.origin}<p class="origin">
+  {#if status?.owner.origin && !addressMissing}<p class="origin">
       {tr("wizard.identity.destination")} <span>{status.owner.origin}</span>
     </p>{/if}
   {:else}

@@ -51,8 +51,9 @@ type RemoteCopyResult struct {
 	// Failure is the redacted cause for operators, never customer text.
 	Failure string
 	// ServerUnreachable: the server never got the order. Nothing was backed up
-	// or stopped, so the next try need not wait for the night, and a copy that
-	// is being written may still go on.
+	// or stopped, so offline retries follow their own copyPauses schedule
+	// without burning the retry budget of real backup runs, and a copy that is
+	// being written may still go on.
 	ServerUnreachable bool
 	// NeverStarted: no agent ever fetched the order, so nothing can have run.
 	NeverStarted bool
@@ -85,7 +86,8 @@ const (
 	// backup history (ListInventoryBackupFacts) reads only "backup".
 	RemoteCopyResultField = "remote_copy"
 	// RemoteCopyNeverStartedField marks in it a failed job no agent ever fetched;
-	// such a try does not count against the next ones.
+	// such tries follow their own copyPauses schedule without counting against
+	// real backup runs.
 	RemoteCopyNeverStartedField = "never_started"
 
 	// remoteCopyFailedReason is StackKits' reason code of a finished backup
@@ -139,9 +141,7 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 		report("nothing_to_copy", "")
 	default:
 		result.Failure = boundedFailureMessage(secrets.Redact(copyErr.Error()))
-		var elsewhere notTheServer
-		result.ServerUnreachable = errors.Is(copyErr, ErrServerNotConnected) || backup == "" && !errors.As(copyErr, &elsewhere) &&
-			(errors.Is(copyErr, agentcontrol.ErrCommandCancelledBeforeDispatch) || errors.Is(copyErr, context.DeadlineExceeded))
+		result.ServerUnreachable = remoteCopyServerUnreachable(copyErr, backup)
 		result.NeverStarted = result.ServerUnreachable && neverFetched(ctx, cfg.StackKitCommander, payload.TenantID, job.ID, copyErr)
 		if run.Policy.OwnerKey {
 			result.OtherKey, result.OtherServer = storeUnderOtherKey(copyErr), errors.Is(copyErr, backupstore.ErrRecipientSubstituted)
@@ -162,6 +162,28 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 		return NewPermanentError(copyErr)
 	}
 	return nil
+}
+
+// remoteCopyServerUnreachable reports whether a failed remote copy means the
+// server was offline or disconnected before taking the order. Online servers
+// withheld by a mutating fence or an observe-only worker identity return false
+// so protection surfaces RemoteCopyFailed instead of hiding them behind
+// server_unreachable.
+func remoteCopyServerUnreachable(copyErr error, backup string) bool {
+	if errors.Is(copyErr, ErrServerNotConnected) {
+		return true
+	}
+	if backup != "" {
+		return false
+	}
+	if errors.Is(copyErr, agentcontrol.ErrCommandWithheldByMutatingFence) || errors.Is(copyErr, agentcontrol.ErrAgentObserveOnly) {
+		return false
+	}
+	var elsewhere notTheServer
+	if errors.As(copyErr, &elsewhere) {
+		return false
+	}
+	return errors.Is(copyErr, agentcontrol.ErrCommandCancelledBeforeDispatch) || errors.Is(copyErr, context.DeadlineExceeded)
 }
 
 // neverFetched reports that no agent ever took the command that failed. The
@@ -259,7 +281,7 @@ func copyRemotely(ctx context.Context, cfg *ProvisionConfig, job *Job, payload B
 		_, err = deliverManagedBackupTarget(ctx, cfg.StackKitCommander, deliveryID, base, *release,
 			managedBackupDeliveryOf(cfg.ManagedStackKitInventory), StackKitLifecycleBackupTargetImport)
 		if err != nil {
-			return nil, "", fmt.Errorf("attach the store of the remote copy: %w", err)
+			return nil, "", fmt.Errorf("attach the store of the remote copy (agent %s): %w", base.AgentID, err)
 		}
 		base.Operation, base.OwnerApproved = StackKitLifecycleBackupRun, true
 	}

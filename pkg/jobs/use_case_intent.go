@@ -51,5 +51,9 @@ func authorNativeUseCaseCandidate(ctx context.Context, sender StackKitCommandSen
 	if !result.Success && strings.Contains(result.Stderr, "expected spec hash does not match current intent") {
 		return nil, nil, ErrNativeIntentBaselineChanged
 	}
+	if !result.Success {
+		// The server's own words are the only trace of why: nothing else keeps them.
+		return nil, nil, fmt.Errorf("native intent authoring did not succeed (exit %d): %s", result.ExitCode, boundedRedactedNodeStderr(result.Stderr, 600))
+	}
 	return command, result, nil
 }

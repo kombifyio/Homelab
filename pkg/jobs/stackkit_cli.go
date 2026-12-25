@@ -15,6 +15,7 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/unifier"
 )
 
@@ -137,7 +138,7 @@ func (g *StackKitCLIGenerator) GenerateStackKitArtifacts(ctx context.Context, re
 	}
 	binary := firstNonEmpty(strings.TrimSpace(g.Binary), defaultStackKitCLIBinary)
 	executedSpecPath, commonArgs, managedAddress, err := prepareCanonicalStackKitCLI(
-		runCtx, binary, workDir, executedSpecPath, commonArgs, timeout, req,
+		runCtx, binary, workDir, executedSpecPath, commonArgs, timeout, req, canonical.AdditionalDomains,
 	)
 	if err != nil {
 		return nil, err
@@ -264,6 +265,7 @@ func prepareCanonicalStackKitCLI(
 	commonArgs []string,
 	timeout time.Duration,
 	req StackKitArtifactGenerateRequest,
+	additionalDomains []string,
 ) (string, []string, managedAddressBinding, error) {
 	var migrateErr error
 	executedSpecPath, commonArgs, migrateErr = ensureExecutedStackSpecBootstrapLevel(
@@ -288,11 +290,11 @@ func prepareCanonicalStackKitCLI(
 	// Only public routes need a managed address. The pinned CLI refuses to
 	// plan a StackSpec without any (and exits without a message), which made
 	// every local-access rollout from the Windows client fail here.
-	public, publicErr := stackSpecDeclaresPublicRoutes(executedSpecPath)
-	if publicErr != nil {
-		return "", nil, managedAddressBinding{}, publicErr
+	managed, managedErr := stackSpecNeedsManagedAddress(executedSpecPath)
+	if managedErr != nil {
+		return "", nil, managedAddressBinding{}, managedErr
 	}
-	if !public {
+	if !managed {
 		return executedSpecPath, commonArgs, managedAddressBinding{}, nil
 	}
 
@@ -361,6 +363,9 @@ func prepareCanonicalStackKitCLI(
 		if err != nil {
 			return "", nil, managedAddressBinding{}, err
 		}
+		if err := applyAdditionalDomainsToSpecFile(boundSpecPath, additionalDomains); err != nil {
+			return "", nil, managedAddressBinding{}, err
+		}
 		return boundSpecPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(boundSpecPath)}, binding, nil
 	}
 	boundSpecPath := filepath.Join(workDir, "stack-spec.address-bound.v2.json")
@@ -376,7 +381,36 @@ func prepareCanonicalStackKitCLI(
 	if bindErr != nil {
 		return "", nil, managedAddressBinding{}, fmt.Errorf("StackKits CLI address bind failed: %w: %s", bindErr, tailText(string(bindOutput), 4000))
 	}
+	// Apply additional custom domains after address bind so every route's
+	// primary address equals its newly bound <service>.<zone>.kombify.me host
+	// even on pinned StackKits releases that predate BindZone address sync.
+	if err := applyAdditionalDomainsToSpecFile(boundSpecPath, additionalDomains); err != nil {
+		return "", nil, managedAddressBinding{}, err
+	}
 	return boundSpecPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(boundSpecPath)}, binding, nil
+}
+
+func applyAdditionalDomainsToSpecFile(specPath string, additionalDomains []string) error {
+	if len(additionalDomains) == 0 {
+		return nil
+	}
+	raw, err := os.ReadFile(specPath) // #nosec G304 -- specPath is created inside the job's validated work directory.
+	if err != nil {
+		return fmt.Errorf("read bound StackSpec for additional domains: %w", err)
+	}
+	document, err := decodeStackSpecDocument(raw)
+	if err != nil {
+		return fmt.Errorf("decode bound StackSpec for additional domains: %w", err)
+	}
+	stackrouting.ApplyAdditionalDomainsToCanonicalV2(document, additionalDomains)
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		return fmt.Errorf("encode bound StackSpec with additional domains: %w", err)
+	}
+	if err := os.WriteFile(specPath, encoded, 0o600); err != nil {
+		return fmt.Errorf("write bound StackSpec with additional domains: %w", err)
+	}
+	return nil
 }
 
 // ensureExecutedStackSpecBootstrapLevel runs the governed pinned-CLI cutover
@@ -433,9 +467,10 @@ func ensureExecutedStackSpecBootstrapLevel(
 	return migratedPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(migratedPath)}, nil
 }
 
-// stackSpecDeclaresPublicRoutes reports whether the canonical StackSpec
-// publishes any route, the precondition of `stackkit address plan`.
-func stackSpecDeclaresPublicRoutes(path string) (bool, error) {
+// stackSpecNeedsManagedAddress reports whether the canonical StackSpec
+// publishes a route, the precondition of `stackkit address plan`, that no home
+// registers itself.
+func stackSpecNeedsManagedAddress(path string) (bool, error) {
 	data, err := os.ReadFile(path) // #nosec G304 -- the executed spec lives in the job's validated work directory.
 	if err != nil {
 		return false, fmt.Errorf("read canonical StackSpec: %w", err)
@@ -444,12 +479,25 @@ func stackSpecDeclaresPublicRoutes(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	kit := stringFromInterface(mapFromInterface(document["kit"])["slug"])
+	domain := stringFromInterface(mapFromInterface(mapFromInterface(document["network"])["domain"])["base"])
+	if homeRegistersItsNames(kit, domain) {
+		return false, nil
+	}
 	for _, raw := range mapFromInterface(document["routes"]) {
 		if strings.TrimSpace(stringFromInterface(mapFromInterface(raw)["exposure"])) == "public" {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// homeRegistersItsNames reports a Modern Homelab at a kombify.me address of its
+// own. Its home holds the registration of that address and gives the names of
+// the applications on the Cloud server that server's address when it applies,
+// so Homelab registers none of them with its platform identity.
+func homeRegistersItsNames(kit, domain string) bool {
+	return NormalizeStackKitRef(kit) == specv2.KitSlugModern && specv2.IsInstallZone(domain)
 }
 
 func readStackKitResolvedPlanIdentity(path string) (string, string, error) {

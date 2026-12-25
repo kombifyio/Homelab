@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/httpx"
 	providerexecutor "github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -105,6 +106,9 @@ func (h *Hub) NextWorkerExecution(ctx context.Context, tenantID, workerID string
 		recheck := time.NewTimer(workerExecutionRecheck)
 		select {
 		case <-ctx.Done():
+			recheck.Stop()
+			return nil, nil
+		case <-httpx.Draining(ctx):
 			recheck.Stop()
 			return nil, nil
 		case <-wake:

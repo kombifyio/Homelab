@@ -149,7 +149,8 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 	if input.ModernFoundingEnabled && a.resolver != nil && a.resolver.availableKits[StackKitModernHomelab] {
 		hybrid = modernHybridNodes(input.Inventory)
 	}
-	spec := wizardRecommendationSpec(req, hybrid)
+	ownServer := wizardRecommendationTargetsOwnServer(req, input.Inventory)
+	spec := wizardRecommendationSpec(req, hybrid, ownServer)
 	decisionContext := buildWizardRecommendationDecisionContext(req, input, spec, starterLANReachable)
 	response.DecisionContext = decisionContext
 	response.DecisionContextHash = HashDecisionContext(decisionContext)
@@ -171,7 +172,7 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 		resolved = resolver.modernHybridResult()
 	}
 	trace := BuildDecisionTrace(spec, decisionContext, resolved, nil)
-	response.Recommendations = wizardRecommendations(req, resolved, trace, response.CatalogSource)
+	response.Recommendations = wizardRecommendations(req, resolved, trace, response.CatalogSource, ownServer)
 	capacityReasons, unknownCapacity := catalogCapacityReasons(req, input.Inventory)
 	for i := range response.Recommendations {
 		response.Recommendations[i].Reasons = append(response.Recommendations[i].Reasons, capacityReasons...)
@@ -233,18 +234,67 @@ func normalizeWizardRecommendationValues(values []string) []string {
 	return result
 }
 
-func wizardRecommendationSpec(request core.WizardRecommendationRequest, hybrid []core.NodeSpec) *core.KombinationSpec {
+// wizardRecommendationTargetsOwnServer reports whether the recommendation
+// request is for the person's own server (connected server, SSH, install
+// command, hypervisor VM, or explicit basement-kit) rather than a managed
+// cloud server. Even on hosted Homelab (deployment_lane == "saas"), an own
+// server must not default to a managed cloud provider or Cloud Kit.
+func wizardRecommendationTargetsOwnServer(request core.WizardRecommendationRequest, inventory WizardRecommendationInventory) bool {
+	if request.ProviderID != "" || strings.TrimSpace(request.RuntimeOfferingID) != "" {
+		return false
+	}
+	fitSource := ""
+	fitServerID := ""
+	if request.ServerFit != nil {
+		fitSource = strings.ToLower(strings.TrimSpace(request.ServerFit.Source))
+		fitServerID = strings.TrimSpace(request.ServerFit.ServerID)
+		isManaged := strings.TrimSpace(request.ServerFit.ProviderID) != "" ||
+			strings.TrimSpace(request.ServerFit.OfferingID) != "" ||
+			fitSource == "managed" ||
+			fitSource == "managed-runtime"
+		if isManaged {
+			return false
+		}
+	}
+	// Resolve any named server against inventory before consulting generic
+	// source/flag hints so a managed runtime server never gets misclassified
+	// as an own server when selected via source:"guard".
+	if serverID := firstNonEmptyRecommendation(request.ExistingServerID, fitServerID); serverID != "" {
+		if worker, found := findOwnedWorker(&core.WizardServerFitRequest{ServerID: serverID}, inventory.Workers); found {
+			return isOwnedNonManagedWorker(worker)
+		}
+		return true
+	}
+	if fitSource != "" {
+		return true
+	}
+	if request.OwnServerTarget {
+		return true
+	}
+	if request.ServerCapacity != nil {
+		return true
+	}
+	rawKit := strings.TrimSpace(request.KitSlug)
+	return rawKit != "" && CanonicalStackKitName(rawKit) == StackKitBasement
+}
+
+func wizardRecommendationSpec(request core.WizardRecommendationRequest, hybrid []core.NodeSpec, ownServer bool) *core.KombinationSpec {
 	provider := request.ProviderID
 	if provider == "" {
-		if request.DeploymentLane == wizardRecommendationDeploymentSaaS {
+		if !ownServer && request.DeploymentLane == wizardRecommendationDeploymentSaaS {
 			provider = monthlyruntime.DefaultProviderOrder("")[0]
 		} else {
-			provider = "local"
+			provider = providerLocal
 		}
 	}
 	nodes := []core.NodeSpec{{Name: "foundation", Type: nodeTypeMain, Provider: provider}}
 	if len(hybrid) > 0 {
 		nodes = hybrid
+	}
+	kit := ""
+	rawKit := strings.TrimSpace(request.KitSlug)
+	if ownServer && len(hybrid) == 0 && rawKit != "" && CanonicalStackKitName(rawKit) == StackKitCloud {
+		kit = StackKitCloud
 	}
 	metadata := map[string]string{
 		"created_by":      "wizard",
@@ -262,6 +312,7 @@ func wizardRecommendationSpec(request core.WizardRecommendationRequest, hybrid [
 	}
 	return &core.KombinationSpec{
 		Name:     "wizard-recommendation",
+		Kit:      kit,
 		Nodes:    nodes,
 		Services: services,
 		Metadata: metadata,
@@ -412,7 +463,7 @@ func buildWizardRecommendationDecisionContext(request core.WizardRecommendationR
 	return BuildDecisionContext(spec, context)
 }
 
-func wizardRecommendations(request core.WizardRecommendationRequest, resolved *ResolveResult, trace *core.DecisionTrace, catalogSource string) []core.WizardRecommendation {
+func wizardRecommendations(request core.WizardRecommendationRequest, resolved *ResolveResult, trace *core.DecisionTrace, catalogSource string, ownServer bool) []core.WizardRecommendation {
 	if resolved == nil || strings.TrimSpace(resolved.StackKit) == "" {
 		return []core.WizardRecommendation{}
 	}
@@ -444,7 +495,7 @@ func wizardRecommendations(request core.WizardRecommendationRequest, resolved *R
 			Code: "hybrid_topology", Message: "A free server at home and a free Cloud server are connected, so Modern Homelab can join them into one homelab.", Source: "worker-registry",
 		})
 	}
-	if request.DeploymentLane == wizardRecommendationDeploymentSaaS && request.ProviderID == "" {
+	if !ownServer && request.DeploymentLane == wizardRecommendationDeploymentSaaS && request.ProviderID == "" {
 		reasons = appendUniqueRecommendationReason(reasons, core.WizardRecommendationReason{
 			Code: "safe_standard", Message: "The supported managed-cloud standard is used until a provider preference is available.", Source: "standard-bundle",
 		})

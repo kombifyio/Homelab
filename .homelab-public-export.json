@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "public_repository": "kombifyio/Homelab",
-  "source_commit": "60f7fa2bbff0d2ca2ae6b52e3626074b97aa49a6",
-  "candidate_digest": "79c02ddb24355c8192566bb3c2f1aadb771511c70962f4adeea5dae8d742467a",
-  "candidate_file_count": 3605,
+  "source_commit": "1643252f51642a512279aec5f907e0026b0f5de8",
+  "candidate_digest": "78b7a8567c31eaad99c2c64b3212d24a0f1690ea52c42bbf5c6421be625418a3",
+  "candidate_file_count": 3668,
   "digest_scope": "sha256 over every exported file except this receipt, in code-unit path order, as path NUL content NUL",
   "projected_go_sources": [
     {

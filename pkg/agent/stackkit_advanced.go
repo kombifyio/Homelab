@@ -26,7 +26,7 @@ const maxStackKitChangeSetRecordBytes = 16 << 20
 // 0600 files inside the workspace's .stackkit directory; the caller removes
 // the returned files after the command. No flag is hand-written here.
 func stackKitAdvancedOperationArgs(release stackkitrelease.Release, workDir, specPath string, command *agentpb.StackKitCommand) ([]string, []string, error) {
-	operation := stackkitcommand.AdvancedCatalogOperation(command.Operation)
+	operation := stackkitcommand.AdvancedCommandOperation(command)
 	catalog, err := release.AdvancedOperations()
 	if err != nil {
 		return nil, nil, err
@@ -34,7 +34,12 @@ func stackKitAdvancedOperationArgs(release stackkitrelease.Release, workDir, spe
 	if dispatchErr := catalog.Dispatchable(operation); dispatchErr != nil {
 		return nil, nil, dispatchErr
 	}
-	if len(command.AdvancedCapability) == 0 || len(command.AdvancedCapability) > stackkitcommand.MaxAdvancedCapabilityBytes {
+	// The restore test of a Cloud server runs on Home's approval instead.
+	authority, authorityName := command.AdvancedCapability, "capabilityFile"
+	if stackkitcommand.IsMemberRestoreDrill(command) {
+		authority, authorityName = command.HandoffDocument, stackkitcommand.MemberRestoreDrillPlaceholder
+	}
+	if len(authority) == 0 || len(authority) > stackkitcommand.MaxAdvancedCapabilityBytes {
 		return nil, nil, fmt.Errorf("StackKit %s requires one bounded capability", operation)
 	}
 	var files []string
@@ -42,13 +47,13 @@ func stackKitAdvancedOperationArgs(release stackkitrelease.Release, workDir, spe
 		removeStackKitTempFiles(files)
 		return nil, nil, err
 	}
-	capabilityPath, err := writeStackKitPrivateFile(workDir, ".homelab-capability-*.json", command.AdvancedCapability)
+	authorityPath, err := writeStackKitPrivateFile(workDir, ".homelab-capability-*.json", authority)
 	if err != nil {
 		return fail(fmt.Errorf("write Advanced capability: %w", err))
 	}
-	files = append(files, capabilityPath)
+	files = append(files, authorityPath)
 	values := map[string]string{
-		"capabilityFile":    relativeStackKitPath(workDir, capabilityPath),
+		authorityName:       relativeStackKitPath(workDir, authorityPath),
 		"candidateSpecFile": filepath.ToSlash(specPath),
 		"changeSetId":       strings.TrimSpace(command.ChangeSetId),
 		"changeSetSha256":   strings.TrimSpace(command.ChangeSetSha256),

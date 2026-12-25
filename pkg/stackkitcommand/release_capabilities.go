@@ -48,6 +48,8 @@ var ReleaseCapabilities = []ReleaseCapability{
 		allowed: func(installedRelease) bool { return true }},
 	{Name: MemberWorkloadRemovalCapability, ExecutorName: "guardexec.member-workload-removal.v2",
 		allowed: func(installedRelease) bool { return true }},
+	{Name: MemberRestoreDrillCapability, ExecutorName: "guardexec.member-restore-drill.v1",
+		allowed: func(i installedRelease) bool { return i.dispatchable(MemberRestoreDrillOperations()...) }},
 	{Name: BackupRestoreAbandonCapability, ExecutorName: "guardexec.backup-restore-abandon.v1",
 		allowed: func(installedRelease) bool { return true }},
 	{Name: InstalledReleaseRestartCapability,

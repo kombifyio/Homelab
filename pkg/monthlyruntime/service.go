@@ -1265,8 +1265,11 @@ func encryptRuntimeCredentialIfPossible(value string) (string, bool) {
 	if auth.IsEncrypted(value) {
 		return value, true
 	}
-	encryptor := auth.GetEncryptor()
-	if encryptor == nil {
+	encryptor, err := auth.ConfiguredEncryptor()
+	if err != nil {
+		if errors.Is(err, auth.ErrKeyTooShort) {
+			slog.Error("monthly_runtime_credential_encryption_misconfigured", "error", err)
+		}
 		return "", false
 	}
 	encrypted, err := encryptor.Encrypt(value)

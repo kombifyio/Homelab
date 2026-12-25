@@ -1106,11 +1106,11 @@
     }
   ],
   "release": {
-    "tag": "v0.70.8",
-    "version": "0.70.8",
-    "sourceSha": "7789cc4b57b6f12c861ae684f1b58dc2dce9e0d3",
-    "publicSourceSha": "d392d235cb3a7aa88948e2a73f934c76666e14ac",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.70.8"
+    "tag": "v0.70.16",
+    "version": "0.70.16",
+    "sourceSha": "e872c3359403a2d4a4e873a0d19888cd188f642f",
+    "publicSourceSha": "ecddbe855259e41280452a100568a16cdaae6083",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.70.16"
   },
   "use_cases": [
     {

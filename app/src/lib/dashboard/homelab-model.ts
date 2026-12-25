@@ -154,6 +154,24 @@ export function applicationOpenUrl(
 }
 
 /**
+ * The page an application's address is opened on. The vault of a home asks for
+ * an e-mail address first; its web vault goes straight to the home's passkey
+ * sign-in when the address carries the identifier of its one sign-in.
+ */
+export function applicationEntryUrl(
+  members: readonly CanonicalService[],
+  url: string | undefined,
+): string | undefined {
+  const vault = members.some(
+    (member) =>
+      member.management_state === "managed" &&
+      member.catalog?.id === "vaultwarden",
+  );
+  if (!vault || !url || url.includes("#")) return url;
+  return `${url}#/sso?identifier=00000000-01DC-01DC-01DC-000000000000`;
+}
+
+/**
  * The services placed on one Node, folded into applications. A service
  * belongs to a Node only through its recorded `server_id`; nothing is placed
  * by name or guess. Components of one application (a web UI and its backend)

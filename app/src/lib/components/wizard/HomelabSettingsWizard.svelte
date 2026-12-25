@@ -10,6 +10,8 @@
   import { page } from "$app/state";
   import { ArrowUpRight } from "@lucide/svelte";
   import Stepper from "./Stepper.svelte";
+  import HomeAddressStatus from "#lib/components/HomeAddressStatus.svelte";
+  import type { HomeAddressReach } from "#lib/api/server-home-address.js";
   import IdentitySetup from "./owner/IdentitySetup.svelte";
   import OwnerAccessGuide from "./owner/OwnerAccessGuide.svelte";
   import { tr } from "#lib/i18n.svelte.js";
@@ -28,6 +30,7 @@
   }
 
   let { deploymentId }: Props = $props();
+  let addressReach = $state<HomeAddressReach>("checking");
 
   const steps = EASY_STEPS;
   const process = CREATION_PROCESSES["homelab-settings"];
@@ -111,7 +114,8 @@
           {tr("wizard.settings.loginIntro")}
         </p>
         <OwnerAccessGuide route="existing" />
-        <IdentitySetup {deploymentId} section="owner" />
+        <HomeAddressStatus stackId={deploymentId} closedOnly bind:reach={addressReach} />
+        <IdentitySetup {deploymentId} section="owner" address={addressReach} />
       </section>
     {/if}
   {/key}

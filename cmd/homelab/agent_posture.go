@@ -144,9 +144,11 @@ func (e guardExecution) householdObserver() householdObserver {
 
 // interruptedBackups returns what starts the applications of a cut-off backup
 // again. Without an executor there is none, and such an outcome stays escalated.
-func (e guardExecution) interruptedBackups(log *slog.Logger) *interruptedBackups {
+func (e guardExecution) interruptedBackups(custodyRoot *os.Root, log *slog.Logger) *interruptedBackups {
 	if source, ok := e.postureObserver().(backupResumer); ok {
-		return newInterruptedBackups(source, log)
+		backups := newInterruptedBackups(source, log)
+		backups.home.custody = custodyRoot
+		return backups
 	}
 	return nil
 }

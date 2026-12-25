@@ -84,12 +84,14 @@ func (s *PostgresStore) InstalledApplicationEvidenceTx(ctx context.Context, tx *
 	if d.ServiceKey != key || d.Intent != "running" || d.IntentRevision == 0 || d.IntentDigest == "" || d.Health != "healthy" {
 		return nil, sql.ErrNoRows
 	}
+	seen := workloadUseCaseCounts(x.workloads)
 	matches := 0
 	for _, w := range x.workloads {
 		if w.WorkloadRef != workload {
 			continue
 		}
-		if w.State != "applied" || w.Resolution != "catalog" || w.Alternative == "" || w.UseCase != d.UseCase || len(w.ModuleRefs) != 1 || w.ModuleRefs[0] != d.Module {
+		slug, ok := inspectionTargetSlug(w, seen[w.UseCase], x.source.Release.GetVersion())
+		if !ok || slug != d.UseCase || w.ModuleRefs[0] != d.Module {
 			return nil, sql.ErrNoRows
 		}
 		matches++

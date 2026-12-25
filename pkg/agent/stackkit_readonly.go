@@ -38,6 +38,9 @@ type ReadOnlyRun struct {
 	// Undoes marks the one run that brings an application back: a stopping
 	// Guard waits for it as for an application update.
 	Undoes bool
+	// Continues marks a run that finishes work on the home in Dir, which may
+	// have been interrupted by an update of this Guard.
+	Continues bool
 }
 
 // ReadOnlyResult is the bounded, redacted outcome of a ReadOnlyRun.
@@ -107,6 +110,11 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	dir := strings.TrimSpace(run.Dir)
 	if dir == "" {
 		dir = os.TempDir()
+	}
+	if run.Continues && stackKitReadsCurrentOperationsDigest(release.Receipt().Version) {
+		if err := executor.refreshOperationsExecutableDigest(dir); err != nil {
+			return ReadOnlyResult{}, err
+		}
 	}
 	stdout := newBoundedStackKitBuffer(MaxReadOnlyOutputBytes)
 	stderr := newBoundedStackKitBuffer(64 << 10)

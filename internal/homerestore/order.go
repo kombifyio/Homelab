@@ -25,18 +25,18 @@ import (
 )
 
 // Homelab brings every open restore on by itself: it finishes the cut-off,
-// orders the new server once the old one is gone, and orders another one when a
-// provider turns the order down or the new server never comes up.
+// orders the new server once the old one is gone, orders another one when a
+// provider turns the order down or the new server never comes up, and sets the
+// server up once it answers.
 const (
 	// stepLease keeps a restore with one process while it takes a step.
 	stepLease = 2 * time.Minute
 	// waitShort is for a provider that is working, waitAgain for a cut-off that
-	// failed, waitSettled for a server that
-	// has reported, waitRetry for an order that did not go through.
-	waitShort   = 15 * time.Second
-	waitAgain   = time.Minute
-	waitSettled = 5 * time.Minute
-	waitRetry   = 10 * time.Minute
+	// failed or a server that has reported, waitRetry for an order or a set-up
+	// that did not go through.
+	waitShort = 15 * time.Second
+	waitAgain = time.Minute
+	waitRetry = 10 * time.Minute
 	// waitLimit is the longest pause between two orders that a limit of new
 	// servers holds back.
 	waitLimit = time.Hour
@@ -317,8 +317,21 @@ func (s *Service) step(ctx context.Context, f *facts, a *attempt, asked bool) (t
 			switch {
 			case planStops(f.copyState) != "":
 				return waitAgain, nil // asks for the plan again
+			case next.takesSetUp(now) && f.unpaid() == "":
+				// The home comes back with every page closed. asked is the Owner's
+				// Continue, which starts a set-up at once.
+				if due, _, _ := f.setUp(next, now); !due && !asked {
+					return waitAgain, nil
+				}
+				if s.orders.SetUp == nil {
+					return waitShort, nil
+				}
+				if err := s.orders.SetUp(context.WithoutCancel(ctx), a.home.TenantID, a.home.OwnerID, a.home.StackID); err != nil {
+					return waitRetry, fmt.Errorf("start the set-up of the restored home: %w", err)
+				}
+				return waitShort, nil
 			case next.seen.Valid:
-				return waitSettled, nil
+				return waitAgain, nil
 			}
 			return waitShort, nil
 		}

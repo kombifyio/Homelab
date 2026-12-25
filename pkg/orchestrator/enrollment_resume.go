@@ -288,6 +288,8 @@ func managedRolloutResumeKind(source controlplane.Job) (string, error) {
 		return reason, nil
 	case jobType == string(jobs.JobTypeProvision) && reason == jobs.WaitReasonCanonicalGuardEvidence:
 		return reason, nil
+	case jobType == string(jobs.JobTypeProvision) && reason == jobs.WaitReasonHomeAddressConfirmation:
+		return reason, nil
 	default:
 		return "", fmt.Errorf("%w: source job type %q and wait reason %q are not a recoverable managed rollout", ErrEnrollmentResumeInvalid, jobType, reason)
 	}

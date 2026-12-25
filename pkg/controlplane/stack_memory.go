@@ -137,6 +137,7 @@ func (s *MemoryStore) purgeDeletedStackContentLocked(tenantID, stackID string) {
 	delete(stack.Config, "user_config_raw")
 	delete(stack.Config, "stack_spec_v2")
 	delete(stack.Config, pendingSettlementKey)
+	delete(stack.Config, homeReachChangeKey)
 	s.stacks[stackID] = stack
 	for id, job := range s.jobs {
 		if job.TenantID == tenantID && job.StackID == stackID {
@@ -214,6 +215,10 @@ func (s *MemoryStore) compareAndSwapStackConfigLocked(prepared StackConfigCAS) (
 		return nil, ErrConflict
 	}
 	config, err := settlePendingStackSpec(stack.Config, prepared)
+	if err != nil {
+		return nil, err
+	}
+	config, err = keepHomeReachChange(stack.Config, config, prepared.HomeReach)
 	if err != nil {
 		return nil, err
 	}

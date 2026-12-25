@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -101,6 +103,8 @@ type workerInventoryRequest struct {
 	// MeasuredAfterCommands names the changing commands that had ended on the
 	// server before it began this measurement. An older Guard sends none.
 	MeasuredAfterCommands []string `json:"measured_after_commands,omitempty"`
+	// HomeNames is reported for a home whose names only its own DNS server knows.
+	HomeNames *httpguard.HomeNames `json:"home_names,omitempty"`
 }
 
 type workerInventoryHost struct {
@@ -1591,13 +1595,17 @@ func inventoryDeploymentMetadata(req workerInventoryRequest) map[string]any {
 // deployment metadata on the worker row, admitting sign_in_origin_url only
 // from a host-key-bound Guard whose access manifest was observed on a
 // non-local-only domain and whose origin passes guardreach.ParseSignInOrigin
-// (D-2026-12-16-08, D-2026-12-17-01).
+// (D-2026-12-16-08, D-2026-12-17-01). A home on a local-only domain records how
+// a device opens it instead (homeNamesMetadata).
 func inventoryWorkerDeploymentMetadata(authCtx runtimeAgentAuthContext, req workerInventoryRequest) map[string]any {
 	metadata := inventoryDeploymentMetadata(req)
 	if authCtx.IdentityBinding != controlplane.IdentityBindingHostKey || !req.ManifestObserved {
 		return metadata
 	}
 	if guardreach.IsLocalOnlyDomain(req.Domain) {
+		if names := homeNamesMetadata(req); names != nil {
+			metadata[homeNamesKey] = names
+		}
 		return metadata
 	}
 	origin, ok := guardreach.ParseSignInOrigin(strings.TrimSpace(req.SignInOriginURL))
@@ -1609,6 +1617,28 @@ func inventoryWorkerDeploymentMetadata(authCtx runtimeAgentAuthContext, req work
 	}
 	metadata["sign_in_origin_url"] = origin
 	return metadata
+}
+
+const homeNamesKey = "home_names"
+
+var homeCASHA256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// homeNamesMetadata admits what a device installs to open a home-only home: a
+// DNS server inside the home network and the fingerprint of the home's root
+// certificate. The sign-in host is named only where it lies outside the domain.
+func homeNamesMetadata(req workerInventoryRequest) map[string]any {
+	if req.HomeNames == nil {
+		return nil
+	}
+	address, err := netip.ParseAddr(strings.TrimSpace(req.HomeNames.Address))
+	if err != nil || address.Zone() != "" || !address.IsPrivate() || !homeCASHA256Pattern.MatchString(req.HomeNames.CASHA256) {
+		return nil
+	}
+	names := map[string]any{"address": address.String(), "ca_sha256": req.HomeNames.CASHA256}
+	if origin, ok := guardreach.ParseSignInOrigin(strings.TrimSpace(req.SignInOriginURL)); ok {
+		names["sign_in_host"] = strings.TrimPrefix(origin, "https://")
+	}
+	return names
 }
 
 func inventoryServices(services []workerInventoryService) []map[string]any {

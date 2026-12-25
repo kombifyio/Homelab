@@ -92,6 +92,10 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		// Each step reads what the home holds before it acts, so a repeated one
 		// goes on where the lost one ended.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_address_starts_again"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE.String():
+		// StackKits keeps an open change on record: the same step goes on with it,
+		// and one that is done answers so.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_reach_change_goes_on"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE.String():
 		// A restore begins again from the start on the same server, and refuses a
@@ -110,6 +114,9 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		return r.backups.reconcile(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE.String():
 		return r.backups.reconcileUpgrade(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE.String():
+		return r.backups.reconcileChange(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE.String():
 		return r.backups.reconcileApplicationUpdate(request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_INIT.String(),

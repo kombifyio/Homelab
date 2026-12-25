@@ -22,6 +22,9 @@ namespace Kombify.Homelab.Client;
 //                    runs; "error". A check never installs anything.
 //     restart        closes the client and starts it again, so the staged update applies before anything runs
 //     open-account   "With my kombify account" on the first start: kombify's own Homelab sign-in in the browser
+//     open-home      teaches this computer a home that is used only at home: its names and its root certificate,
+//                    checked in HomeNames.cs. Windows asks the person for permission. Answers with operation
+//                    "open-home": status "ok", "declined" (the person refused) or "error".
 //
 // No URL, path or version of another program comes from a page; the shell answers with fixed values.
 internal sealed partial class ClientWindow
@@ -33,6 +36,9 @@ internal sealed partial class ClientWindow
     private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromHours(6);
 
     private sealed record ShellRequest(string Type, string RequestId, long DocumentRevision, string DocumentToken);
+
+    private sealed record OpenHomeRequest(string Type, string RequestId, long DocumentRevision, string DocumentToken,
+        string Domain, string Address, string SignInHost, [property: JsonPropertyName("ca_sha256")] string CaSha256);
 
     private static readonly JsonSerializerOptions ShellJson = new()
     {
@@ -126,6 +132,13 @@ internal sealed partial class ClientWindow
             var revision = _deviceContextDocumentRevision;
             var token = _deviceContextDocumentToken;
             if (!IsCurrentDeviceContextDocument(source, revision, token)) return;
+            if (type == ShellPrefix + "open-home.v1")
+            {
+                var wanted = JsonSerializer.Deserialize<OpenHomeRequest>(json, ShellJson);
+                if (wanted is not null && Bound(wanted.RequestId, wanted.DocumentRevision, wanted.DocumentToken, source, revision, token) is { } page)
+                    _ = OpenHomeAsync(page, new HomeNames(wanted.Domain, wanted.Address, wanted.SignInHost, wanted.CaSha256));
+                return;
+            }
             var request = JsonSerializer.Deserialize<ShellRequest>(json, ShellJson);
             if (request is null) return;
             var document = Bound(request.RequestId, request.DocumentRevision, request.DocumentToken, source, revision, token);
@@ -213,7 +226,23 @@ internal sealed partial class ClientWindow
         }));
     }
 
-    private void ReplyCheckUpdate(CompanionDocument document, string status, string state, string version)
+    private bool _openingHome;
+
+    private async Task OpenHomeAsync(CompanionDocument document, HomeNames home)
+    {
+        if (_openingHome) return;
+        _openingHome = true;
+        string status;
+        try { status = await Task.Run(() => home.OpenAsync()); }
+        finally { _openingHome = false; }
+        if (IsDisposed) return;
+        BeginInvoke(new Action(() => ReplyShell(document, "open-home", status, "", "")));
+    }
+
+    private void ReplyCheckUpdate(CompanionDocument document, string status, string state, string version) =>
+        ReplyShell(document, "check-update", status, state, version);
+
+    private void ReplyShell(CompanionDocument document, string operation, string status, string state, string version)
     {
         if (!CompanionStillShown(document)) return;
         var message = new Dictionary<string, object?>
@@ -221,7 +250,7 @@ internal sealed partial class ClientWindow
             ["type"] = ShellResult,
             ["request_id"] = document.RequestId,
             ["document_revision"] = document.Revision,
-            ["operation"] = "check-update",
+            ["operation"] = operation,
             ["status"] = status,
             ["state"] = state,
             ["version"] = version,

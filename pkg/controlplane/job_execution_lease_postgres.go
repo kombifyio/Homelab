@@ -226,11 +226,16 @@ func (s *PostgresStore) ResumeExpiredJobExecution(
 	if resumedAt.IsZero() {
 		resumedAt = time.Now().UTC()
 	}
+	patchJSON, err := marshalJobResult(req.ResultPatch)
+	if err != nil {
+		return nil, err
+	}
 	var out *Job
-	err := s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
+	err = s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
 		job, scanErr := scanJob(tx.QueryRowContext(ctx, `
 			UPDATE jobs
 			SET state = 'pending', scheduled_for = $4, updated_at = $4,
+				result_json = COALESCE(result_json, '{}'::jsonb) || $7::jsonb,
 				execution_owner_id = NULL, execution_lease_expires_at = NULL,
 				completed_at = NULL, error = NULL, error_details = NULL
 			WHERE tenant_id = $1 AND id = $2 AND stack_id = $3
@@ -243,7 +248,7 @@ func (s *PostgresStore) ResumeExpiredJobExecution(
 				result_json::text, scheduled_for, started_at, completed_at,
 				created_at, updated_at
 		`, req.TenantID, req.JobID, req.StackID, resumedAt,
-			req.LeaseExpiredBefore.UTC(), req.ExpectedOwnerID))
+			req.LeaseExpiredBefore.UTC(), req.ExpectedOwnerID, patchJSON))
 		if scanErr == sql.ErrNoRows {
 			return ErrConflict
 		}

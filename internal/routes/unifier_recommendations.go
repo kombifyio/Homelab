@@ -83,6 +83,14 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 	serverLane := monthlyruntime.DeploymentLaneFromMode(api.deploymentMode)
 	showHardwareFit := request.IONOSMemoryEnabled
 	if request.ServerFit != nil {
+		source := strings.ToLower(strings.TrimSpace(request.ServerFit.Source))
+		isManagedFit := strings.TrimSpace(request.ServerFit.ProviderID) != "" ||
+			strings.TrimSpace(request.ServerFit.OfferingID) != "" ||
+			source == "managed" ||
+			source == "managed-runtime"
+		if !isManagedFit && source != "" && existingServerID == "" {
+			request.OwnServerTarget = true
+		}
 		fitEnabled := false
 		if api.features != nil {
 			var err error
@@ -93,6 +101,9 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 		}
 		showHardwareFit = showHardwareFit || fitEnabled
 		if !showHardwareFit && (serverLane != monthlyruntime.DeploymentLaneSaaS || strings.TrimSpace(request.ServerFit.ProviderID) == "") {
+			if existingServerID != "" && strings.TrimSpace(request.ExistingServerID) == "" {
+				request.ExistingServerID = existingServerID
+			}
 			request.ServerFit = nil
 		}
 	}

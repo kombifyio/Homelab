@@ -120,13 +120,13 @@ func applicationComponents(service controlplane.ServiceRuntime, rows []controlpl
 	return components
 }
 
-// databaseUseCase resolves the use case of the application a database belongs
+// databaseUseCase resolves the name (use case, or added application) of the application a database belongs
 // to from the application's other components. Components that name several use
 // cases, or none, resolve to "": nothing is guessed.
-func databaseUseCase(components []controlplane.ServiceRuntime) string {
+func databaseUseCase(components []controlplane.ServiceRuntime, naming func(string) string) string {
 	useCase := ""
 	for i := range components {
-		slug := applicationUpdateUseCase(stringFromAnyMap(components[i].Metadata, "image"))
+		slug := naming(stringFromAnyMap(components[i].Metadata, "image"))
 		if slug == "" || slug == useCase {
 			continue
 		}
@@ -141,16 +141,16 @@ func databaseUseCase(components []controlplane.ServiceRuntime) string {
 // closingUseCase is the use case whose release operation a service closes: its
 // own, or for a database or cache StackKits can move the one of its
 // application. A database without a guided move has no operation to close.
-func (h *serviceRuntimeHandlers) closingUseCase(ctx context.Context, service controlplane.ServiceRuntime) string {
+func (h *serviceRuntimeHandlers) closingUseCase(ctx context.Context, service controlplane.ServiceRuntime, naming func(string) string) string {
 	image := stringFromAnyMap(service.Metadata, "image")
-	if useCase := applicationUpdateUseCase(image); useCase != "" {
+	if useCase := naming(image); useCase != "" {
 		return useCase
 	}
 	fact := applicationReleases().Database(image, stringFromAnyMap(service.Metadata, "image_version"), nil)
 	if databaseComponentRef(service) == "" || fact == nil || !fact.GuidedMove {
 		return ""
 	}
-	return databaseUseCase(applicationComponents(service, h.resolverFor(ctx).listed(ctx, service.TenantID, service.StackID)))
+	return databaseUseCase(applicationComponents(service, h.resolverFor(ctx).listed(ctx, service.TenantID, service.StackID)), naming)
 }
 
 // databaseMoveAllowed advertises the guided move: a managed database whose
@@ -176,7 +176,7 @@ func (h *serviceRuntimeHandlers) databaseMoveAllowed(ctx context.Context, servic
 			return false
 		}
 	}
-	return databaseUseCase(components) != "" && h.databaseMoveDispatches(ctx, service.TenantID, service.StackID, server.WorkerID, false)
+	return databaseUseCase(components, applicationUpdateUseCase) != "" && h.databaseMoveDispatches(ctx, service.TenantID, service.StackID, server.WorkerID, false)
 }
 
 // databaseMoveDispatches reports whether the server can run a guided move:

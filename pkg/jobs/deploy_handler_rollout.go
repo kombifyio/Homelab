@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -610,7 +611,8 @@ func (r *deployRollout) finalize(ctx context.Context, prep *deployPreparation, a
 		}
 	}
 
-	ownerHandoffRequired := ownerSpecBootstrapFromPayload(jobSnapshot.Payload) != nil
+	ownerHandoffRequired := ownerSpecBootstrapFromPayload(jobSnapshot.Payload) != nil ||
+		recoveryRedacted(jobSnapshot.Payload, "owner_spec_bootstrap")
 	if ownerHandoffRequired {
 		r.completeTypedIdentityHandoff(art.metadata)
 	}
@@ -707,13 +709,29 @@ func (r *deployRollout) finalize(ctx context.Context, prep *deployPreparation, a
 	return nil
 }
 
+// observedHubAddress is where the Hub of a home was measured, without a scheme.
+func observedHubAddress(outputs map[string]interface{}) string {
+	for _, observation := range sanitizedRuntimeObservations(outputs) {
+		services, _ := mapFromInterface(observation)["services"].([]interface{})
+		for _, service := range services {
+			measured, err := url.Parse(stringFromMap(mapFromInterface(service), "url"))
+			if err == nil && measured.Scheme == "https" && strings.HasPrefix(measured.Hostname(), managedHubServiceKey+".") {
+				return measured.Host + managedHubPath
+			}
+		}
+	}
+	return ""
+}
+
 // completeTypedIdentityHandoff fills the Owner identity handoff of a typed
 // StackKits rollout from facts Homelab owns. The stackkit.apply-result/v2
 // data carries no identity outputs, so the Owner login is the Owner email
 // Homelab sent to StackKits, and the sign-in address is the Hub of the home at
 // the managed address Homelab registered for it. A home without a Hub address
-// keeps its login service. Fields StackKits did return are kept; fields
-// Homelab cannot derive stay missing.
+// keeps its login service. A home that Homelab registered nothing for, because
+// it has its own address or is used only at home, names its Hub in what
+// StackKits measured. Fields StackKits did return are kept; fields Homelab cannot
+// derive stay missing.
 func (r *deployRollout) completeTypedIdentityHandoff(metadata map[string]string) {
 	for _, field := range missingStackKitIdentityHandoffFields(r.stackKitOutputs) {
 		switch field {
@@ -740,6 +758,9 @@ func (r *deployRollout) completeTypedIdentityHandoff(metadata map[string]string)
 			address := strings.TrimSpace(metadata[metadataKeyKombifyMeLoginHost])
 			if hub := strings.TrimSpace(metadata[metadataKeyKombifyMeHubHost]); hub != "" {
 				address = hub + managedHubPath
+			}
+			if address == "" {
+				address = observedHubAddress(r.stackKitOutputs)
 			}
 			if address == "" {
 				continue

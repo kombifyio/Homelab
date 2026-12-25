@@ -446,10 +446,7 @@ func TestForwardLockBudgetRefusesManyExclusiveTables(t *testing.T) {
 // application wait cycle, 40P01 as the deadlock victim); the batch with
 // up-front locks and bounded retry commits, with its ledger complete.
 func TestIntegrationForwardBatchSurvivesConcurrentShortLocks(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	batch, err := DeliveryForwardBatch()
 	if err != nil {
 		t.Fatal(err)
@@ -609,7 +606,7 @@ func TestIntegrationForwardBatchSurvivesConcurrentShortLocks(t *testing.T) {
 // non-bypass migration owner as production's is (several migrations refuse a
 // superuser owner, and name public explicitly, so a schema per test cannot
 // hold them). The superuser prepares only what production's prerequisites
-// prepare: the two NOLOGIN roles the tail would otherwise create, the grant
+// prepare: the five NOLOGIN roles the chain references or adopts, the grant
 // option on pg_control_system and the public schema owner.
 func newForwardBatchDatabase(t *testing.T, ctx context.Context, dsn string) (*DB, *sql.DB, string) {
 	t.Helper()
@@ -627,7 +624,7 @@ func newForwardBatchDatabase(t *testing.T, ctx context.Context, dsn string) (*DB
 	name, owner, password := "homelab_forward_"+id, "homelab_forward_owner_"+id, uuid.NewString()
 	statements := []string{"CREATE ROLE " + owner + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '" + password + "'"}
 	created := []string{}
-	for _, role := range []string{"techstack_household_worker", "techstack_platform_projection_system", "homelab_datasubject_definer"} {
+	for _, role := range []string{"techstack_application", "techstack_backup_worker", "techstack_household_worker", "techstack_platform_projection_system", "homelab_datasubject_definer"} {
 		var exists bool
 		if err := admin.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)", role).Scan(&exists); err != nil {
 			t.Fatal(err)
@@ -689,8 +686,8 @@ func applyForwardBatchBasis(t *testing.T, ctx context.Context, target *DB, batch
 		t.Fatal(err)
 	}
 	pendingFrom := "165_"
-	if !strings.HasPrefix(batch[len(batch)-1].Version, "179_") {
-		t.Fatalf("the case is calibrated on the 165-179 tail, the manifest ends at %s", batch[len(batch)-1].Version)
+	if len(batch) == 0 {
+		t.Fatal("empty forward batch")
 	}
 	entries, err := migrationsFS.ReadDir("migrations")
 	if err != nil {
@@ -1013,10 +1010,14 @@ func TestIntegrationHomelabForwardNamesKeepsTheNewKeyOfATwin(t *testing.T) {
 	}
 }
 
-// forwardNamesDSN prefers the throwaway superuser server of CI and falls back
-// to a private embedded server under the embeddedpg build tag.
+// forwardNamesDSN prefers an explicit superuser cluster DSN, then
+// HOMELAB_TEST_POSTGRES_URL, and falls back to a private embedded server under
+// the embeddedpg build tag.
 func forwardNamesDSN(t *testing.T) string {
 	t.Helper()
+	if dsn := strings.TrimSpace(os.Getenv("HOMELAB_TEST_POSTGRES_SUPERUSER_URL")); dsn != "" {
+		return dsn
+	}
 	dsn := integrationDSN()
 	if dsn == "" {
 		dsn = forwardNamesEmbeddedDSN(t)

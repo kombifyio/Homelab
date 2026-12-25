@@ -1528,6 +1528,8 @@ export async function destroyStack(
     "POST",
     `/api/v1/stacks/${encoded}/destroy`,
     Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
+    // A Modern Homelab ends the link on both servers before it answers.
+    120_000,
   );
 }
 

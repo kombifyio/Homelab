@@ -159,7 +159,7 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 	if err := h.crud.refuseDuringServerMaintenance(e, stack.TenantID, stack.ID, ""); err != nil {
 		return err
 	}
-	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoOpenChange(stack.Config)); refusal != nil {
 		return refusal
 	}
 	if prior != nil {

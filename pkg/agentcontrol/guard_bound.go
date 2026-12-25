@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
+	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -136,7 +137,10 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 	first := true
 	for {
 		if !first && hasDeadline && time.Until(deadline) <= durablePollCommitHeadroom {
-			<-ctx.Done()
+			select {
+			case <-ctx.Done():
+			case <-httpx.Draining(ctx):
+			}
 			return nil, false, nil
 		}
 		first = false
@@ -160,6 +164,9 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 		recheck := time.NewTimer(durableCommandRecheck)
 		select {
 		case <-ctx.Done():
+			recheck.Stop()
+			return nil, false, nil
+		case <-httpx.Draining(ctx):
 			recheck.Stop()
 			return nil, false, nil
 		case <-wake:
@@ -746,6 +753,14 @@ func (h *Hub) submitReportDurable(ctx context.Context, req ReportRequest) (guard
 	// reports return above and cannot re-deliver a consumed capability.
 	if req.PredecessorAgentID == "" {
 		h.deliverTransientIdentity(req.TenantID, req.AgentID, command, result)
+	}
+	if report.State == guardbinding.ReportResolved && next == "failed" {
+		h.mu.Lock()
+		settled := h.settled
+		h.mu.Unlock()
+		if settled != nil {
+			settled(context.WithoutCancel(ctx), req.TenantID, commandID, command, nextError)
+		}
 	}
 	return guardbinding.Acknowledgement{CommandID: commandID, Revision: report.Revision, Digest: report.Digest, Accepted: true, Acknowledged: true}, nil
 }

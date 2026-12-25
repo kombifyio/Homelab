@@ -23,7 +23,8 @@ namespace Kombify.Homelab.Client;
 // Spend: every new token is one exchange of the device record's Gateway budget (12 per hour, 60 per day, shared
 // with the device sign-in and the Home Node pairing). A token is minted only when the page asks and holds none
 // valid for another minute (the page itself waits while it is hidden), a page's "fresh" ask replaces a held token
-// at most once per token and only after it was held for five minutes, a budget refusal waits its Retry-After
+// at most once per token and only after it was held for five minutes, a token from before the person confirmed their
+// e-mail address is replaced at such an ask four times an hour, one exchange window apart, a budget refusal waits its Retry-After
 // (one to fifteen minutes) and a definite refusal holds until the session changes.
 internal sealed partial class ClientWindow
 {
@@ -41,7 +42,12 @@ internal sealed partial class ClientWindow
         string DocumentToken, bool Fresh);
 
     private sealed record GatewayTokenGrant(string Subject, long Epoch, string AccessToken, DateTimeOffset IssuedAt,
-        DateTimeOffset ExpiresAt, bool FromFresh);
+        DateTimeOffset ExpiresAt, bool FromFresh, bool EmailUnconfirmed);
+
+    // The Gateway admits one exchange per device and program in 30 seconds.
+    private static readonly TimeSpan GatewayExchangeWindow = TimeSpan.FromSeconds(32);
+    // A third of the device's hourly budget; the rest stays for the ordinary tokens and the Home Node pairing.
+    private const int UnconfirmedReplacementsPerHour = 4;
 
     private static readonly JsonSerializerOptions GatewayTokenJson = new()
     {
@@ -62,6 +68,8 @@ internal sealed partial class ClientWindow
     private static readonly TimeSpan FirstTokenHeadStart = TimeSpan.FromSeconds(15);
     // Moves when the same session gets new cookies (ProductSessionRenewed).
     private long _productSessionRenewals;
+    private int _unconfirmedReplacements;
+    private DateTimeOffset _unconfirmedReplacementsSince;
     private DateTimeOffset _gatewayTokenRetryAt = DateTimeOffset.MinValue;
 
     private void RegisterGatewayTokenBridge()
@@ -180,6 +188,8 @@ internal sealed partial class ClientWindow
     /// <summary>
     /// The held token of the window's session while it is valid for another minute (a fresh ask replaces it at
     /// most once, after five minutes); otherwise one shared mint. Null when there is none to give now.
+    /// A token from before the person confirmed their e-mail address makes every step that needs the address
+    /// refuse, so a fresh ask waits for the next exchange and replaces it: they go on without a restart.
     /// Runs on the UI thread (WebView2 cookie store).
     /// </summary>
     private async Task<GatewayTokenGrant?> GatewayTokenForDocumentAsync(long epoch, bool fresh)
@@ -187,7 +197,23 @@ internal sealed partial class ClientWindow
         var now = DateTimeOffset.UtcNow;
         if (_gatewayToken is { } held && (held.Epoch != epoch || held.ExpiresAt - GatewayTokenReuseMargin <= now))
             _gatewayToken = null;
-        if (_gatewayToken is { } current
+        if (now - _unconfirmedReplacementsSince > TimeSpan.FromHours(1))
+            (_unconfirmedReplacements, _unconfirmedReplacementsSince) = (0, now);
+        if (fresh && _unconfirmedReplacements < UnconfirmedReplacementsPerHour
+            && _gatewayToken is { EmailUnconfirmed: true } unconfirmed)
+        {
+            // Never longer than one window, also when the clock was set back.
+            var age = now - unconfirmed.IssuedAt;
+            if (age < GatewayExchangeWindow)
+                await Task.Delay(age > TimeSpan.Zero ? GatewayExchangeWindow - age : GatewayExchangeWindow);
+            if (IsDisposed || epoch != _productSessionEpoch) return null;
+            now = DateTimeOffset.UtcNow;
+            // Another ask replaced it while this one waited.
+            if (_gatewayToken is { } replaced && !ReferenceEquals(replaced, unconfirmed)
+                && replaced.ExpiresAt - GatewayTokenReuseMargin > now) return replaced;
+            if (_gatewayTokenMint is null) _unconfirmedReplacements++;
+        }
+        else if (_gatewayToken is { } current
             && (!fresh || current.FromFresh || now - current.IssuedAt < GatewayTokenFreshAfter))
             return current;
         if (_gatewayTokenRefused || now < _gatewayTokenRetryAt) return null;
@@ -201,6 +227,30 @@ internal sealed partial class ClientWindow
         finally
         {
             if (ReferenceEquals(_gatewayTokenMint, mint)) _gatewayTokenMint = null;
+        }
+    }
+
+    /// <summary>
+    /// True when the token itself says that the e-mail address is not confirmed. The Gateway verifies tokens; this
+    /// reads the claim only to know when a new one helps, and an unreadable token changes nothing.
+    /// </summary>
+    private static bool SaysEmailUnconfirmed(string accessToken)
+    {
+        var parts = accessToken.Split('.');
+        if (parts.Length != 3) return false;
+        try
+        {
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            using var claims = JsonDocument.Parse(
+                Convert.FromBase64String(payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=')));
+            return !Says("https://kombify.io/email_verified") && !Says("email_verified");
+
+            bool Says(string claim) => claims.RootElement.TryGetProperty(claim, out var value)
+                && value.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception error) when (error is FormatException or JsonException or InvalidOperationException)
+        {
+            return false;
         }
     }
 
@@ -274,7 +324,8 @@ internal sealed partial class ClientWindow
             if (epoch != _productSessionEpoch) return null;
             // Counted from the answer, never longer than the device sign-in's 900 s bound.
             var grant = new GatewayTokenGrant(subject, epoch, accessToken, received,
-                received + TimeSpan.FromSeconds(Math.Min(expiresIn, GatewayTokenMaxLifetime.TotalSeconds)), fromFresh);
+                received + TimeSpan.FromSeconds(Math.Min(expiresIn, GatewayTokenMaxLifetime.TotalSeconds)), fromFresh,
+                SaysEmailUnconfirmed(accessToken));
             _gatewayToken = grant;
             return grant;
         }

@@ -135,7 +135,7 @@ func (h wizardRunHandlers) runWizardExtend(e *httpx.Event, run *wizardRunState) 
 				"wizard_projection_identity_requires_key", false, "Retry this attempt",
 				"Submit the attempt with its Idempotency-Key; nothing was changed."))
 	}
-	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoOpenChange(stack.Config)); refusal != nil {
 		return refusal
 	}
 	if run.priorFailed == nil || run.priorFailed.Result[wizardExtendCheckpointKey] == nil {

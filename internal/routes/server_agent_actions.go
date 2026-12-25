@@ -84,7 +84,7 @@ var agentChangeScopes = func() map[string]agentChangeScope {
 			"updateNotificationPreferences", "applyOnboardingAction", "resetOnboarding", "putOperatorSelfDisclosure",
 			// A provider-native managed workload runs on no server.
 			"executeIONOSManagedWorkloadCommand",
-			"validateImport", "deletePairingToken", "createInstallCommand", "validateTunnelUrl",
+			"validateImport", "deletePairingToken", "createInstallCommand", "connectWizardRemoteServer", "validateTunnelUrl",
 			"analyzeSpec", "generateIaC", "generateIaCDirect", "previewIaC", "rejectLayoutRecommendation", "snoozeLayoutRecommendation", "recommendLayout",
 			"runPipeline", "previewPipeline", "validatePipeline", "unifySpec", "validateSpec",
 			"createWalletItem", "deleteWalletItem", "updateWalletItem", "createWalletReauthProof", "revealWalletItem", "dismissWizardRun",

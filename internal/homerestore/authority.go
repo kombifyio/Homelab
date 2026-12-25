@@ -25,17 +25,20 @@ var errSuperseded = errors.New("the restore is no longer the one this job carrie
 // Pending implements jobs.HomeRestoreAuthority.
 func (s *Service) Pending(ctx context.Context, tenantID, stackID, jobID, serverID string) (*jobs.HomeRestoreRun, error) {
 	var run *jobs.HomeRestoreRun
+	goesOn := false
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var id, oldServer, server, copyState string
 		var closed, opened, restored sql.NullTime
-		var copyGoes bool
+		var copyGoes, underWay bool
+		var attempt int
 		err := tx.QueryRowContext(ctx, `
 			SELECT r.id, r.old_server_id, r.server_id, r.old_server_closed_at, r.opened_at, r.data_restored_at,
-				COALESCE(r.store_wipe_after <= now() + interval '5 minutes', false), `+planStateSQL+`
+				COALESCE(r.store_wipe_after <= now() + interval '5 minutes', false), `+planStateSQL+`,
+				r.attempts, r.job_id = $3 AND r.server_id = $4 AND r.opened_attempt = r.attempts AND r.last_error = '' AND r.data_restored_at IS NULL
 			FROM stack_home_restores r
 			LEFT JOIN stack_backup_schedules b ON b.tenant_id = r.tenant_id AND b.stack_id = r.stack_id AND b.node_ref = r.node_ref
 			WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.state = 'open' FOR UPDATE OF r
-		`, tenantID, stackID).Scan(&id, &oldServer, &server, &closed, &opened, &restored, &copyGoes, &copyState)
+		`, tenantID, stackID, jobID, serverID).Scan(&id, &oldServer, &server, &closed, &opened, &restored, &copyGoes, &copyState, &attempt, &underWay)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -55,6 +58,12 @@ func (s *Service) Pending(ctx context.Context, tenantID, stackID, jobID, serverI
 		sameServer := server == serverID
 		run = &jobs.HomeRestoreRun{ID: id, TenantID: tenantID, StackID: stackID, JobID: jobID, ServerID: serverID,
 			DataRestored: sameServer && restored.Valid, OutcomeUnknown: sameServer && opened.Valid}
+		if underWay && jobs.AfterRestart(ctx) {
+			// The server may still read the copy for this attempt: it keeps its
+			// access and its number.
+			run.Attempt, goesOn = attempt, true
+			return nil
+		}
 		// Another server starts from the beginning: nothing is on it yet. The
 		// number of the attempt fences every later step: a worker that lost this
 		// job to another one has an older number. A plan that is back takes back
@@ -70,7 +79,7 @@ func (s *Service) Pending(ctx context.Context, tenantID, stackID, jobID, serverI
 	if err != nil {
 		return nil, err
 	}
-	if run != nil {
+	if run != nil && !goesOn {
 		// What an attempt before this one left behind, for example in a crash.
 		s.endReadAccessNow(ctx, *run)
 	}

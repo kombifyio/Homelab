@@ -51,20 +51,33 @@ func staleJobHasSafeRecoveryBoundary(job controlplane.Job) bool {
 	case string(jobs.JobTypeDeploy):
 		return true
 	case string(jobs.JobTypeProvision):
-		if strings.TrimSpace(stringFromAny(job.Result["lease_id"])) == "" ||
-			strings.TrimSpace(stringFromAny(job.Result["runtime_phase"])) != string(jobs.RuntimePhaseLeaseReady) {
+		if strings.TrimSpace(stringFromAny(job.Result["lease_id"])) == "" {
+			return false
+		}
+		phase := strings.TrimSpace(stringFromAny(job.Result["runtime_phase"]))
+		if phase != string(jobs.RuntimePhaseLeaseReady) && phase != jobs.RuntimePhaseAwaitingHomeAddress {
 			return false
 		}
 		wait, ok := job.Result["job_wait"].(map[string]any)
 		if !ok {
-			// A running replay of the Guard wait carries no job_wait; its
-			// durable checkpoint for the exact lease and operation stands in.
+			// A running replay of the Guard or home-address wait carries no
+			// job_wait; its durable checkpoint for the exact lease and
+			// operation stands in.
 			reason, replaying := jobs.ManagedProvisionWaitCheckpoint(job.Result)
-			return replaying && reason == jobs.WaitReasonCanonicalGuardEvidence
+			return replaying && (reason == jobs.WaitReasonCanonicalGuardEvidence || reason == jobs.WaitReasonHomeAddressConfirmation)
 		}
-		return strings.TrimSpace(stringFromAny(wait["state"])) == string(jobs.JobStateWaiting) &&
-			strings.TrimSpace(stringFromAny(wait["reason"])) == jobs.WaitReasonCanonicalGuardEvidence &&
-			strings.TrimSpace(stringFromAny(wait["next_resume_at"])) != ""
+		if strings.TrimSpace(stringFromAny(wait["state"])) != string(jobs.JobStateWaiting) ||
+			strings.TrimSpace(stringFromAny(wait["next_resume_at"])) == "" {
+			return false
+		}
+		reason := strings.TrimSpace(stringFromAny(wait["reason"]))
+		if reason == jobs.WaitReasonCanonicalGuardEvidence {
+			return phase == string(jobs.RuntimePhaseLeaseReady)
+		}
+		if reason == jobs.WaitReasonHomeAddressConfirmation {
+			return phase == jobs.RuntimePhaseAwaitingHomeAddress || phase == string(jobs.RuntimePhaseLeaseReady)
+		}
+		return false
 	default:
 		return false
 	}

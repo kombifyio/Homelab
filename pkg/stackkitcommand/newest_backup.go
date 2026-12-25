@@ -8,6 +8,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
 
+// MinRestoreTestRelease is the first StackKits release a repeated restore test
+// can run on: it says how much a test writes, ends its own unfinished test and
+// tests both servers of a Modern Homelab.
+const MinRestoreTestRelease = "v0.70.8"
+
 // NewestBackup is the newest authenticated backup of a server, as its own
 // `stackkit backup status` names it.
 type NewestBackup struct {

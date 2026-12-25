@@ -41,6 +41,9 @@ func custodyEncryptor() *auth.SecretEncryptor {
 // never written.
 func sealContent(enc *auth.SecretEncryptor, data []byte) ([]byte, error) {
 	if enc == nil {
+		if err := auth.ValidateEncryptionKeyEnv(); err != nil {
+			return nil, err
+		}
 		return nil, auth.ErrNoEncryptionKey
 	}
 	sealed, err := enc.Encrypt(string(data))
@@ -57,6 +60,9 @@ func sealContent(enc *auth.SecretEncryptor, data []byte) ([]byte, error) {
 // comparing that digest with the digest of this sealed copy.
 func sealContentDeterministic(enc *auth.SecretEncryptor, data []byte) ([]byte, error) {
 	if enc == nil {
+		if err := auth.ValidateEncryptionKeyEnv(); err != nil {
+			return nil, err
+		}
 		return nil, auth.ErrNoEncryptionKey
 	}
 	sealed, err := enc.EncryptDeterministic(string(data))
@@ -77,6 +83,9 @@ func OpenContent(stored []byte) ([]byte, error) {
 // returns unsealed bytes.
 func openContent(enc *auth.SecretEncryptor, stored []byte) ([]byte, error) {
 	if enc == nil {
+		if err := auth.ValidateEncryptionKeyEnv(); err != nil {
+			return nil, err
+		}
 		return nil, auth.ErrNoEncryptionKey
 	}
 	if !bytes.HasPrefix(stored, sealedPrefix) {

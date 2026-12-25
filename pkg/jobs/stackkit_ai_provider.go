@@ -202,6 +202,8 @@ func deliverWalletItemToNode(ctx context.Context, cfg StackKitLifecycleConfig, j
 	if err != nil {
 		return WalletHostTarget{}, "", err
 	}
+	// The server may have answered this step to an earlier process already.
+	challenge = recipientCommand.RecipientChallenge
 	statement, err := stackkitcommand.ParseHostDeliveryStatement(recipientCommand, result)
 	if err != nil {
 		return WalletHostTarget{}, "", &typedStackKitOperationError{Operation: stackKitStepHostDeliveryRecipient, CommandID: commandID, Err: err}

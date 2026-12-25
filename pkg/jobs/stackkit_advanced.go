@@ -183,11 +183,17 @@ func (d *advancedDispatcher) require(steps ...string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		catalogOperation := stackkitcommand.AdvancedCatalogOperation(operation)
-		if dispatchErr := d.catalog.Dispatchable(catalogOperation); dispatchErr != nil {
-			return nil, &AdvancedOperationUnavailableError{Operation: catalogOperation, Err: dispatchErr}
+		capabilityOperation := stackkitcommand.AdvancedCatalogOperation(operation)
+		entries := []string{capabilityOperation}
+		if d.onCloudMember(step) {
+			entries = stackkitcommand.MemberRestoreDrillOperations()
 		}
-		operations = append(operations, catalogOperation)
+		for _, entry := range entries {
+			if dispatchErr := d.catalog.Dispatchable(entry); dispatchErr != nil {
+				return nil, &AdvancedOperationUnavailableError{Operation: entry, Err: dispatchErr}
+			}
+		}
+		operations = append(operations, capabilityOperation)
 	}
 	return operations, nil
 }
@@ -213,17 +219,23 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 	if err != nil {
 		return stackkitcommand.AdvancedOperationResult{}, nil, err
 	}
-	catalogOperation := stackkitcommand.AdvancedCatalogOperation(command.Operation)
-	if dispatchErr := d.catalog.Dispatchable(catalogOperation); dispatchErr != nil {
-		return stackkitcommand.AdvancedOperationResult{}, nil, &AdvancedOperationUnavailableError{Operation: catalogOperation, Err: dispatchErr}
-	}
 	if prepare != nil {
 		prepare(command)
 	}
 	if stackkitcommand.IsLongAdvancedChange(command.Operation) {
 		command.TimeoutSeconds = advancedChangeTimeoutSeconds(ctx, d.request.TenantID, d.request.AgentID)
 	}
-	command.AdvancedCapability = capability.Raw
+	if d.onCloudMember(step) {
+		if command.HandoffDocument, err = d.approveMemberRestoreDrill(ctx, command, capability.Raw); err != nil {
+			return stackkitcommand.AdvancedOperationResult{}, nil, err
+		}
+	} else {
+		command.AdvancedCapability = capability.Raw
+	}
+	catalogOperation := stackkitcommand.AdvancedCommandOperation(command)
+	if dispatchErr := d.catalog.Dispatchable(catalogOperation); dispatchErr != nil {
+		return stackkitcommand.AdvancedOperationResult{}, nil, &AdvancedOperationUnavailableError{Operation: catalogOperation, Err: dispatchErr}
+	}
 	if validateErr := stackkitcommand.ValidateCommand(command); validateErr != nil {
 		return stackkitcommand.AdvancedOperationResult{}, nil, fmt.Errorf("build Advanced %s command: %w", catalogOperation, validateErr)
 	}
@@ -781,6 +793,12 @@ func runAdvancedStackKitLifecycleJob(ctx context.Context, cfg StackKitLifecycleC
 		job.setStep("stackkit_backup_configure")
 		q.UpdateProgress(job.ID, 20, "Configuring the owner-bound backup repository for the restore drill")
 		err := configureStackKitBackupForDrill(ctx, cfg.Sender, job.ID, req, release)
+		if err == nil && req.ModernHomeAgentID != "" && req.SnapshotAnchorID == "" {
+			// Home approves the test of one named backup of the Cloud server.
+			var newest stackkitcommand.NewestBackup
+			newest, err = newestServerBackup(ctx, cfg.Sender, job.ID, req, release)
+			req.SnapshotAnchorID = newest.AnchorID
+		}
 		if err != nil {
 			return NewPermanentError(err)
 		}

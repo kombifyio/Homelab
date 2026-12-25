@@ -563,7 +563,9 @@ func ModernLinkFromRollout(tenantID, stackID, jobID string, completedAt time.Tim
 		PlanHash: record.PlanHash, HomeSpecPath: specPath,
 		HomeServerID: record.HomeServerID, CloudServerID: record.CloudServerID,
 		HomeAgentID: record.HomeAgentID, CloudAgentID: record.CloudAgentID,
-		CloudAddress:  firstNonEmpty(record.Binding.CloudAddress, record.CloudAddress),
+		// The server's public IPv4, which the renewal compares with the server;
+		// the binding's Cloud address is the one inside the link.
+		CloudAddress:  record.CloudAddress,
 		LeaseIssuedAt: issued.UTC(), LeaseNotAfter: notAfter.UTC(),
 		HomeKernel: "installed", CloudKernel: "installed",
 		CertificateValidUntil: parseOptionalTime(record.CertificateValidUntil),

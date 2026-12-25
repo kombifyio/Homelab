@@ -12,13 +12,10 @@ import (
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 )
 
-// repeatRestoreTests starts the loop below. It stays off until every server it
-// tests runs a StackKits release whose failed restore test abandons its own
-// restore operation: up to v0.70.7 a failed test leaves that operation open, and
-// StackKits then refuses every later backup of the home
-// (internal/backuplifecycle/retention_admission.go). Without the loop no
-// schedule exists, and the verdict names no next test (platform-7rni.10.99.5).
-const repeatRestoreTests = false
+// repeatRestoreTests starts the loop below. Without it no schedule exists, and
+// the verdict names no next test. A server on a StackKits release that does not
+// say how much its test writes is asked and not tested.
+const repeatRestoreTests = true
 
 // composeRestoreChecker builds the loop that has every home prove again about
 // every four weeks that its backup can be restored. It returns nil while

@@ -1,62 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<!-- Setup texts for theme/thm.xml; the FilesInUse ones belong to a question that Windows draws. The buttons are pictures and show no access key. -->
 <WixLocalization Culture="en-us" Language="1033" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="Caption" Value="[WixBundleName] Setup" />
   <String Id="Title" Value="[WixBundleName]" />
+  <String Id="SetupWithAccount" Value="With your kombify account · Version [WixBundleVersion]" />
+  <String Id="SetupWithoutAccount" Value="Without an account · Version [WixBundleVersion]" />
   <String Id="CheckingForUpdatesLabel" Value="Checking for updates" />
-  <String Id="UpdateButton" Value="&amp;Update to version [WixStdBAUpdateAvailable]" />
-  <String Id="InstallHeader" Value="Welcome" />
-  <String Id="InstallMessage" Value="[WixBundleName] will be installed on your computer. Click Install to continue, or Cancel to leave the setup." />
-  <String Id="InstallMessageOptions" Value="[WixBundleName] will be installed on your computer. Click Install to continue, Options for more settings, or Cancel to leave the setup." />
-  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="InstallHeader" Value="Install [WixBundleName]" />
+  <String Id="InstallMessage" Value="[WixBundleName] runs as its own window on this computer. The setup takes only a few moments." />
+  <String Id="InstallLicenseLinkText" Value="By installing, you agree to the &lt;a href=&quot;#&quot;&gt;license terms&lt;/a&gt;." />
+  <String Id="InstallInstallButton" Value="Install" />
+  <String Id="InstallCancelButton" Value="Cancel" />
   <String Id="ConfirmCancelMessage" Value="Do you really want to cancel the setup?" />
   <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Previous version" />
   <String Id="HelpHeader" Value="Setup help" />
-  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [directory] - installs, repairs or removes the program, or creates a complete local copy. Install is the default.&#xA;&#xA;/passive | /quiet - shows only the progress, or nothing at all, and asks no questions.&#xA;&#xA;/norestart - suppresses every restart.&#xA;/log log.txt - writes the log to a specific file. The default is a file in %TEMP%." />
-  <String Id="HelpCloseButton" Value="&amp;Close" />
-  <String Id="InstallLicenseLinkText" Value="&lt;a href=&quot;#&quot;&gt;License terms&lt;/a&gt; of [WixBundleName]." />
-  <String Id="InstallAcceptCheckbox" Value="I &amp;agree to the license terms" />
-  <String Id="InstallOptionsButton" Value="&amp;Options" />
-  <String Id="InstallInstallButton" Value="&amp;Install" />
-  <String Id="InstallCancelButton" Value="&amp;Cancel" />
-  <String Id="OptionsHeader" Value="Options" />
-  <String Id="OptionsLocationLabel" Value="Install location:" />
-  <String Id="OptionsBrowseButton" Value="&amp;Browse" />
-  <String Id="OptionsOkButton" Value="&amp;OK" />
-  <String Id="OptionsCancelButton" Value="&amp;Cancel" />
-  <String Id="ProgressHeader" Value="Setting up" />
-  <String Id="ProgressLabel" Value="In progress:" />
-  <String Id="OverallProgressPackageText" Value="Preparing …" />
-  <String Id="ProgressCancelButton" Value="&amp;Cancel" />
+  <String Id="HelpText" Value="/install, /repair, /uninstall – installs, repairs or removes [WixBundleName]&#xA;/passive, /quiet – shows only the progress, or nothing, and asks nothing&#xA;/norestart – never restarts the computer&#xA;/log log.txt – writes the log to this file" />
+  <String Id="HelpCloseButton" Value="Close" />
+  <String Id="ProgressHeader" Value="One moment …" />
+  <String Id="ProgressCancelButton" Value="Cancel" />
   <String Id="ModifyHeader" Value="Change the installation" />
-  <String Id="ModifyRepairButton" Value="&amp;Repair" />
-  <String Id="ModifyUninstallButton" Value="&amp;Remove" />
-  <String Id="ModifyCancelButton" Value="&amp;Cancel" />
+  <String Id="ModifyMessage" Value="Repair puts missing or damaged files back.&#xA;&#xA;Remove takes [WixBundleName] off this computer. Your data stays here." />
+  <String Id="RemoveHeader" Value="Remove [WixBundleName]?" />
+  <String Id="RemoveMessage" Value="Your data stays on this computer." />
+  <String Id="ModifyRepairButton" Value="Repair" />
+  <String Id="ModifyUninstallButton" Value="Remove" />
+  <String Id="ModifyCancelButton" Value="Cancel" />
   <String Id="SuccessHeader" Value="Done" />
-  <String Id="SuccessCacheHeader" Value="The files are ready" />
-  <String Id="SuccessInstallHeader" Value="The installation is complete" />
-  <String Id="SuccessLayoutHeader" Value="The local copy is ready" />
-  <String Id="SuccessModifyHeader" Value="The change is complete" />
-  <String Id="SuccessRepairHeader" Value="The repair is complete" />
-  <String Id="SuccessUninstallHeader" Value="The program is removed" />
-  <String Id="SuccessUnsafeUninstallHeader" Value="The program is removed" />
-  <String Id="SuccessLaunchButton" Value="&amp;Start" />
+  <String Id="SuccessInstallHeader" Value="[WixBundleName] is installed" />
+  <String Id="SuccessRepairHeader" Value="[WixBundleName] is repaired" />
+  <String Id="SuccessUninstallHeader" Value="[WixBundleName] is removed" />
+  <String Id="SuccessUninstallMessage" Value="Your data is still on this computer. If you install it again, you carry on where you left off." />
+  <String Id="SuccessLaunchButton" Value="Start" />
   <String Id="SuccessRestartText" Value="Restart your computer before you use the program." />
   <String Id="SuccessUninstallRestartText" Value="Restart your computer to finish the removal." />
-  <String Id="SuccessRestartButton" Value="&amp;Restart" />
-  <String Id="SuccessCloseButton" Value="&amp;Close" />
+  <String Id="SuccessRestartButton" Value="Restart" />
+  <String Id="SuccessCloseButton" Value="Close" />
   <String Id="FailureHeader" Value="The setup did not work" />
-  <String Id="FailureCacheHeader" Value="The files could not be prepared" />
   <String Id="FailureInstallHeader" Value="The installation did not work" />
-  <String Id="FailureLayoutHeader" Value="The local copy did not work" />
-  <String Id="FailureModifyHeader" Value="The change did not work" />
   <String Id="FailureRepairHeader" Value="The repair did not work" />
-  <String Id="FailureUninstallHeader" Value="The program could not be removed" />
-  <String Id="FailureUnsafeUninstallHeader" Value="The program could not be removed" />
-  <String Id="FailureHyperlinkLogText" Value="At least one problem stopped the setup. Fix it and try again. Details are in the &lt;a href=&quot;#&quot;&gt;log file&lt;/a&gt;." />
+  <String Id="FailureUninstallHeader" Value="[WixBundleName] could not be removed" />
+  <String Id="FailureHyperlinkLogText" Value="Please try again. What went wrong is in the &lt;a href=&quot;#&quot;&gt;log file&lt;/a&gt;." />
   <String Id="FailureRestartText" Value="Restart your computer to undo the changes completely." />
-  <String Id="FailureRestartButton" Value="&amp;Restart" />
-  <String Id="FailureCloseButton" Value="&amp;Close" />
+  <String Id="FailureRestartButton" Value="Restart" />
+  <String Id="FailureCloseButton" Value="Close" />
   <String Id="FilesInUseTitle" Value="Files are in use" />
   <String Id="FilesInUseLabel" Value="These programs use files that must be updated:" />
   <String Id="FilesInUseNetfxCloseRadioButton" Value="Close the &amp;programs." />

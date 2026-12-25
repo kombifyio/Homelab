@@ -63,6 +63,7 @@ func ProvisionHandler(cfg *ProvisionConfig) JobHandler {
 		if err != nil {
 			return wrapProvisionCause(StepValidate, err, "The admitted customer guest could not be restored.")
 		}
+		syncResolvedPendingHomeAddress(ctx, cfg, job, customerGuest)
 		specData, spec, err := provisionValidateSpec(job, q)
 		if err != nil {
 			return err
@@ -121,6 +122,8 @@ func ProvisionHandler(cfg *ProvisionConfig) JobHandler {
 				"auto_deploy_guard_verified_at", "managed_runtime_target_verified_at",
 				"guard_admission_reason", "guard_admission_elapsed_ms", "guard_admission_phase", "guard_admission_deadline_at",
 				nativeHostPreparationStartedKey, "target_bootstrap",
+				homeAddressRequestedResultKey, "home_address_email",
+				homeAddressWaitStartedAtResultKey, homeAddressWaitDeadlineAtResultKey, homeAddressWaitPollsResultKey,
 			} {
 				if value, exists := previousResult[key]; exists {
 					result[key] = value
@@ -135,6 +138,9 @@ func ProvisionHandler(cfg *ProvisionConfig) JobHandler {
 				result["runtime_server_id"] = customerGuest.ServerID
 				result["operation_id"] = customerGuest.OperationID
 				result["auto_deploy"] = true
+				if prevPhase := stringFromMap(previousResult, "runtime_phase"); prevPhase == RuntimePhaseAwaitingHomeAddress || prevPhase == string(RuntimePhaseLeaseReady) {
+					result["runtime_phase"] = prevPhase
+				}
 				if started, ok := previousResult[autoDeployGuardWaitStartedAtField]; ok {
 					result[autoDeployGuardWaitStartedAtField] = started
 				}
@@ -967,6 +973,9 @@ func provisionMaybeAutoDeploy(ctx context.Context, cfg *ProvisionConfig, job *Jo
 	}
 	if admissionErr != nil {
 		return true, boundNativeHostPreparationDependencyWait(snapshot.Result, time.Now().UTC(), admissionErr)
+	}
+	if addressErr := ensurePendingHomeAddressResolved(ctx, cfg, job, q, request); addressErr != nil {
+		return true, addressErr
 	}
 	// From here the rollout may cause side effects; the job is no longer a
 	// replay of a wait that recovery may resume.

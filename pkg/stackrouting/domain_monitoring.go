@@ -27,15 +27,28 @@ type Expectations struct {
 	TLS TLSExpectation `json:"tls"`
 }
 
-// NormalizeExpectations binds expected records to the routing domain. Proxy
-// records describe provider configuration; their origin values are never public edge IPs.
-func NormalizeExpectations(in Expectations, domain string) (Expectations, error) {
+// NormalizeExpectations binds expected records to the routing domain (or one of
+// its additional domains). Proxy records describe provider configuration; their
+// origin values are never public edge IPs.
+func NormalizeExpectations(in Expectations, domain string, additionalDomains ...string) (Expectations, error) {
 	in = CloneExpectations(in)
 	if in.DNS == nil {
 		in.DNS = []DNSRecord{}
 	}
 	if len(in.DNS) > 64 {
 		return in, fmt.Errorf("%w: too many DNS expectations", ErrInvalid)
+	}
+	allowedHost := func(name string) bool {
+		if name == domain || strings.HasSuffix(name, "."+domain) {
+			return true
+		}
+		for _, extra := range additionalDomains {
+			extra = normalizeDomainName(extra)
+			if extra != "" && (name == extra || strings.HasSuffix(name, "."+extra)) {
+				return true
+			}
+		}
+		return false
 	}
 	for i := range in.DNS {
 		r := &in.DNS[i]
@@ -45,7 +58,7 @@ func NormalizeExpectations(in Expectations, domain string) (Expectations, error)
 		}
 		r.Type = strings.ToUpper(strings.TrimSpace(r.Type))
 		name := r.Name
-		if validateDomain(name) != nil || (name != domain && !strings.HasSuffix(name, "."+domain)) {
+		if validateDomain(name) != nil || !allowedHost(name) {
 			return in, fmt.Errorf("%w: DNS expectation outside routing domain", ErrInvalid)
 		}
 		if len(r.Values) == 0 || len(r.Values) > 32 {
@@ -95,7 +108,7 @@ func NormalizeExpectations(in Expectations, domain string) (Expectations, error)
 	if in.TLS.Hostname == "" {
 		in.TLS.Hostname = domain
 	}
-	if validateDomain(in.TLS.Hostname) != nil || (in.TLS.Hostname != domain && !strings.HasSuffix(in.TLS.Hostname, "."+domain)) {
+	if validateDomain(in.TLS.Hostname) != nil || !allowedHost(in.TLS.Hostname) {
 		return in, fmt.Errorf("%w: TLS hostname outside routing domain", ErrInvalid)
 	}
 	in.TLS.Issuer = strings.TrimSpace(in.TLS.Issuer)

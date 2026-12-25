@@ -15,8 +15,10 @@ import (
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	"github.com/kombifyio/homelab/pkg/backupstore"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
+	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
@@ -125,10 +127,10 @@ type ActionView struct {
 }
 
 type server struct {
-	id, lease, worker, node, name, lifecycle, connection string
-	seen                                                 sql.NullTime
-	created                                              time.Time
-	gone, held, off                                      bool
+	id, lease, worker, node, name, lifecycle, connection, health string
+	seen                                                         sql.NullTime
+	created                                                      time.Time
+	gone, held, off                                              bool
 	// restore is the restore that ordered it; empty for every other server.
 	// createFailed: provider control ended its creation without a server. A
 	// server that was delivered and never answered is not that, whatever its
@@ -155,6 +157,14 @@ func (s server) answers(now time.Time) bool {
 		return true
 	}
 	return s.seen.Valid && now.Sub(s.seen.Time) < answersWithin
+}
+
+// takesSetUp says whether a deploy to the server is admitted now. It is stricter
+// than answers, and the same rule the orchestrator refuses a deploy by.
+func (s server) takesSetUp(now time.Time) bool {
+	return !s.gone && orchestrator.GuardRuntimeDeployEligible(controlplane.ServerRuntime{
+		LifecycleState: s.lifecycle, ConnectionState: s.connection, HealthState: s.health, LastHeartbeatAt: timePointer(s.seen),
+	}, now)
 }
 
 // facts are what the rows say about a home, read in one transaction.
@@ -187,6 +197,54 @@ type facts struct {
 	earlier *backupstore.EarlierStore
 	// start is about the server the home has now or gets. withStart sets it.
 	start monthlyruntime.StartState
+	// failedSetUps are the set-ups that failed during the open restore, the
+	// newest first.
+	failedSetUps []failedSetUp
+}
+
+type failedSetUp struct {
+	jobID string
+	at    time.Time
+	error string
+}
+
+// retryPauses is the wait after each failed set-up of a restored home before the
+// next one starts by itself: two more at once, then three with growing pauses.
+// After the last one only the Owner, or a Homelab process started since (a new
+// version), starts another.
+var retryPauses = []time.Duration{0, 0, 5 * time.Minute, 15 * time.Minute, time.Hour}
+
+// processStarted is when this process began. Set-ups that failed before do not
+// stop a restore: a new version may have repaired the cause.
+var processStarted = time.Now()
+
+// automaticSetUp says whether the next set-up is due without the Owner.
+func automaticSetUp(failed int, sinceLast time.Duration) bool {
+	return failed == 0 || failed <= len(retryPauses) && sinceLast >= retryPauses[failed-1]
+}
+
+// setUp says how the set-up of the new server stands. A failure of bringing the
+// data back waits for the Owner: every try opens the copy again. Otherwise the
+// failed set-ups of this process decide. lastError is why the next one is not
+// due, and stopped is what StoppedRestore tells the Owner: only Homelab's
+// longest pause or their Continue is left.
+func (f *facts) setUp(next *server, now time.Time) (due, stopped bool, lastError string) {
+	if f.run.lastError != "" && f.run.serverID == next.id {
+		return false, true, f.run.lastError
+	}
+	failed, last := 0, failedSetUp{}
+	for _, one := range f.failedSetUps {
+		if one.at.After(processStarted) && one.at.After(next.created) {
+			if failed == 0 {
+				last = one
+			}
+			failed++
+		}
+	}
+	if automaticSetUp(failed, now.Sub(last.at)) {
+		return true, false, ""
+	}
+	return false, failed >= len(retryPauses), errorText(errors.New(last.error))
 }
 
 type run struct {
@@ -301,6 +359,11 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 	default:
 		f.run = r
 	}
+	if r.state == stateOpen {
+		if f.failedSetUps, err = readFailedSetUps(ctx, tx, home, r.created); err != nil {
+			return nil, fmt.Errorf("read the set-ups of the restored home: %w", err)
+		}
+	}
 	if f.change, err = backupstore.PendingKeyChange(ctx, tx, home.TenantID, home.StackID, f.nodeRef); err != nil {
 		return nil, err
 	}
@@ -316,10 +379,31 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 	return f, nil
 }
 
+func readFailedSetUps(ctx context.Context, tx *sql.Tx, home Home, since time.Time) ([]failedSetUp, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, COALESCE(completed_at, updated_at), COALESCE(NULLIF(error, ''), NULLIF(message, ''), 'The set-up of the restored home failed.')
+		FROM jobs WHERE tenant_id = $1 AND stack_id = $2 AND type = 'deploy' AND state = 'failed' AND created_at >= $3
+		ORDER BY 2 DESC LIMIT $4
+	`, home.TenantID, home.StackID, since, len(retryPauses)+1)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var failed []failedSetUp
+	for rows.Next() {
+		var one failedSetUp
+		if err := rows.Scan(&one.jobID, &one.at, &one.error); err != nil {
+			return nil, err
+		}
+		failed = append(failed, one)
+	}
+	return failed, rows.Err()
+}
+
 func readServers(ctx context.Context, tx *sql.Tx, home Home) ([]server, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT v.id, COALESCE(v.lease_id, ''), COALESCE(v.worker_id, ''),
-			COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, ''), v.name, v.lifecycle_state, v.connection_state, v.last_heartbeat_at,
+			COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, ''), v.name, v.lifecycle_state, v.connection_state, v.health_state, v.last_heartbeat_at,
 			v.decommissioned_at IS NOT NULL OR v.lifecycle_state = 'decommissioned',
 			v.metadata_json ? $3::text AND COALESCE(v.metadata_json -> $3::text ->> 'state', '') <> 'reinstated',
 			v.desired_state = 'stopped', v.created_at,
@@ -338,7 +422,7 @@ func readServers(ctx context.Context, tx *sql.Tx, home Home) ([]server, error) {
 	var servers []server
 	for rows.Next() {
 		var s server
-		if err := rows.Scan(&s.id, &s.lease, &s.worker, &s.node, &s.name, &s.lifecycle, &s.connection, &s.seen, &s.gone, &s.held, &s.off, &s.created,
+		if err := rows.Scan(&s.id, &s.lease, &s.worker, &s.node, &s.name, &s.lifecycle, &s.connection, &s.health, &s.seen, &s.gone, &s.held, &s.off, &s.created,
 			&s.restore, &s.createFailed); err != nil {
 			return nil, err
 		}
@@ -476,10 +560,12 @@ func (s *Service) withStart(ctx context.Context, home Home, f *facts) {
 		return
 	}
 	silent, _ := f.lost()
+	lives := (*server).answers
 	if f.run != nil && f.run.state == stateOpen {
-		silent = f.newServer()
+		// progressWithServer asks for a start as soon as it takes no set-up.
+		silent, lives = f.newServer(), (*server).takesSetUp
 	}
-	if silent == nil || silent.gone || silent.lease == "" || silent.createFailed || silent.answers(time.Now()) {
+	if silent == nil || silent.gone || silent.lease == "" || silent.createFailed || !silent.off && lives(silent, time.Now()) {
 		return
 	}
 	// "failed" is also a server that was delivered and went silent too early.
@@ -943,40 +1029,8 @@ func (s *Service) progress(home Home, f *facts, view *View, now time.Time) {
 	} else if reason != "" && !f.busy {
 		view.Reason = reason
 	}
-	setUp := &ActionView{Action: "restore", Method: "POST", Path: "/api/v1/stacks/" + home.StackID + "/deploy", Body: map[string]any{}}
 	if next != nil {
-		view.Restore.ServerID, view.Restore.LeaseID = next.id, next.lease
-		answers := next.answers(now)
-		switch {
-		case f.busy:
-			view.Phase = PhaseRestoring
-			if !r.opened.Valid && !answers {
-				view.Phase = PhaseStartingServer
-			}
-		case next.lifecycle == "active" && answers:
-			view.Phase = PhaseReady
-			view.NextAction = setUp
-		case next.off:
-			view.Phase = PhaseStartingServer
-			if f.start.Possible {
-				view.NextAction = restart(*next)
-			}
-		default:
-			view.Phase = PhaseStartingServer
-			switch {
-			case r.orderError != "":
-				view.Restore.LastError, view.NextAction = r.orderError, again
-			case next.silentFor(now) >= lostAfter && !f.starting(now) && f.ordered(next):
-				view.NextAction = again // orders another one
-			case next.silentFor(now) >= lostAfter && f.start.Possible && !f.starting(now):
-				view.NextAction = restart(*next) // the Owner added it and decides about it
-			case r.lastError != "" && r.serverID == next.id:
-				view.NextAction = setUp // waits for the server itself
-			}
-		}
-		if planStops(f.copyState) != "" && !f.busy {
-			view.NextAction = again // reads the plan now
-		}
+		f.progressWithServer(home, view, next, again, now)
 		return
 	}
 	view.Phase = PhaseRemovingOldServer
@@ -991,6 +1045,76 @@ func (s *Service) progress(home Home, f *facts, view *View, now time.Time) {
 	case view.Reason != "":
 	case r.orderError != "":
 		view.Restore.LastError, view.NextAction = r.orderError, again
+	}
+}
+
+// progressWithServer is progress once the home has its new server. It offers a
+// request only while Homelab would accept it: a deploy is refused at once unless
+// the server takes one now.
+func (f *facts) progressWithServer(home Home, view *View, next *server, again *ActionView, now time.Time) {
+	view.Restore.ServerID, view.Restore.LeaseID = next.id, next.lease
+	// An error appears only where Homelab waits with the next set-up or stopped.
+	view.Restore.LastError = ""
+	switch {
+	case f.busy:
+		view.Phase = PhaseRestoring
+		if !f.run.opened.Valid && !next.answers(now) {
+			view.Phase = PhaseStartingServer
+		}
+		return
+	case next.takesSetUp(now):
+		view.Phase = PhaseReady
+		due, _, lastError := f.setUp(next, now)
+		if due {
+			lastError = f.run.orderError // the set-up could not be started
+		}
+		view.Restore.LastError = lastError
+		if lastError != "" && f.unpaid() == "" {
+			view.NextAction = &ActionView{Action: "restore", Method: "POST", Path: "/api/v1/stacks/" + home.StackID + "/deploy", Body: map[string]any{}}
+		}
+	default:
+		view.Phase = PhaseStartingServer
+		f.progressWithoutAnswer(view, next, again, now)
+	}
+	if planStops(f.copyState) != "" {
+		view.NextAction = again // reads the plan now
+	}
+}
+
+// progressWithoutAnswer says what helps while the new server takes no set-up.
+// Homelab goes on by itself once it does, unless the set-up has stopped: then
+// the Owner reads what it waits for, and gets a request only if one helps now.
+func (f *facts) progressWithoutAnswer(view *View, next *server, again *ActionView, now time.Time) {
+	_, stopped, lastError := f.setUp(next, now)
+	starting, silent := f.starting(now), next.silentFor(now) >= lostAfter
+	waitsFor := ""
+	switch {
+	case next.off:
+		waitsFor = ReasonServerSwitchedOff
+		if f.start.Possible && !starting {
+			view.NextAction = restart(*next)
+		}
+	case f.run.orderError != "":
+		lastError, stopped, view.NextAction = f.run.orderError, true, again
+	case starting:
+		if stopped {
+			waitsFor, stopped = ReasonServerStarting, false
+		}
+	case silent && f.ordered(next) && !next.answers(now) && !next.held:
+		view.NextAction = again // orders another one
+	case silent || stopped:
+		if !silent {
+			waitsFor = ReasonServerRecentlySeen
+		}
+		if f.start.Possible {
+			view.NextAction = restart(*next) // of a server the Owner added, they decide
+		}
+	}
+	if stopped {
+		view.Restore.LastError = lastError
+	}
+	if view.Reason == "" { // what the plan lacks comes first
+		view.Reason = waitsFor
 	}
 }
 

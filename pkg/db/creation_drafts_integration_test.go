@@ -20,10 +20,7 @@ import (
 // another device. The draft goes through the real store exactly as the
 // /api/v1/creation/drafts routes use it.
 func TestIntegrationCreationDraftsMigration(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, _, _ := newForwardBatchDatabase(t, ctx, dsn)

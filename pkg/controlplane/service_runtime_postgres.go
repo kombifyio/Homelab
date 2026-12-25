@@ -95,51 +95,63 @@ func (s *PostgresStore) ListServiceRuntimes(ctx context.Context, tenantID, stack
 	if tenantID == "" {
 		return nil, fmt.Errorf("controlplane: tenant id required")
 	}
-	out := make([]ServiceRuntime, 0)
+	var out []ServiceRuntime
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, queryErr := tx.QueryContext(ctx, `
-			SELECT `+serviceRuntimeReadColumns+`
-			FROM services
-			WHERE tenant_id = $1 AND (server_id IS NOT NULL OR target_kind = 'managed_workload')
-				AND ($2 = '' OR stack_id = $2) AND ($3 = '' OR server_id = $3)
-			ORDER BY stack_id, service_key, service_instance, id
-		`, tenantID, strings.TrimSpace(stackID), strings.TrimSpace(serverID))
-		if queryErr != nil {
-			return queryErr
-		}
-		for rows.Next() {
-			service, scanErr := scanServiceRuntime(rows)
-			if scanErr != nil {
-				return scanErr
-			}
-			out = append(out, *service)
-		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			_ = rows.Close()
-			return rowsErr
-		}
-		if closeErr := rows.Close(); closeErr != nil {
-			return closeErr
-		}
-		backfillRows, queryErr := tx.QueryContext(ctx, legacyServiceRuntimeBackfillQuery+`
-			AND ($2 = '' OR legacy.stack_id = $2) AND ($3 = '' OR mapped_server.id = $3)
-			ORDER BY legacy.stack_id, lower(btrim(legacy.service_key)), legacy.id
-		`, tenantID, strings.TrimSpace(stackID), strings.TrimSpace(serverID))
-		if queryErr != nil {
-			return queryErr
-		}
-		defer func() { _ = backfillRows.Close() }()
-		for backfillRows.Next() {
-			service, scanErr := scanServiceRuntime(backfillRows)
-			if scanErr != nil {
-				return scanErr
-			}
-			out = append(out, *service)
-		}
-		return backfillRows.Err()
+		var err error
+		out, err = listServiceRuntimesTx(ctx, tx, tenantID, stackID, serverID)
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// listServiceRuntimesTx is ListServiceRuntimes inside a transaction withTenant
+// opened for the same tenant.
+func listServiceRuntimesTx(ctx context.Context, tx *sql.Tx, tenantID, stackID, serverID string) ([]ServiceRuntime, error) {
+	out := make([]ServiceRuntime, 0)
+	rows, queryErr := tx.QueryContext(ctx, `
+		SELECT `+serviceRuntimeReadColumns+`
+		FROM services
+		WHERE tenant_id = $1 AND (server_id IS NOT NULL OR target_kind = 'managed_workload')
+			AND ($2 = '' OR stack_id = $2) AND ($3 = '' OR server_id = $3)
+		ORDER BY stack_id, service_key, service_instance, id
+	`, tenantID, strings.TrimSpace(stackID), strings.TrimSpace(serverID))
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	for rows.Next() {
+		service, scanErr := scanServiceRuntime(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *service)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return nil, rowsErr
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return nil, closeErr
+	}
+	backfillRows, queryErr := tx.QueryContext(ctx, legacyServiceRuntimeBackfillQuery+`
+		AND ($2 = '' OR legacy.stack_id = $2) AND ($3 = '' OR mapped_server.id = $3)
+		ORDER BY legacy.stack_id, lower(btrim(legacy.service_key)), legacy.id
+	`, tenantID, strings.TrimSpace(stackID), strings.TrimSpace(serverID))
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	defer func() { _ = backfillRows.Close() }()
+	for backfillRows.Next() {
+		service, scanErr := scanServiceRuntime(backfillRows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, *service)
+	}
+	if rowsErr := backfillRows.Err(); rowsErr != nil {
+		return nil, rowsErr
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].StackID != out[j].StackID {

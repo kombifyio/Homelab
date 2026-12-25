@@ -384,6 +384,10 @@
     {
       "version": "258_datasubject_household_and_tenant_content.sql",
       "sha256": "5dc8cfef8f2bbfd22dbd5e667367b28fbe58cbdd015d29e947dfee59fea83c46"
+    },
+    {
+      "version": "259_homelab_identity_join_job_type.sql",
+      "sha256": "74d9d52458980748b30df53494ebdcb1e20ed3ad1ca24c078bb9acc74e09fea4"
     }
   ],
   "database_target": "core",

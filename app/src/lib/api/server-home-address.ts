@@ -15,6 +15,25 @@ export interface HomeAddress {
   key_label?: string;
 }
 
+/**
+ * What the owner's first passkey has to know about the home's address.
+ * "device": the home is used only at home and this device does not open it yet.
+ */
+export type HomeAddressReach = "checking" | "closed" | "device" | "open";
+
+/**
+ * A home at a kombify.me address signs in at a name that exists only while the
+ * address is open. Asked for earlier, a network can remember for half an hour
+ * that it does not exist.
+ */
+export function signInNeedsOpenAddress(origin: string | undefined): boolean {
+  try {
+    return /\.(kombifyid\.com|kombify\.me)$/.test(new URL(origin ?? "").hostname);
+  } catch {
+    return false;
+  }
+}
+
 function path(serverId: string): string {
   return `/api/v1/servers/${encodeURIComponent(serverId)}/home-address`;
 }
@@ -37,7 +56,7 @@ export async function getHomeAddress(serverId: string): Promise<HomeAddress> {
 async function change(
   serverId: string,
   body: {
-    action: "request" | "open" | "withdraw";
+    action: "request" | "open" | "withdraw" | "home_only";
     email?: string;
     homelab_name?: string;
     language?: string;
@@ -67,3 +86,6 @@ export const openHomeAddress = (serverId: string) => change(serverId, { action: 
 
 /** Gives an address back that no homelab uses. */
 export const withdrawHomeAddress = (serverId: string) => change(serverId, { action: "withdraw" });
+
+/** Switches a newly created Proxmox VE guest awaiting its kombify.me address to home-only. */
+export const useHomeOnlyAddress = (serverId: string) => change(serverId, { action: "home_only" });

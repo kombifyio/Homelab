@@ -20,8 +20,8 @@ func runDiskCustodyVerify(ctx context.Context, args []string) error {
 	if len(args) != 1 {
 		return errors.New("use: homelab disk-custody-verify <source-directory>")
 	}
-	if auth.GetEncryptor() == nil {
-		return errors.New("disk custody verification requires HOMELAB_ENCRYPTION_KEY; custody cannot be verified without its content key")
+	if _, err := auth.ConfiguredEncryptor(); err != nil {
+		return fmt.Errorf("disk custody verification requires a valid HOMELAB_ENCRYPTION_KEY: %w", err)
 	}
 	cfg, err := db.ConfigFromEnv()
 	if err != nil {

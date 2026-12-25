@@ -192,6 +192,10 @@ export interface GuardEvidence {
     last_heartbeat_at?: string;
   };
   reach?: CanonicalServer["reach"];
+  /** The homelab's own address, once its server said that it is open. */
+  home_open_at?: string;
+  /** The server said that the homelab has no address and is used at home. */
+  home_without_address?: boolean;
   /** Absent when the backend publishes no round-trip evidence. */
   round_trip?: GuardRoundTripEvidence;
   worker: GuardWorkerEvidence;
@@ -525,7 +529,9 @@ export function collectGuardEvidence(
     reach: server.reach,
     round_trip:
       parseRoundTripEvidence(carried) ?? parseRoundTripEvidence(capabilities),
-    worker: parseWorkerEvidence(capabilities ?? carried),
+    // The canonical server is the newer reading; a detail payload may carry a
+    // capability map without these facts.
+    worker: { ...parseWorkerEvidence(capabilities), ...parseWorkerEvidence(carried) },
     extension: parseGuardReadModel(server),
     ...(serverRefusesSettings(server) ? { settings_refused: true } : {}),
   };

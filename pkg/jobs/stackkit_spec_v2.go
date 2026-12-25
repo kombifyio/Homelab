@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/unifier"
 	"gopkg.in/yaml.v3"
 )
@@ -74,6 +75,10 @@ type canonicalStackSpec struct {
 	// governed ResolvedPlan outputRoot deploy" -- so the caller must generate
 	// into this and not into a directory of its own choosing.
 	OutputRoot string
+	// AdditionalDomains are the custom domains served beside the homelab's
+	// primary address (D-2026-12-16-07), carried through address bind so
+	// routes.*.addresses are authored against the bound route hosts.
+	AdditionalDomains []string
 }
 
 // It reports whether the document was derived rather than already canonical.
@@ -86,6 +91,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 	if err != nil {
 		return canonicalStackSpec{}, err
 	}
+	additionalDomains := handoffAdditionalDomains(handoff)
 	if specv2.RequireCanonicalV2(handoff) == nil {
 		outputRoot, rootErr := stackSpecOutputRoot(handoff)
 		if rootErr != nil {
@@ -96,13 +102,16 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 		// #StackSpecV2 metadata does not allow. A handoff without the full set
 		// stays byte for byte.
 		if applyHandoffStoragePlacement(handoff, handoff) {
-			return writeDerivedStackSpec(stackSpecPath, handoff, outputRoot)
+			derived, writeErr := writeDerivedStackSpec(stackSpecPath, handoff, outputRoot)
+			derived.AdditionalDomains = additionalDomains
+			return derived, writeErr
 		}
-		return canonicalStackSpec{Path: stackSpecPath, OutputRoot: outputRoot}, nil
+		return canonicalStackSpec{Path: stackSpecPath, OutputRoot: outputRoot, AdditionalDomains: additionalDomains}, nil
 	}
 	if canonical, ok, projErr := canonicalFromProjected(stackSpecPath, handoff); projErr != nil {
 		return canonicalStackSpec{}, projErr
 	} else if ok {
+		canonical.AdditionalDomains = additionalDomains
 		return canonical, nil
 	}
 	if specv2.DeclaresArchitectureV2(handoff) {
@@ -145,6 +154,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 
 	// The canonical document is deterministic JSON, and the CLI reads it as
 	// YAML. Encoding it as JSON keeps the bytes closest to what init wrote.
+	stackrouting.ApplyAdditionalDomainsToCanonicalV2(template, handoffAdditionalDomains(handoff))
 	applyFirstPartyTelemetryToStackSpec(template)
 	applyHandoffStoragePlacement(template, handoff)
 
@@ -161,7 +171,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 	if err := os.WriteFile(canonicalPath, next, 0o600); err != nil {
 		return canonicalStackSpec{}, fmt.Errorf("persist canonical StackSpec: %w", err)
 	}
-	return canonicalStackSpec{Path: canonicalPath, Derived: true, OutputRoot: outputRoot}, nil
+	return canonicalStackSpec{Path: canonicalPath, Derived: true, OutputRoot: outputRoot, AdditionalDomains: additionalDomains}, nil
 }
 
 // applyHandoffStoragePlacement copies a recorded external placement onto the
@@ -284,6 +294,7 @@ func canonicalFromProjected(stackSpecPath string, handoff map[string]interface{}
 			projected["network"] = network
 		}
 	}
+	stackrouting.ApplyAdditionalDomainsToCanonicalV2(projected, handoffAdditionalDomains(handoff))
 	applyFirstPartyTelemetryToStackSpec(projected)
 	applyHandoffStoragePlacement(projected, handoff)
 
@@ -300,6 +311,14 @@ func canonicalFromProjected(stackSpecPath string, handoff map[string]interface{}
 		return canonicalStackSpec{}, false, fmt.Errorf("persist canonical StackSpec: %w", err)
 	}
 	return canonicalStackSpec{Path: canonicalPath, Derived: true, OutputRoot: outputRoot}, true, nil
+}
+
+func handoffAdditionalDomains(handoff map[string]interface{}) []string {
+	if handoff == nil {
+		return nil
+	}
+	metadata := mapFromInterface(handoff["metadata"])
+	return splitMetadataList(stringFromInterface(metadata[stackrouting.MetadataKeyAdditionalDomains]))
 }
 
 // persistProjectedStackSpec persists the wizard-run projection carried in the

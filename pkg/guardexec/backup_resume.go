@@ -81,6 +81,9 @@ type BackupInterruption struct {
 	// Change is the last change of the whole home StackKits recorded; nil
 	// without one.
 	Change *StackKitChange `json:"change,omitempty"`
+	// Returned is what StackKits proved about a change ResumeBackup finished
+	// returning; nil otherwise.
+	Returned *HomeReturn `json:"returned,omitempty"`
 	// Releases are the application release operations that are not closed,
 	// oldest first; ReleasesUnread says why they could not be read.
 	Releases       []ApplicationRelease `json:"releases,omitempty"`
@@ -91,11 +94,19 @@ type BackupInterruption struct {
 // renders and applies the home again. While it is active, StackKits refuses every
 // other change until this one is recovered.
 type StackKitChange struct {
-	Kind   string `json:"kind"`
-	Status string `json:"status"`
-	// Target is the release the change leads to.
+	OperationID string `json:"operation_id,omitempty"`
+	Kind        string `json:"kind"`
+	Status      string `json:"status"`
+	// Target is the release the change leads to, Prior the one it began on.
+	// A repair and a change set keep the release.
 	Target    string    `json:"target,omitempty"`
+	Prior     string    `json:"prior,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Returning is true while the change is on its way back to the state before
+	// it and did not arrive (returnHome). A rollback the owner ordered carries an
+	// ID of its own and names the same phases from its first step on: that is the
+	// order itself and no way back.
+	Returning bool `json:"returning,omitempty"`
 }
 
 // StackKitChangeActive is the status of a change that is not finished.
@@ -240,6 +251,14 @@ func (o *Observer) InterruptedBackups(ctx context.Context, operationID string) (
 	if result.Workspace == "" {
 		return result, nil
 	}
+	if operationID == "" {
+		// Nothing else can be finished before a home that is on its way back has
+		// arrived, so no other record may hide it.
+		if change, err := workspaceChange(result.Workspace); err == nil && change != nil && change.Returning {
+			result.Change = change
+			return result, nil
+		}
+	}
 	records, err := readBackupRecords(ctx, result.Workspace)
 	if err != nil {
 		return result, err
@@ -280,7 +299,8 @@ func (o *Observer) InterruptedBackups(ctx context.Context, operationID string) (
 // Only the CLI knows that the interrupted copy has ended, and a copy that ran
 // while the applications wrote must not count; so the executor starts containers
 // itself only after an update, whose snapshot nothing continues. An interrupted
-// application release is taken back the same way (returnRelease).
+// application release is taken back the same way (returnRelease), and a change of
+// the home that was cut off on its way back arrives (returnHome).
 func (o *Observer) ResumeBackup(ctx context.Context, operationID string) (BackupInterruption, error) {
 	workspace := agentpkg.HostSecurityWorkspace()
 	if workspace == "" {
@@ -288,6 +308,9 @@ func (o *Observer) ResumeBackup(ctx context.Context, operationID string) (Backup
 	}
 	if stackkitcommand.ValidApplicationReleaseOperationID(operationID) {
 		return o.returnRelease(ctx, workspace, operationID)
+	}
+	if change, err := workspaceChange(workspace); err == nil && change != nil && change.OperationID == operationID {
+		return o.returnHome(ctx, workspace, *change)
 	}
 	records, err := readBackupRecords(ctx, workspace)
 	if err != nil {
@@ -322,7 +345,7 @@ func (o *Observer) continueBackup(ctx context.Context, workspace, operationID st
 	} else {
 		args = append(args, "--operation-id", operationID)
 	}
-	run, err := o.stackKit.RunReadOnly(ctx, agentpkg.ReadOnlyRun{Dir: workspace, Args: args, Timeout: stackkitcommand.MaxCommandTimeout})
+	run, err := o.stackKit.RunReadOnly(ctx, agentpkg.ReadOnlyRun{Dir: workspace, Args: args, Timeout: stackkitcommand.MaxCommandTimeout, Continues: true})
 	switch {
 	case err != nil:
 		return "resume_did_not_run"
@@ -378,13 +401,27 @@ func (r backupRecords) startWriters(ctx context.Context, writers *backupWriters)
 	return ""
 }
 
+func workspaceChange(workspace string) (*StackKitChange, error) {
+	home, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, fmt.Errorf("open the home folder: %w", err)
+	}
+	defer func() { _ = home.Close() }()
+	return readStackKitChange(home)
+}
+
 func readStackKitChange(home *os.Root) (*StackKitChange, error) {
 	var record struct {
-		Kind   string `json:"kind"`
-		Status string `json:"status"`
-		Target struct {
+		OperationID string `json:"operationId"`
+		Kind        string `json:"kind"`
+		Status      string `json:"status"`
+		Phase       string `json:"phase"`
+		Target      struct {
 			Version string `json:"version"`
 		} `json:"target"`
+		Prior struct {
+			Version string `json:"version"`
+		} `json:"prior"`
 		UpdatedAt time.Time `json:"updatedAt"`
 	}
 	if _, err := readBackupRecord(home, stackKitChange, &record); err != nil {
@@ -393,7 +430,12 @@ func readStackKitChange(home *os.Root) (*StackKitChange, error) {
 		}
 		return nil, err
 	}
-	return &StackKitChange{Kind: record.Kind, Status: record.Status, Target: record.Target.Version, UpdatedAt: record.UpdatedAt}, nil
+	return &StackKitChange{
+		OperationID: record.OperationID, Kind: record.Kind, Status: record.Status,
+		Target: record.Target.Version, Prior: record.Prior.Version, UpdatedAt: record.UpdatedAt,
+		Returning: record.Kind == "upgrade" && record.Status == StackKitChangeActive &&
+			strings.HasPrefix(record.Phase, "rollback-") && homeChangeID.MatchString(record.OperationID),
+	}, nil
 }
 
 // lockRecords takes the locks of the named files or folders without waiting.

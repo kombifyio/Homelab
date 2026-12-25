@@ -137,6 +137,17 @@ type serverBindingRepair struct {
 	Code     string `json:"code"`
 }
 
+// serverHomeNames says under which names the home on this server opens. With an
+// address, only the DNS server at that address knows them and only the home's
+// own root certificate vouches for them, so a device needs both once; without
+// one the names are public, or the Guard does not report them yet.
+type serverHomeNames struct {
+	Domain     string `json:"domain"`
+	Address    string `json:"address,omitempty"`
+	SignInHost string `json:"sign_in_host,omitempty"`
+	CASHA256   string `json:"ca_sha256,omitempty"`
+}
+
 // serverRuntimeCapabilities are the Guard facts of one server, exactly as the
 // control plane persisted them. They carry no credential and no key material;
 // CredentialGeneration is the integer the fenced credential rotation must echo.
@@ -154,7 +165,9 @@ type serverRuntimeCapabilities struct {
 	CredentialGeneration int64                  `json:"credential_generation"`
 	// CommandRoundTrip is the persisted Connected evidence; see
 	// serverCommandRoundTrip.
-	CommandRoundTrip     *serverCommandRoundTrip `json:"command_round_trip"`
+	CommandRoundTrip *serverCommandRoundTrip `json:"command_round_trip"`
+	// HomeNames is absent until the Guard has seen a home on this server.
+	HomeNames            *serverHomeNames `json:"home_names,omitempty"`
 	stackKitCapabilities []string
 	runtimeConvergence   *runtimeconvergence.Snapshot
 	home                 *nodehome.Report
@@ -173,6 +186,13 @@ func serverCapabilitiesFromWorker(worker controlplane.Worker) *serverRuntimeCapa
 		if normalized, err := runtimeconvergence.Normalize(convergence); err == nil {
 			out.runtimeConvergence = &normalized
 		}
+	}
+	deployment := safeAnyMap(worker.Resources["deployment"])
+	if domain := stringFromAnyMap(deployment, "domain"); domain != "" {
+		var names serverHomeNames
+		_ = roundTrip(deployment[homeNamesKey], &names)
+		names.Domain = domain
+		out.HomeNames = &names
 	}
 	if home, ok := nodehome.WorkerReport(worker.Capabilities); ok {
 		out.home = &home

@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -74,9 +76,7 @@ type HomeRestoreAuthority interface {
 	Complete(ctx context.Context, run HomeRestoreRun) error
 }
 
-// pendingHomeRestore looks for a restore this deploy has to carry out. It
-// points the request at the StackSpec the restore installs: a home record
-// always comes back under the CLI's default name.
+// pendingHomeRestore looks for a restore this deploy has to carry out.
 func (r *deployRollout) pendingHomeRestore(ctx context.Context, request *StackKitLifecycleRequest, version string) (*HomeRestoreRun, error) {
 	authority := r.cfg.StackKitLifecycle.HomeRestore
 	if authority == nil {
@@ -95,7 +95,6 @@ func (r *deployRollout) pendingHomeRestore(ctx context.Context, request *StackKi
 	if !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinHomeRestoreRelease) {
 		return nil, r.homeRestoreError(fmt.Errorf("the restore needs StackKits %s or newer; this server runs %s", stackkitcommand.MinHomeRestoreRelease, version))
 	}
-	request.SpecPath = defaultStackKitSpecPath
 	// INIT compares and replaces the restored StackSpec with the home's saved
 	// one; the hash is read from the server.
 	request.ExpectedSpecHash, request.inspectCurrentIntent = "", true
@@ -109,12 +108,21 @@ func (r *deployRollout) homeRestoreError(err error) error {
 // restoreHome brings the data, settings and keys of the lost home onto this
 // empty server and prepares them for the rollout that follows. The rollout is
 // the same as for every other home and starts it under its old addresses.
-func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, base StackKitLifecycleRequest, release stackkitrelease.Release, admitTrust advancedTrustAdmission) error {
+//
+// It returns the name of the StackSpec the copy brought. A home comes back with
+// the name it had, and a home of Homelab's own has another one than the CLI's
+// default (nodehome.AppliedSpecPath).
+func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, base StackKitLifecycleRequest, release stackkitrelease.Release, admitTrust advancedTrustAdmission) (string, error) {
 	authority, sender := r.cfg.StackKitLifecycle.HomeRestore, r.cfg.StackKitCommander
 	if !run.DataRestored {
 		r.job.setStep(stackKitStepHomeRestore)
 		r.q.UpdateProgress(r.job.ID, 60, "Bringing the home back from its copy")
 		evidence, commandErr := openHomeOnServer(ctx, authority, sender, run, base, release)
+		if commandErr != nil && InterruptedByRestart(ctx) {
+			// The server goes on reading the copy, and the next process takes
+			// its answer.
+			return "", commandErr
+		}
 		failure := ""
 		if commandErr != nil {
 			failure = boundedFailureMessage(secrets.Redact(commandErr.Error()))
@@ -125,10 +133,10 @@ func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, bas
 		closeErr := authority.Close(closeCtx, run, evidence, failure)
 		cancel()
 		if commandErr != nil {
-			return errors.Join(commandErr, closeErr)
+			return "", errors.Join(commandErr, closeErr)
 		}
 		if closeErr != nil {
-			return r.homeRestoreError(fmt.Errorf("record the restored home: %w", closeErr))
+			return "", r.homeRestoreError(fmt.Errorf("record the restored home: %w", closeErr))
 		}
 		r.job.mutateResult(func(result map[string]interface{}) {
 			restored := map[string]interface{}{"restore_id": run.ID}
@@ -143,29 +151,64 @@ func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, bas
 	// has to be there before anything is planned from the restored settings.
 	prepareCtx, cancel := context.WithTimeout(ctx, managedStackKitPreApplyTimeout)
 	defer cancel()
-	for _, operation := range []string{StackKitLifecycleAdvancedTrustImport, StackKitLifecycleGenerate} {
-		if operation == StackKitLifecycleAdvancedTrustImport && len(base.AdvancedTrustBundle) == 0 {
-			continue
-		}
-		request := base
-		request.Operation, request.ExpectedSpecHash, request.CandidateSpecJSON = operation, "", nil
-		request.AddressPrefix, request.BoundSpecPath = "", ""
-		request, err := NormalizeStackKitLifecycleRequest(request)
+	request := base
+	request.ExpectedSpecHash, request.CandidateSpecJSON = "", nil
+	request.AddressPrefix, request.BoundSpecPath = "", ""
+	if len(base.AdvancedTrustBundle) != 0 {
+		request.Operation = StackKitLifecycleAdvancedTrustImport
+		dispatched, result, commandID, err := r.onRestoredHome(prepareCtx, "-restored", request, release)
 		if err != nil {
-			return err
+			return "", err
 		}
-		var dispatched *agentpb.StackKitCommand
-		result, commandID, err := dispatchTypedStackKitOperation(prepareCtx, sender, r.job.ID+"-restored", request, release, func(command *agentpb.StackKitCommand) { dispatched = command })
-		if err != nil {
-			return err
-		}
-		if operation == StackKitLifecycleAdvancedTrustImport {
-			if err := admitTypedAdvancedTrustImport(ctx, admitTrust, dispatched, result); err != nil {
-				return &typedStackKitOperationError{Operation: operation, CommandID: commandID, Err: err}
-			}
+		if err := admitTypedAdvancedTrustImport(ctx, admitTrust, dispatched, result); err != nil {
+			return "", &typedStackKitOperationError{Operation: request.Operation, CommandID: commandID, Err: err}
 		}
 	}
-	return nil
+	request.Operation = StackKitLifecycleGenerate
+	var missing error
+	for index, name := range restoredSpecNames(base) {
+		request.SpecPath = name
+		scope := "-restored"
+		if index > 0 {
+			// Command IDs are unique per server.
+			scope = fmt.Sprintf("-restored-%d", index+1)
+		}
+		_, _, _, err := r.onRestoredHome(prepareCtx, scope, request, release)
+		if err == nil {
+			return name, nil
+		}
+		if !strings.Contains(err.Error(), restoredSpecMissing) {
+			return "", err
+		}
+		// Nothing was written: the copy brought the setup under another name.
+		missing = err
+	}
+	return "", missing
+}
+
+// restoredSpecMissing is how StackKits refuses a command for a StackSpec that
+// is not in the workspace.
+const restoredSpecMissing = "workspace_missing"
+
+// restoredSpecNames are the names the StackSpec of a restored home can have,
+// the one this rollout would write first: a copy names the document its server
+// ran with (HomeRecord.SpecPath of StackKits).
+func restoredSpecNames(base StackKitLifecycleRequest) []string {
+	names := []string{}
+	for _, name := range []string{base.BoundSpecPath, base.SpecPath, nodehome.AddressBoundSpecPath, nodehome.CanonicalSpecPath, nodehome.SpecPath} {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func (r *deployRollout) onRestoredHome(ctx context.Context, scope string, request StackKitLifecycleRequest, release stackkitrelease.Release) (dispatched *agentpb.StackKitCommand, result *agentpb.StackKitResult, commandID string, err error) {
+	if request, err = NormalizeStackKitLifecycleRequest(request); err != nil {
+		return nil, nil, "", err
+	}
+	result, commandID, err = dispatchTypedStackKitOperation(ctx, r.cfg.StackKitCommander, r.job.ID+scope, request, release, func(command *agentpb.StackKitCommand) { dispatched = command })
+	return dispatched, result, commandID, err
 }
 
 // openHomeOnServer runs the two commands of a restore: the server makes a
@@ -178,16 +221,16 @@ func openHomeOnServer(ctx context.Context, authority HomeRestoreAuthority, sende
 	if err != nil {
 		return fail(stackKitStepHomeRestoreRecipient, "", err)
 	}
+	// Each attempt has commands of its own, also when a job runs again. After a
+	// restart the attempt is the same, and so are its commands.
+	scope := fmt.Sprintf("%s-a%d", run.JobID, run.Attempt)
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
 		return fail(stackKitStepHomeRestoreRecipient, "", errors.New("the restore cannot draw a challenge"))
 	}
-	challenge := hex.EncodeToString(random)
 	request := deliveryRequest(base, stackKitStepHomeRestoreRecipient)
 	request.SpecPath, request.AddressPrefix, request.BoundSpecPath = defaultStackKitSpecPath, "", ""
-	request.RecipientChallenge = challenge
-	// Each attempt has commands of its own, also when a job runs again.
-	scope := run.JobID + "-" + challenge[:8]
+	request.RecipientChallenge = hex.EncodeToString(random)
 	var recipientCommand *agentpb.StackKitCommand
 	result, commandID, err := dispatchManagedDelivery(ctx, sender, scope, request, release, &recipientCommand)
 	if err != nil {
@@ -197,14 +240,21 @@ func openHomeOnServer(ctx context.Context, authority HomeRestoreAuthority, sende
 	if err != nil {
 		return fail(stackKitStepHomeRestoreRecipient, commandID, err)
 	}
-	// From here on the copy counts as opened. The Owner hears of it before any
-	// access exists.
-	if err := authority.Open(ctx, run); err != nil {
-		return fail(stackKitStepHomeRestore, commandID, notTheServer{fmt.Errorf("record that the copy is opened: %w", err)})
-	}
-	sealed, err := authority.Seal(ctx, run, HomeRestoreRecipient{Public: public, Challenge: challenge, SiteRef: place.SiteRef, NodeRef: place.NodeRef})
+	sent, _, err := commandSentBefore(ctx, sender, base.TenantID, scope+"-"+stackKitStepHomeRestore, agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE)
 	if err != nil {
 		return fail(stackKitStepHomeRestore, commandID, notTheServer{err})
+	}
+	sealed := sent.GetSealedDelivery()
+	if sent == nil {
+		// From here on the copy counts as opened. The Owner hears of it before
+		// any access exists.
+		if err := authority.Open(ctx, run); err != nil {
+			return fail(stackKitStepHomeRestore, commandID, notTheServer{fmt.Errorf("record that the copy is opened: %w", err)})
+		}
+		sealed, err = authority.Seal(ctx, run, HomeRestoreRecipient{Public: public, Challenge: recipientCommand.RecipientChallenge, SiteRef: place.SiteRef, NodeRef: place.NodeRef})
+		if err != nil {
+			return fail(stackKitStepHomeRestore, commandID, notTheServer{err})
+		}
 	}
 	request.Operation = stackKitStepHomeRestore
 	request.SealedDelivery, request.DeliveryTenantRef = sealed, stackkitcommand.DeliveryTenantRef(base.TenantID)

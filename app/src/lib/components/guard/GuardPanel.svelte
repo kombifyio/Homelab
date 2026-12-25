@@ -41,6 +41,7 @@
     detachSelfOwnedServer,
     type CanonicalServer,
   } from "#lib/api/registry.js";
+  import { getHomeAddress } from "#lib/api/server-home-address.js";
   import {
     runStackKitLifecycleOperation,
     getKitDeployment,
@@ -117,8 +118,38 @@
     return () => clearInterval(timer);
   });
 
+  // Whether the homelab on this server is open at its own address is known only
+  // to the server itself; without its answer nothing is said about it.
+  let homeOpenAt = $state<string>();
+  let homeWithoutAddress = $state(false);
+  // A Homelab without kombify Cloud reports no reach of its own.
+  const askedServer = $derived(
+    server && (!server.reach || server.reach.state === "not_enabled")
+      ? server.id
+      : undefined,
+  );
+  $effect(() => {
+    const id = askedServer;
+    homeOpenAt = undefined;
+    homeWithoutAddress = false;
+    if (!id) return;
+    let wanted = true;
+    getHomeAddress(id)
+      .then((answer) => {
+        if (!wanted) return;
+        if (answer.state === "open" && answer.address)
+          homeOpenAt = `base.${answer.address}`;
+        homeWithoutAddress =
+          answer.support === "available" && answer.state === "none";
+      })
+      .catch(() => undefined);
+    return () => (wanted = false);
+  });
+
   const evidence = $derived({
     ...collectGuardEvidence(server, capabilities),
+    ...(homeOpenAt ? { home_open_at: homeOpenAt } : {}),
+    ...(homeWithoutAddress ? { home_without_address: true } : {}),
     ...(settingsRefused ? { settings_refused: true } : {}),
   });
   const assessment = $derived(assessGuard(evidence, now));

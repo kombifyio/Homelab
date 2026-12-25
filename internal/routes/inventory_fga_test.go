@@ -21,8 +21,8 @@ import (
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
-	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/rilactionexecution"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agent/postureagent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -159,6 +159,19 @@ func TestPinnedServiceLogReadReturnsOnlyThePinnedServersPage(t *testing.T) {
 	if pinned := read("/api/v1/registry/services/service-1/logs?expected_server_id=server-b"); pinned.Code != http.StatusOK ||
 		!strings.Contains(pinned.Body.String(), "collected-on-server-b") || strings.Contains(pinned.Body.String(), "collected-on-server-a") {
 		t.Fatalf("the pinned server's own page was not returned: %d %s", pinned.Code, pinned.Body.String())
+	}
+	// A collection that failed is reported as failed, never as an empty log.
+	if _, err := store.UpsertJob(ctx, controlplane.UpsertJobRequest{ID: "job-failed", TenantID: "tenant-1", StackID: "stack-1",
+		Type: "stackkit_lifecycle", State: "failed", Result: map[string]any{
+			"agent_id":               "agent-b",
+			"service_action_receipt": map[string]any{"service_id": "service-1", "action": "logs", "log_cursor": "next"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if failed := read("/api/v1/registry/services/service-1/logs?cursor=next"); failed.Code != http.StatusOK ||
+		!strings.Contains(failed.Body.String(), `"status":"failed"`) || !strings.Contains(failed.Body.String(), "job-failed") ||
+		strings.Contains(failed.Body.String(), "collected-on-server") {
+		t.Fatalf("a failed collection was not reported as failed: %d %s", failed.Code, failed.Body.String())
 	}
 }
 

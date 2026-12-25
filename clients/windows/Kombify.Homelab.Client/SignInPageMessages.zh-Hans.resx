@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="ConfirmedTitle" xml:space="preserve"><value>你已登录</value></data>
+  <data name="ConfirmedText" xml:space="preserve"><value>请返回 Homelab Runtime 窗口。你可以关闭此页面。</value></data>
+  <data name="RefusedTitle" xml:space="preserve"><value>登录未成功</value></data>
+  <data name="RefusedText" xml:space="preserve"><value>请返回 Homelab Runtime 窗口并重新登录。</value></data>
+  <data name="ExpiredTitle" xml:space="preserve"><value>此登录链接已失效</value></data>
+  <data name="ExpiredText" xml:space="preserve"><value>请返回 Homelab Runtime 窗口并重新登录。</value></data>
+</root>

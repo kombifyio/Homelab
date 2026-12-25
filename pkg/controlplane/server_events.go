@@ -782,7 +782,7 @@ func validateSecretFreeObservation(value any, path string) error {
 
 // SecretFreeLabels keeps the container labels an observation may carry and
 // names the ones it leaves out. A container's author chooses its label names
-// and values: one that reads like a secret (the Photos router
+// and values: one that reads like a secret (a router named
 // "stackkit-photos-app-credential") must not refuse the whole inventory of its
 // server.
 func SecretFreeLabels(labels map[string]string) (kept map[string]string, omitted []string) {

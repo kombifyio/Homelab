@@ -1445,7 +1445,7 @@ export interface ManagedServiceLogEntry {
 export interface ManagedServiceLogsResponse {
   service_id: string;
   job_id?: string;
-  status: "queued" | "running" | "completed" | "empty" | string;
+  status: "queued" | "running" | "completed" | "failed" | "empty" | string;
   entries: ManagedServiceLogEntry[];
   next_cursor?: string;
 }

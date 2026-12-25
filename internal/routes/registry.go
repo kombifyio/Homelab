@@ -75,6 +75,10 @@ type RegistryRouteStores struct {
 	// instead of composing runtime state from `nodes` + `workers`.
 	Servers  controlplane.ServerRuntimeStore
 	Services controlplane.ServiceRuntimeStore
+	// Page reads everything the registry read needs in one tenant transaction.
+	// It must read the same database as the stores above; nil reads them one
+	// by one.
+	Page controlplane.RegistryPageReader
 	// Wallet resolves token_wallet_item_id on the Home Assistant import.
 	Wallet WalletSecretReferences
 	// TransferRelayActive indicates whether the HTTPS ciphertext relay is
@@ -95,6 +99,8 @@ func RegisterRegistryRoutesWithStores(r *httpx.Router, stores RegistryRouteStore
 		jobStore:      stores.Jobs,
 		serverStore:   stores.Servers,
 		serviceStore:  stores.Services,
+		page:          stores.Page,
+		pagePause:     &pageReadPause{},
 		serviceProjector: &serviceRuntimeHandlers{
 			store: stores.Services, stacks: stores.Stacks, servers: stores.Servers, jobs: stores.Jobs,
 			now: func() time.Time { return time.Now().UTC() }, applicationAdmission: jobs.ApplicationAdoptionRelease, projectionAdmission: jobs.CachedApplicationAdoptionRelease,
@@ -123,6 +129,8 @@ type registryRouteHandlers struct {
 	jobStore                controlplane.JobStore
 	serverStore             controlplane.ServerRuntimeStore
 	serviceStore            controlplane.ServiceRuntimeStore
+	page                    controlplane.RegistryPageReader
+	pagePause               *pageReadPause
 	serviceProjector        *serviceRuntimeHandlers
 }
 
@@ -312,9 +320,15 @@ func requireRegistryRouteTenant(e *httpx.Event, ownerID, capability string) (str
 
 //nolint:gocyclo // Aggregates services, workers, runtime metrics, and stack ownership into one registry BFF payload.
 func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID, ownerID string) (registryPayload, error) {
-	stacks, err := h.stackStore.ListStacksByTenant(e.Request.Context(), tenantID)
-	if err != nil {
-		return registryPayload{}, httpx.NewInternalServerError("Failed to fetch stacks", nil)
+	page := h.readPage(e, tenantID, ownerID)
+	var stacks []controlplane.Stack
+	if page != nil {
+		stacks = page.Stacks
+	} else {
+		var err error
+		if stacks, err = h.stackStore.ListStacksByTenant(e.Request.Context(), tenantID); err != nil {
+			return registryPayload{}, httpx.NewInternalServerError("Failed to fetch stacks", nil)
+		}
 	}
 
 	payload := registryPayload{
@@ -324,18 +338,25 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 		Services: []registryService{},
 	}
 	workersByID := map[string]controlplane.Worker{}
-	if h.workerStore != nil {
-		workers, workersErr := h.workerStore.ListWorkersByTenant(e.Request.Context(), tenantID)
-		if workersErr == nil {
-			for _, worker := range workers {
-				if worker.OwnerSubjectID == ownerID {
-					workersByID[worker.ID] = worker
-				}
-			}
+	var workers []controlplane.Worker
+	if page != nil {
+		workers = page.Workers
+	} else if h.workerStore != nil {
+		// Optional: without its workers the registry still answers.
+		workers, _ = h.workerStore.ListWorkersByTenant(e.Request.Context(), tenantID)
+	}
+	for _, worker := range workers {
+		if worker.OwnerSubjectID == ownerID {
+			workersByID[worker.ID] = worker
 		}
 	}
 	now := time.Now().UTC()
-	canonicalServers := h.canonicalServersByStack(e.Request.Context(), tenantID, ownerID)
+	var canonicalServers map[string][]controlplane.ServerRuntime
+	if page != nil {
+		canonicalServers = ownedServersByStack(page.Servers, ownerID)
+	} else {
+		canonicalServers = h.canonicalServersByStack(e.Request.Context(), tenantID, ownerID)
+	}
 	projectRuntime := h.registryRuntimeProjectionForRequest(now)
 	ownedStacks := make([]controlplane.Stack, 0, len(stacks))
 	for _, stack := range stacks {
@@ -344,7 +365,9 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 		}
 	}
 	var rows registryStackRows
-	if len(ownedStacks) > 0 {
+	if page != nil {
+		rows = groupRegistryStackRows(page.Nodes, page.Services, page.Runtimes)
+	} else if len(ownedStacks) > 0 {
 		var rowsErr error
 		if rows, rowsErr = h.loadRegistryStackRows(e, tenantID); rowsErr != nil {
 			return registryPayload{}, rowsErr
@@ -384,8 +407,15 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 			record.EnvironmentClass = registryServiceEnvironmentClass(record.ServerID, classByServerRef)
 			stackServices = append(stackServices, record)
 		}
-		if len(stackServices) == 0 {
-			outputs := stackKitOutputsFromLatestDeployJob(e.Request.Context(), h.jobStore, tenantID, stack.ID)
+		// Every measured row is a service row too, and the page read leaves it
+		// out of services.
+		if len(stackServices) == 0 && len(rows.runtimes[stack.ID]) == 0 {
+			var outputs map[string]any
+			if page != nil {
+				outputs = stackKitOutputsFromJobs(page.StackJobs[stack.ID])
+			} else {
+				outputs = stackKitOutputsFromLatestDeployJob(e.Request.Context(), h.jobStore, tenantID, stack.ID)
+			}
 			stackServices = registryServicesFromStackKitOutputs(outputs, stack, stackServers)
 		}
 		if h.serviceStore != nil {
@@ -394,7 +424,9 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 		payload.Services = append(payload.Services, stackServices...)
 	}
 	attachRegistryMoves(&payload, ownedStacks, workersByID, canonicalServers, h.transferRelayActive, h.nativeMoveChannelFenced)
-	if err := h.attachRegistryMoveStatuses(e, &payload, tenantID, ownerID, ownedStacks, now); err != nil {
+	if page != nil {
+		applyRegistryMoveStatuses(&payload, page.Moves, ownedStacks)
+	} else if err := h.attachRegistryMoveStatuses(e, &payload, tenantID, ownerID, ownedStacks, now); err != nil {
 		return registryPayload{}, err
 	}
 
@@ -411,6 +443,23 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 		return strings.ToLower(payload.Services[i].DisplayName) < strings.ToLower(payload.Services[j].DisplayName)
 	})
 	return payload, nil
+}
+
+// readPage reads the whole page in one transaction. After a failure the caller
+// reads part by part, as without a page reader: those reads decide which part
+// is optional and which one ends the request. The page stands in for every
+// store, so an installation that lacks one keeps the separate reads.
+func (h registryRouteHandlers) readPage(e *httpx.Event, tenantID, ownerID string) *controlplane.RegistryPage {
+	if h.page == nil || h.workerStore == nil || h.serverStore == nil || h.serviceStore == nil || h.jobStore == nil || h.pagePause.active() {
+		return nil
+	}
+	page, err := h.page.ReadRegistryPage(e.Request.Context(), tenantID, ownerID, time.Now().UTC())
+	if err != nil {
+		h.pagePause.note(err)
+		httpx.RecordDependencyFailure(e, "registry.list.page", err)
+		return nil
+	}
+	return page
 }
 
 // registryStackRows holds the per-stack rows of one Registry read. Each kind is
@@ -434,19 +483,23 @@ func (h registryRouteHandlers) loadRegistryStackRows(e *httpx.Event, tenantID st
 		httpx.RecordDependencyFailure(e, "registry.list.services", err)
 		return registryStackRows{}, httpx.NewInternalServerError("Failed to fetch services", nil)
 	}
-	rows := registryStackRows{
-		nodes:    groupByStack(nodes, func(node controlplane.Node) string { return node.StackID }),
-		services: groupByStack(services, func(service controlplane.Service) string { return service.StackID }),
-	}
+	var runtimes []controlplane.ServiceRuntime
 	if h.serviceStore != nil {
-		runtimes, runtimeErr := h.serviceStore.ListServiceRuntimes(ctx, tenantID, "", "")
-		if runtimeErr != nil {
+		var runtimeErr error
+		if runtimes, runtimeErr = h.serviceStore.ListServiceRuntimes(ctx, tenantID, "", ""); runtimeErr != nil {
 			httpx.RecordDependencyFailure(e, "registry.list.service_runtimes", runtimeErr)
 			return registryStackRows{}, httpx.NewInternalServerError("Failed to fetch service inventory", nil)
 		}
-		rows.runtimes = groupByStack(runtimes, func(runtime controlplane.ServiceRuntime) string { return runtime.StackID })
 	}
-	return rows, nil
+	return groupRegistryStackRows(nodes, services, runtimes), nil
+}
+
+func groupRegistryStackRows(nodes []controlplane.Node, services []controlplane.Service, runtimes []controlplane.ServiceRuntime) registryStackRows {
+	return registryStackRows{
+		nodes:    groupByStack(nodes, func(node controlplane.Node) string { return node.StackID }),
+		services: groupByStack(services, func(service controlplane.Service) string { return service.StackID }),
+		runtimes: groupByStack(runtimes, func(runtime controlplane.ServiceRuntime) string { return runtime.StackID }),
+	}
 }
 
 // groupByStack keeps the relative order of the input inside each stack, so a
@@ -553,6 +606,10 @@ func (h registryRouteHandlers) canonicalServersByStack(ctx context.Context, tena
 	if err != nil {
 		return nil
 	}
+	return ownedServersByStack(runtimes, ownerID)
+}
+
+func ownedServersByStack(runtimes []controlplane.ServerRuntime, ownerID string) map[string][]controlplane.ServerRuntime {
 	byStack := make(map[string][]controlplane.ServerRuntime, len(runtimes))
 	for _, runtime := range runtimes {
 		// Same owner filter as /api/v1/servers. Keeping it identical is what

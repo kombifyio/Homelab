@@ -119,6 +119,12 @@ export class AddUseCasesRun {
         body: refused.message,
         action: refused.action ?? undefined,
       };
+    if (details?.reason_code === "wizard_extend_nothing_new")
+      return {
+        tone: "info",
+        title: tr("serverText.alreadyInstalled.title"),
+        body: tr("serverText.alreadyInstalled.body"),
+      };
     // A failed change of a Modern Homelab is finished by its retry on the
     // dashboard before another change starts; nothing changed.
     if (

@@ -13,6 +13,7 @@
   import type { StackConfig } from "#lib/wizard/index.js";
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import InfoTip from "./InfoTip.svelte";
+  import { remoteServerLogin } from "#lib/wizard/remote-credential.js";
   import { useWizardField } from "#lib/wizard/validation-context.js";
   import HomelabReachHelp from "#lib/components/HomelabReachHelp.svelte";
   const hostField = useWizardField("server-host");
@@ -50,7 +51,6 @@
   async function testRemoteConnection() {
     if (reviewMode) return;
     const host = remote.host.trim();
-    const user = remote.sshUser.trim() || "root";
     const missingCredential = useWallet
       ? !remote.sshWalletItemId
       : remoteUsesPasswordAuth
@@ -74,26 +74,7 @@
     remoteTestMessage = "";
     homelabUnreachable = false;
     try {
-      const result = await testWizardRemoteSSH(
-        useWallet
-          ? {
-              host,
-              port: remote.sshPort || 22,
-              user,
-              auth_method: remote.authMethod,
-              ssh_wallet_item_id: remote.sshWalletItemId,
-            }
-          : {
-              host,
-              port: remote.sshPort || 22,
-              user,
-              auth_method: remote.authMethod,
-              password: remoteUsesPasswordAuth ? remote.sshPassword : undefined,
-              ssh_key_label: remoteUsesPasswordAuth
-                ? undefined
-                : remote.sshKeyLabel.trim(),
-            },
-      );
+      const result = await testWizardRemoteSSH(remoteServerLogin(remote, useWallet));
       if (revision !== connectionRevision) return;
       remoteTestState = result.success ? "success" : "error";
       homelabUnreachable = result.success && result.homelab_reachable === false;

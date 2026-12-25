@@ -1136,9 +1136,52 @@ func TestIntegrationAutomaticUpdateObservationFeedDelivery(t *testing.T) {
 	qSys := pgx.Identifier{sysRole}.Sanitize()
 	qApp := pgx.Identifier{appRole}.Sanitize()
 
+	// Role creation requires CREATEROLE/superuser while Migrate requires the
+	// non-bypass owner; use HOMELAB_TEST_POSTGRES_SUPERUSER_URL (targeted at the
+	// same database) for role lifecycle when set.
+	roleAdminDB := adminDB.DB
+	if superDSN := strings.TrimSpace(os.Getenv("HOMELAB_TEST_POSTGRES_SUPERUSER_URL")); superDSN != "" {
+		ownerCfg, err := pgx.ParseConfig(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		superCfg, err := pgx.ParseConfig(superDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ownerCfg.Database != "" {
+			superCfg.Database = ownerCfg.Database
+		}
+		pool := stdlib.OpenDB(*superCfg)
+		t.Cleanup(func() { _ = pool.Close() })
+		roleAdminDB = pool
+	}
+
 	for _, stmt := range []string{
 		"CREATE ROLE " + qSys + " LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '" + sysPass + "'",
 		"CREATE ROLE " + qApp + " LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '" + appPass + "'",
+	} {
+		if _, err := roleAdminDB.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("role setup %q: %v", stmt, err)
+		}
+	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = roleAdminDB.ExecContext(cleanCtx, "DROP OWNED BY "+qSys)
+		_, _ = roleAdminDB.ExecContext(cleanCtx, "DROP ROLE IF EXISTS "+qSys)
+		_, _ = roleAdminDB.ExecContext(cleanCtx, "DROP OWNED BY "+qApp)
+		_, _ = roleAdminDB.ExecContext(cleanCtx, "DROP ROLE IF EXISTS "+qApp)
+	})
+
+	var dbName string
+	if err := adminDB.QueryRowContext(ctx, `SELECT current_database()`).Scan(&dbName); err != nil {
+		t.Fatal(err)
+	}
+	quotedDB := pgx.Identifier{dbName}.Sanitize()
+
+	for _, stmt := range []string{
+		"GRANT CONNECT ON DATABASE " + quotedDB + " TO " + qSys + ", " + qApp,
 		"GRANT USAGE ON SCHEMA " + quotedSchema + " TO " + qSys + ", " + qApp,
 		"GRANT SELECT, INSERT, UPDATE ON TABLE " +
 			quotedSchema + ".techstack_tenants, " +
@@ -1157,17 +1200,9 @@ func TestIntegrationAutomaticUpdateObservationFeedDelivery(t *testing.T) {
 		"GRANT EXECUTE ON FUNCTION " + quotedSchema + ".app_update_release_held(text,text,text,text,text,text) TO " + qSys,
 	} {
 		if _, err := adminDB.ExecContext(ctx, stmt); err != nil {
-			t.Fatalf("role setup %q: %v", stmt, err)
+			t.Fatalf("role grant %q: %v", stmt, err)
 		}
 	}
-	t.Cleanup(func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_, _ = adminDB.ExecContext(cleanCtx, "DROP OWNED BY "+qSys)
-		_, _ = adminDB.ExecContext(cleanCtx, "DROP ROLE "+qSys)
-		_, _ = adminDB.ExecContext(cleanCtx, "DROP OWNED BY "+qApp)
-		_, _ = adminDB.ExecContext(cleanCtx, "DROP ROLE "+qApp)
-	})
 
 	openRolePool := func(user, pass string) *sql.DB {
 		cfg, err := pgx.ParseConfig(dsn)

@@ -118,43 +118,18 @@ func (s *PostgresStore) GetActiveStackByName(ctx context.Context, tenantID, owne
 	`, tenantID, ownerSubjectID, strings.TrimSpace(name))
 }
 
-func (s *PostgresStore) ListStacksByTenant(ctx context.Context, tenantID string) ([]Stack, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("controlplane: database not configured")
-	}
-	tenantID = strings.TrimSpace(tenantID)
-	if tenantID == "" {
-		return nil, fmt.Errorf("controlplane: tenant id required")
-	}
+const stacksByTenantSQL = `
+	SELECT id, tenant_id, instance_id, owner_subject_id, homelab_id, stackkit_instance_id, name, description,
+		mode, status, config_json::text, services_json::text,
+		runtime_summary_json::text, drift_status, drift_checked_at,
+		created_at, updated_at, deleted_at
+	FROM stacks
+	WHERE tenant_id = $1 AND deleted_at IS NULL
+	ORDER BY created_at DESC
+`
 
-	var out []Stack
-	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT id, tenant_id, instance_id, owner_subject_id, homelab_id, stackkit_instance_id, name, description,
-				mode, status, config_json::text, services_json::text,
-				runtime_summary_json::text, drift_status, drift_checked_at,
-				created_at, updated_at, deleted_at
-			FROM stacks
-			WHERE tenant_id = $1 AND deleted_at IS NULL
-			ORDER BY created_at DESC
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			stack, err := scanStack(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, *stack)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+func (s *PostgresStore) ListStacksByTenant(ctx context.Context, tenantID string) ([]Stack, error) {
+	return queryTenantRows(ctx, s, tenantID, stacksByTenantSQL, scanStack)
 }
 
 func (s *PostgresStore) ListOwnerHomelabSpecs(ctx context.Context, tenantID, ownerSubjectID, homelabID string) ([]OwnerStackSpec, error) {
@@ -260,7 +235,7 @@ func purgeDeletedStackContentTx(ctx context.Context, tx *sql.Tx, tenantID, stack
 	for _, statement := range []string{
 		`DELETE FROM stack_spec_files WHERE tenant_id = $1 AND stack_id = $2`,
 		`DELETE FROM stack_disk_archive WHERE tenant_id = $1 AND stack_id = $2`,
-		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' - 'privileged_route_settlement_pending' WHERE tenant_id = $1 AND id = $2`,
+		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' - 'privileged_route_settlement_pending' - 'home_reach_change' WHERE tenant_id = $1 AND id = $2`,
 		`UPDATE jobs SET payload_json = payload_json - 'spec' - 'stack_spec_v2' WHERE tenant_id = $1 AND stack_id = $2`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, tenantID, stackID); err != nil {
@@ -389,6 +364,10 @@ func compareAndSwapStackConfigTx(ctx context.Context, tx *sql.Tx, prepared Stack
 		return nil, err
 	}
 	config, err := settlePendingStackSpec(current.Config, prepared)
+	if err != nil {
+		return nil, err
+	}
+	config, err = keepHomeReachChange(current.Config, config, prepared.HomeReach)
 	if err != nil {
 		return nil, err
 	}

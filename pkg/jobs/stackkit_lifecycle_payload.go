@@ -90,9 +90,18 @@ func addOptionalLifecyclePayload(payload map[string]interface{}, req StackKitLif
 		// other payload is exactly as before.
 		payload[ScheduledRestoreCheckKey] = true
 	}
+	if req.Operation == StackKitLifecycleRestoreDrill && req.ModernHomeAgentID != "" {
+		// Only the restore test of a Modern Homelab's Cloud server needs Home.
+		payload[modernHomeAgentIDField] = req.ModernHomeAgentID
+	}
 	if req.RestoreOperationID != "" {
 		// Only the job that closes the restore of an earlier test carries it.
 		payload[restoreOperationIDField] = req.RestoreOperationID
+	}
+	if req.HomeReach != "" {
+		// Only a change of where the home's applications open carries it.
+		payload["home_reach"], payload["home_reach_give_up"] = req.HomeReach, req.HomeReachGiveUp
+		payload["home_reach_id"], payload["home_reach_before"] = req.HomeReachID, req.HomeReachBefore
 	}
 	if len(req.BackupSurvivalReceipt) > 0 {
 		payload["backup_survival_receipt"] = string(req.BackupSurvivalReceipt)
@@ -186,7 +195,12 @@ func lifecycleRequestFromPayload(stackID string, payload map[string]interface{})
 		WorkloadRef:                       stringFromInterface(payload[workloadRefField]),
 		SnapshotAnchorID:                  stringFromInterface(payload["snapshot_anchor_id"]),
 		ScheduledRestoreCheck:             boolFromInterface(payload[ScheduledRestoreCheckKey]),
+		ModernHomeAgentID:                 stringFromInterface(payload[modernHomeAgentIDField]),
 		RestoreOperationID:                stringFromInterface(payload[restoreOperationIDField]),
+		HomeReach:                         stringFromInterface(payload["home_reach"]),
+		HomeReachGiveUp:                   boolFromInterface(payload["home_reach_give_up"]),
+		HomeReachID:                       stringFromInterface(payload["home_reach_id"]),
+		HomeReachBefore:                   stringFromInterface(payload["home_reach_before"]),
 		BackupSurvivalReceipt:             []byte(stringFromInterface(payload["backup_survival_receipt"])),
 		RestoreResultID:                   stringFromInterface(payload[restoreResultIDField]),
 		ActivationOperationID:             stringFromInterface(payload["activation_operation_id"]),

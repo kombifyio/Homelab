@@ -54,6 +54,7 @@ type hostAccount struct {
 // container query are fields so a test can point them at a scratch host.
 type homeFinder struct {
 	defaultRoot string
+	unitDir     string
 	passwdFile  string
 	groupFile   string
 	// folders lists the working directories of the StackKits core
@@ -63,7 +64,7 @@ type homeFinder struct {
 }
 
 var hostHome = &homeFinder{
-	defaultRoot: nodehome.DefaultWorkspace, passwdFile: "/etc/passwd", groupFile: "/etc/group",
+	defaultRoot: nodehome.DefaultWorkspace, unitDir: "/etc/systemd/system", passwdFile: "/etc/passwd", groupFile: "/etc/group",
 	folders: coreContainerFolders, owner: fileOwner,
 }
 
@@ -139,7 +140,11 @@ func (f *homeFinder) observe(ctx context.Context) nodehome.Observation {
 		switch len(installed) {
 		case 0:
 			// A folder can outlive `stackkit remove`. Without its core
-			// containers no home is installed here.
+			// containers no home is installed here, unless a change that was cut
+			// off had taken them away.
+			if home, ok := f.unfinished(accounts); ok {
+				return home
+			}
 			return nodehome.Observation{State: nodehome.StateNone}
 		case 1:
 			return f.inspect(installed[0], accounts)
@@ -157,12 +162,75 @@ func (f *homeFinder) observe(ctx context.Context) nodehome.Observation {
 	}
 	switch len(found) {
 	case 0:
+		if home, ok := f.unfinished(accounts); ok {
+			return home
+		}
 		return nodehome.Observation{State: nodehome.StateNone}
 	case 1:
 		return found[0]
 	default:
 		return nodehome.Observation{State: nodehome.StateBlocked, Reason: nodehome.ReasonSeveralHomes}
 	}
+}
+
+// unfinished finds the one home whose own record holds a change that has not
+// ended. An update can replace the core, so a power cut can leave a home without
+// any core container, and right after a start the container engine may not
+// answer. The candidates are the installer's folder names and the folders the
+// units name that StackKits installs for a home. Only root writes those, and the
+// folder has to pass the same rule as any other home.
+func (f *homeFinder) unfinished(accounts []hostAccount) (nodehome.Observation, bool) {
+	folders := f.conventional(accounts)
+	for _, pattern := range stackKitHomeUnits {
+		units, _ := filepath.Glob(filepath.Join(f.unitDir, pattern))
+		for _, unit := range units {
+			if folder := unitFolder(unit); folder != "" && !slices.Contains(folders, folder) {
+				folders = append(folders, folder)
+			}
+		}
+	}
+	var found []nodehome.Observation
+	for _, folder := range folders {
+		var change struct {
+			Status string `json:"status"`
+		}
+		if !nodehome.ValidWorkspace(folder) || f.requireSafeFolder(folder, accounts) != nil ||
+			readHomeRecord(folder, stackKitLifecycleJournal+"/active.json", &change) != nil || change.Status != "active" {
+			continue
+		}
+		if home := f.inspect(folder, accounts); home.State == nodehome.StateFound || home.Reason == nodehome.ReasonNotInstalled {
+			found = append(found, home)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nodehome.Observation{}, false
+	case 1:
+		return found[0], true
+	}
+	return nodehome.Observation{State: nodehome.StateBlocked, Reason: nodehome.ReasonSeveralHomes}, true
+}
+
+// stackKitHomeUnits are the units StackKits installs for one home: its backup
+// and the watcher that follows the server into another network.
+var stackKitHomeUnits = []string{"stackkit-local-backup-*.service", "kombify-stackkit-network-watch.service"}
+
+// unitFolder is the folder such a unit runs in, or "".
+func unitFolder(unit string) string {
+	info, err := os.Lstat(unit)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return ""
+	}
+	content, err := os.ReadFile(unit)
+	if err != nil {
+		return ""
+	}
+	for line := range strings.Lines(string(content)) {
+		if folder, ok := strings.CutPrefix(strings.TrimSpace(line), "ConditionPathIsDirectory="); ok {
+			return strings.ReplaceAll(folder, "%%", "%")
+		}
+	}
+	return ""
 }
 
 // folderHolds reports whether folder is one a command may run in: a safe

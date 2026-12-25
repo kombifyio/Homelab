@@ -28,8 +28,8 @@ const (
 	Incomplete State = "incomplete"
 	// Unknown: nothing is known to be missing, but something could not be read.
 	Unknown State = "unknown"
-	// SettingUp: the home is still being set up or is coming back on another
-	// server. That says nothing about its protection yet.
+	// SettingUp: the home is still being set up, is coming back on another server,
+	// or waits for its first backup. That says nothing about its protection yet.
 	SettingUp State = "setting_up"
 )
 
@@ -38,38 +38,40 @@ const (
 type Code string
 
 const (
-	SetupRunning            Code = "setup_running"
-	RestoreRunning          Code = "home_restore_running"
-	ServerMissing           Code = "server_missing"
-	ServerOff               Code = "server_off"
-	BackupBlocked           Code = "backup_blocked"
-	BackupMissing           Code = "backup_missing"
-	BackupFailed            Code = "backup_failed"
-	BackupOverdue           Code = "backup_overdue"
-	RecoveryKeyMissing      Code = "recovery_key_missing"
-	RemoteCopyMissing       Code = "remote_copy_missing"
-	RemoteCopyFailed        Code = "remote_copy_failed"
-	RemoteCopyOverdue       Code = "remote_copy_overdue"
-	DriveDisconnected       Code = "drive_disconnected"
-	DriveCopyOverdue        Code = "drive_copy_overdue"
-	PhotosNotBackedUp       Code = "photos_not_backed_up"
-	RestoreTestFailed       Code = "restore_test_failed"
-	RestoreTestOverdue      Code = "restore_test_overdue"
-	RestoreTestNoRoom       Code = "restore_test_no_room"
-	RestoreTestServerOff    Code = "restore_test_server_off"
-	RestoreTestMissing      Code = "restore_test_missing"
-	RestoreTestNotAvailable Code = "restore_test_not_available"
-	BackupUnknown           Code = "backup_unknown"
-	RestoreTestUnknown      Code = "restore_test_unknown"
-	PhotosUnknown           Code = "photos_unknown"
-	RemoteCopyUnknown       Code = "remote_copy_unknown"
+	SetupRunning           Code = "setup_running"
+	RestoreRunning         Code = "home_restore_running"
+	FirstBackupPending     Code = "first_backup_pending"
+	ServerMissing          Code = "server_missing"
+	ServerOff              Code = "server_off"
+	BackupBlocked          Code = "backup_blocked"
+	BackupMissing          Code = "backup_missing"
+	BackupFailed           Code = "backup_failed"
+	BackupOverdue          Code = "backup_overdue"
+	RecoveryKeyMissing     Code = "recovery_key_missing"
+	RemoteCopyMissing      Code = "remote_copy_missing"
+	RemoteCopyFailed       Code = "remote_copy_failed"
+	RemoteCopyOverdue      Code = "remote_copy_overdue"
+	DriveDisconnected      Code = "drive_disconnected"
+	DriveCopyOverdue       Code = "drive_copy_overdue"
+	PhotosNotBackedUp      Code = "photos_not_backed_up"
+	RestoreTestFailed      Code = "restore_test_failed"
+	RestoreTestOverdue     Code = "restore_test_overdue"
+	RestoreTestNoRoom      Code = "restore_test_no_room"
+	RestoreTestServerOff   Code = "restore_test_server_off"
+	RestoreTestMissing     Code = "restore_test_missing"
+	RestoreTestUnconfirmed Code = "restore_test_server_unconfirmed"
+	BackupUnknown          Code = "backup_unknown"
+	RestoreTestUnknown     Code = "restore_test_unknown"
+	PhotosUnknown          Code = "photos_unknown"
+	RemoteCopyUnknown      Code = "remote_copy_unknown"
 )
 
 const (
 	personHandles  = "person"
 	kombifyHandles = "kombify"
 
-	// newHomeGrace gives a new home its first night, as the Guard's own alert does.
+	// newHomeGrace gives a home that is new, or just back on another server, its
+	// first night, as the Guard's own alert does.
 	newHomeGrace = 48 * time.Hour
 
 	// earlierSetupSkew is how far the clock of a server may be behind.
@@ -87,14 +89,14 @@ var order = []struct {
 	code    Code
 	handler string
 }{
-	{SetupRunning, kombifyHandles}, {RestoreRunning, kombifyHandles},
+	{SetupRunning, kombifyHandles}, {RestoreRunning, kombifyHandles}, {FirstBackupPending, kombifyHandles},
 	{ServerMissing, personHandles}, {ServerOff, personHandles},
 	{BackupBlocked, personHandles}, {BackupMissing, kombifyHandles}, {BackupFailed, kombifyHandles}, {BackupOverdue, kombifyHandles},
 	{RecoveryKeyMissing, personHandles},
 	{RemoteCopyMissing, kombifyHandles}, {RemoteCopyFailed, kombifyHandles}, {RemoteCopyOverdue, kombifyHandles},
 	{DriveDisconnected, personHandles}, {DriveCopyOverdue, personHandles}, {PhotosNotBackedUp, personHandles},
 	{RestoreTestFailed, kombifyHandles}, {RestoreTestOverdue, kombifyHandles}, {RestoreTestNoRoom, personHandles}, {RestoreTestServerOff, personHandles},
-	{RestoreTestMissing, kombifyHandles}, {RestoreTestNotAvailable, kombifyHandles},
+	{RestoreTestUnconfirmed, personHandles}, {RestoreTestMissing, kombifyHandles},
 	{BackupUnknown, kombifyHandles}, {RestoreTestUnknown, kombifyHandles}, {PhotosUnknown, kombifyHandles}, {RemoteCopyUnknown, kombifyHandles},
 }
 
@@ -232,12 +234,16 @@ func Judge(in Input) Verdict {
 	}
 	j := judge{in: in}
 	home := in.Home
-	settingUp := !home.SetUp || home.Restoring || newHome(in)
+	backedUp := slices.ContainsFunc(in.Servers, func(s Server) bool { return s.Facts.LastBackupAt != nil })
+	settingUp := home.Restoring || !home.SetUp || home.SettingUp && !backedUp
+	firstBackup := !settingUp && !backedUp && len(in.Servers) > 0 && in.Now.Sub(home.LivesSince()) < newHomeGrace
 	switch {
 	case home.Restoring:
 		j.add(RestoreRunning, nil, nil)
 	case settingUp:
 		j.add(SetupRunning, nil, nil)
+	case firstBackup:
+		j.add(FirstBackupPending, nil, nil)
 	case len(in.Servers) == 0:
 		j.add(ServerMissing, nil, nil)
 	default:
@@ -257,7 +263,7 @@ func Judge(in Input) Verdict {
 			out.State = Unknown
 		}
 	}
-	if settingUp {
+	if settingUp || firstBackup {
 		out.State = SettingUp
 	}
 	out.NextRestoreTestAt = nextRestoreTest(in)
@@ -287,17 +293,6 @@ func (s *Server) dropEarlierSetup(created time.Time) {
 	if earlier(s.Facts.LastRestoreAt) {
 		s.Facts.LastRestoreAt = nil
 	}
-}
-
-// newHome: a setup still runs, or it only just ended and the first backup is
-// not on record yet.
-func newHome(in Input) bool {
-	for _, server := range in.Servers {
-		if server.Facts.LastBackupAt != nil {
-			return false
-		}
-	}
-	return in.Home.SettingUp || in.Now.Sub(in.Home.CreatedAt) < newHomeGrace
 }
 
 func (j *judge) server(s *Server) {
@@ -380,7 +375,6 @@ func newestRunFailed(runs []controlplane.BackupRunFact, last *time.Time) *time.T
 func (j *judge) restoreTest(s *Server, read bool) {
 	drill, check, last := s.View.Recovery.RestoreDrill, s.Facts.RestoreCheck, s.lastRestoreTest()
 	maxAge := guardposture.DefaultPolicy().RestoreDrillMaxAge
-	modern := j.in.Home.StackKit == "modern-homelab"
 	// One job that was cut off is repeated the next night and proves nothing.
 	if check != nil && check.FailedAt != nil && (check.FailureCode != jobs.RestoreCheckInterrupted || check.Failures > 1) &&
 		(last == nil || check.FailedAt.After(*last)) {
@@ -392,43 +386,65 @@ func (j *judge) restoreTest(s *Server, read bool) {
 	switch {
 	case drill.State == guardposture.DrillVerified && last != nil, proven && guardposture.Within(last, j.in.Now, maxAge):
 	case drill.State == guardposture.DrillStale, last != nil && j.in.Now.Sub(*last) > maxAge:
-		switch {
-		case modern:
-			j.add(RestoreTestNotAvailable, &s.Facts, last)
-		case check == nil && last != nil:
-			// The backup was restored once and nobody repeats the test here. That
-			// is a fact of the verdict, which names the day, and no gap: nobody
-			// could close it.
-		default:
-			j.add(waitingRestoreTest(check, RestoreTestOverdue), &s.Facts, last)
+		// Without a schedule nobody repeats the test here: this Homelab cannot run
+		// it (composeRestoreChecker), the server's StackKits cannot, or the first
+		// pass over a new home is still to come. A backup that was restored once is
+		// then a fact of the verdict, which names the day, and no gap. With a
+		// schedule the old test is overdue.
+		if check != nil || last == nil {
+			j.addWaitingTest(s, RestoreTestOverdue, last)
 		}
 	case guardposture.Within(last, j.in.Now, maxAge) && s.View.Recovery.Backup.State != guardposture.BackupFresh:
 		// A current proof is on record; only the report about it is old. Whether
 		// the backup itself still counts is judged above.
-	case modern:
-		j.add(RestoreTestNotAvailable, &s.Facts, nil)
 	case !read, drill.State != guardposture.DrillVerified && drill.ReasonCode != guardposture.ReasonNoReceipt:
 		j.add(RestoreTestUnknown, &s.Facts, nil)
 	default:
-		j.add(waitingRestoreTest(check, RestoreTestMissing), &s.Facts, nil)
+		j.addWaitingTest(s, RestoreTestMissing, nil)
 	}
 }
 
-// waitingRestoreTest names what a person can do about a test that is due and
-// cannot start. Everything else Homelab settles by itself.
-func waitingRestoreTest(check *controlplane.RestoreCheckFact, otherwise Code) Code {
-	if check == nil {
-		return otherwise
+// addWaitingTest names what a person can do about a test that is due and cannot
+// start, and on which server. Everything else Homelab settles by itself.
+func (j *judge) addWaitingTest(s *Server, otherwise Code, last *time.Time) {
+	code, server := otherwise, &s.Facts
+	waiting := ""
+	if s.Facts.RestoreCheck != nil {
+		waiting = s.Facts.RestoreCheck.WaitingCode
 	}
-	switch check.WaitingCode {
-	case jobs.RestoreCheckNoRoom:
-		return RestoreTestNoRoom
-	case jobs.RestoreCheckServerOff:
-		return RestoreTestServerOff
-	case jobs.RestoreCheckOwnerDecision:
-		return BackupBlocked
+	switch {
+	case s.Facts.Unconfirmed:
+		code = RestoreTestUnconfirmed
+	case waiting == jobs.RestoreCheckNoRoom:
+		code = RestoreTestNoRoom
+	case waiting == jobs.RestoreCheckServerOff:
+		code = RestoreTestServerOff
+	case waiting == jobs.RestoreCheckHomeOff:
+		// The home server has to approve the test of this one. When it is back, or
+		// was only slow that night, nobody has to do anything.
+		if home := j.otherServerOff(s); home != nil {
+			code, server = RestoreTestServerOff, home
+		}
+	case waiting == jobs.RestoreCheckOwnerDecision:
+		code = BackupBlocked
 	}
-	return otherwise
+	// The test of the home server can wait for the same reason.
+	for _, reason := range j.reasons {
+		if reason.Code == code && reason.ServerID == server.ServerID {
+			return
+		}
+	}
+	j.add(code, server, last)
+}
+
+// otherServerOff is the other server of the home when that one is off.
+func (j *judge) otherServerOff(s *Server) *controlplane.ServerProtectionFacts {
+	for i := range j.in.Servers {
+		if other := &j.in.Servers[i].Facts; other.ServerID != s.Facts.ServerID && (other.WorkerID == "" || !other.Online) {
+			return other
+		}
+	}
+	return nil
 }
 
 func (j *judge) remoteCopy(s *Server) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,9 +17,9 @@ import (
 
 const (
 	// jobRecoveryRedactionMarkerKey records which payload keys were stripped
-	// before the durable write, so a later boot pass knows the job is not
-	// safely resumable and leaves it to the user-facing retry path.
-	jobRecoveryRedactionMarkerKey = "_recovery_redacted_keys"
+	// before the durable write, so a later pass knows what the stored payload
+	// lacks (restoreRedactedPayload).
+	jobRecoveryRedactionMarkerKey = jobs.RecoveryRedactedKeysPayloadKey
 
 	// pendingJobTenantPage bounds one directory page.
 	pendingJobTenantPage = 100
@@ -36,6 +37,12 @@ const (
 	// superseded by a later dispatch and must not be resurrected behind the
 	// user's back, unless it waited and changes nothing (pendingJobKeeps).
 	pendingJobRecoveryWindow = time.Hour
+
+	// emptyPayloadPendingGrace bounds how long an unstarted pending row with an
+	// empty payload (from a process crash between row creation and payload write
+	// on an older revision) may remain open before the reclaimer closes it so it
+	// cannot hold a home busy for an hour.
+	emptyPayloadPendingGrace = 2 * time.Minute
 )
 
 // jobRecoveryRedactedPayloadKeys are the handler-input keys that never reach
@@ -44,8 +51,8 @@ const (
 //   - prepared_managed_lease is sealed at-most-once provider authority,
 //   - intent_raw is imported user configuration that may embed secrets.
 //
-// A job admitted with any of them is not auto-resumed after a restart; the
-// user-facing retry path re-issues the credential or sealed request instead.
+// After a restart restoreRedactedPayload reads the sealed request and the
+// configuration from where they are kept, and a job goes on without the token.
 var jobRecoveryRedactedPayloadKeys = []string{
 	"owner_spec_bootstrap",
 	"prepared_managed_lease",
@@ -60,18 +67,19 @@ func redactedJobPayloadForRecovery(payload map[string]any) map[string]any {
 		return nil
 	}
 	out := make(map[string]any, len(payload))
-	redacted := make([]string, 0, len(jobRecoveryRedactedPayloadKeys))
+	// A job that is queued again lacks what its first payload carried.
+	redacted := append(make([]string, 0, len(jobRecoveryRedactedPayloadKeys)), jobRecoveryRedactedKeys(payload)...)
 	for key, value := range payload {
 		if isJobRecoveryRedactedKey(key) {
 			// An absent credential takes nothing from the job: it resumes.
-			if !absentPayloadValue(value) {
+			if !absentPayloadValue(value) && !slices.Contains(redacted, key) {
 				redacted = append(redacted, key)
 			}
 			continue
 		}
 		out[key] = value
 	}
-	if payload[jobs.ScheduledRestoreCheckKey] == true {
+	if payload[jobs.ScheduledRestoreCheckKey] == true && !slices.Contains(redacted, jobs.ScheduledRestoreCheckKey) {
 		// Nothing is stripped here. The mark keeps every boot pass from taking the
 		// test up again: also that of an earlier revision, which would run it
 		// without the check for room and without telling the schedule. Each
@@ -137,8 +145,7 @@ func pendingJobMaxAttempts(jobType jobs.JobType) int {
 // a restart but never entered this process's queue. A job is only re-enqueued
 // when all of the following hold:
 //
-//   - its payload survived redaction (no one-time capability or sealed
-//     provider authority was stripped),
+//   - its payload is complete, or what was stripped lies elsewhere,
 //   - a handler is registered for its type, so the queue cannot terminalize
 //     it as unknown,
 //   - it is the stack's newest job and is inside the recovery window, so a
@@ -248,7 +255,9 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 		row, verdict := o.pendingJobRunnable(ctx, tenantID, row)
 		if verdict != pendingJobRuns {
 			skipped++
-			if stale && verdict == pendingJobOver {
+			emptyUnstarted := verdict == pendingJobOver && len(row.Payload) == 0 && row.StartedAt == nil &&
+				checkRecoveryWindow && row.UpdatedAt.Before(now.Add(-emptyPayloadPendingGrace))
+			if (stale && verdict == pendingJobOver) || emptyUnstarted {
 				o.endStalePendingJob(ctx, tenantID, row)
 			}
 			continue
@@ -347,14 +356,21 @@ func (o *Orchestrator) pendingJobRunnable(ctx context.Context, tenantID string, 
 		return refuse(pendingJobLater, "original_restore_proof_unavailable", err)
 	}
 	row = hydrated
-	if redacted := jobRecoveryRedactedKeys(row.Payload); len(redacted) > 0 {
-		return refuse(pendingJobOver, "redacted", fmt.Errorf("redacted keys: %s", strings.Join(redacted, ",")))
+	row, lost, err := o.restoreRedactedPayload(ctx, tenantID, row)
+	if err != nil {
+		return refuse(pendingJobLater, "stored_configuration_unavailable", err)
+	}
+	if len(lost) > 0 {
+		return refuse(pendingJobOver, "redacted", fmt.Errorf("redacted keys: %s", strings.Join(lost, ",")))
 	}
 	if len(row.Payload) == 0 {
 		return refuse(pendingJobOver, "no_payload", nil)
 	}
-	if err = o.validatePendingPartialInitRetry(ctx, row); err != nil {
-		return refuse(pendingJobLater, "native_retry_binding", err)
+	if !interruptedJob(row) {
+		// An interrupted retry was bound to its source when it started.
+		if err = o.validatePendingPartialInitRetry(ctx, row); err != nil {
+			return refuse(pendingJobLater, "native_retry_binding", err)
+		}
 	}
 	superseded, err := o.pendingJobIsSuperseded(ctx, tenantID, row)
 	if err != nil {
@@ -377,6 +393,12 @@ func (o *Orchestrator) requeuePendingJob(ctx context.Context, tenantID string, r
 	for key, value := range row.Payload {
 		payload[key] = value
 	}
+	result := make(map[string]any, len(row.Result))
+	for key, value := range row.Result {
+		if key != jobRestartResultKey {
+			result[key] = value
+		}
+	}
 	job := &jobs.Job{
 		ID:         row.ID,
 		Type:       jobType,
@@ -384,13 +406,15 @@ func (o *Orchestrator) requeuePendingJob(ctx context.Context, tenantID string, r
 		TargetID:   row.StackID,
 		Priority:   row.Priority,
 		Payload:    payload,
-		Result:     row.Result,
+		Result:     result,
 		Step:       row.Step,
 		Progress:   row.Progress,
 		Message:    row.Message,
 		Logs:       rehydratedJobLogs(row.Logs),
 		// The store accepts progress only from the execution the row names.
 		StartedAt:   row.StartedAt,
+		Interrupted: row.StartedAt != nil,
+		Restart:     jobRestartFromResult(row.Result),
 		MaxAttempts: pendingJobMaxAttempts(jobType),
 	}
 	if automatic {
@@ -408,10 +432,17 @@ func (o *Orchestrator) requeuePendingJob(ctx context.Context, tenantID string, r
 // holds, and releases the home only when this is the home's newest setup or
 // removal.
 func (o *Orchestrator) endStalePendingJob(ctx context.Context, tenantID string, row controlplane.Job) {
+	emptyUnstarted := len(row.Payload) == 0 && row.StartedAt == nil
 	switch jobs.JobType(row.Type) {
-	case jobs.JobTypeBackup, jobs.JobTypeDriftCheck, jobs.JobTypeModernLinkRenew:
-		// Their schedules start the next one and settle what was left.
+	case jobs.JobTypeBackup:
+		// The backup schedule settles what was left.
 		return
+	case jobs.JobTypeDriftCheck, jobs.JobTypeModernLinkRenew:
+		// Their schedules start the next one and settle what was left, except
+		// when a row was never written with a payload at all.
+		if !emptyUnstarted {
+			return
+		}
 	}
 	if !o.queue.HasHandler(jobs.JobType(strings.TrimSpace(row.Type))) {
 		// No queue runs this type. Its row waits for the request that wrote it,
@@ -423,6 +454,9 @@ func (o *Orchestrator) endStalePendingJob(ctx context.Context, tenantID string, 
 		PendingJobClaim: pendingJobClaim(tenantID, row),
 		Error:           "Not started before Homelab restarted",
 		ErrorDetails:    "The action waited when Homelab stopped, and more than an hour passed before Homelab could go on with it. Nothing was changed. Start it again if you still want it.",
+	}
+	if emptyUnstarted {
+		request.ErrorDetails = "The action was not written completely before Homelab restarted. Nothing was changed. Start it again if you still want it."
 	}
 	_, admitted := row.Result[controlplane.RestoreActivationAdmissionResultKey]
 	if row.StartedAt != nil || admitted {
@@ -508,7 +542,9 @@ func (o *Orchestrator) hydratePendingOriginalRestore(ctx context.Context, row co
 // run after its later siblings too, so one that still waits, or that only reads
 // or copies the home, does not replace it. A later setup or removal does, and so
 // does a later change that is finished: the home is no longer the one the older
-// job was meant for. An automatic update gives way to any later job.
+// job was meant for. A job that a restart interrupted has begun its work on the
+// server and gives way only to a later removal. An automatic update gives way to
+// any later job.
 func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID string, row controlplane.Job) (bool, error) {
 	if strings.TrimSpace(row.StackID) == "" {
 		return false, nil
@@ -525,6 +561,7 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 	}
 	_, restoring := row.Result[jobs.RestoreActivationCheckpointResultKey]
 	keepsItsPlace := (restoring || pendingJobWaits(row)) && row.Payload["automatic_policy_authorized"] != true
+	interrupted := interruptedJob(row) && row.Payload["automatic_policy_authorized"] != true
 	onlyReads := jobs.ChangesNothingOnHome(jobs.JobType(row.Type), row.Payload, row.Result)
 	listed := false
 	for index := range recent {
@@ -534,6 +571,12 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 			continue
 		}
 		if !candidate.CreatedAt.After(row.CreatedAt) {
+			continue
+		}
+		if interrupted {
+			if jobs.JobType(candidate.Type) == jobs.JobTypeDestroy {
+				return true, nil
+			}
 			continue
 		}
 		if !keepsItsPlace || replacesHomeSetup(candidate) {

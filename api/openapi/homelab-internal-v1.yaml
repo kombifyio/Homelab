@@ -69,9 +69,12 @@ paths:
         identify the exact stack, server, and managed RuntimeLease, as read from
         domain-target.
         Homelab persists a revisioned routing overlay and never auto-selects a
-        stack/server or creates a provider VM. A 202 result includes the real deploy
-        job selected for the exact active foundation lease; applied remains false
-        until runtime observation proves convergence.
+        stack/server or creates a provider VM. For a home that is already set up
+        at a bound primary address, the custom domain is added beside the primary
+        address (`additional_domains`) so sign-in and passkeys stay untouched. A
+        202 result includes the real deploy job selected for the exact active
+        foundation lease; applied remains false until runtime observation proves
+        convergence.
       security:
         - cloudServiceBearer: []
       parameters:
@@ -1481,8 +1484,9 @@ components:
             protected: everything was read, is current and works. incomplete: at
             least one thing is missing and `reasons` names every one. unknown:
             nothing is known to be missing, but something could not be read; never
-            say protected then. setting_up: the home is still being set up or is
-            coming back on another server, which says nothing about its protection.
+            say protected then. setting_up: the home is still being set up, is
+            coming back on another server or waits for its first backup there, which
+            says nothing about its protection.
             A server that is switched off changes nothing while its last backup,
             restore test and copy are recent enough; `server_off` comes only when
             one of them is too old or was never known.
@@ -1496,7 +1500,7 @@ components:
             properties:
               code:
                 type: string
-                enum: [setup_running, home_restore_running, server_missing, server_off, backup_blocked, backup_missing, backup_failed, backup_overdue, recovery_key_missing, remote_copy_missing, remote_copy_failed, remote_copy_overdue, drive_disconnected, drive_copy_overdue, photos_not_backed_up, restore_test_failed, restore_test_overdue, restore_test_no_room, restore_test_server_off, restore_test_missing, restore_test_not_available, backup_unknown, restore_test_unknown, photos_unknown, remote_copy_unknown]
+                enum: [setup_running, home_restore_running, first_backup_pending, server_missing, server_off, backup_blocked, backup_missing, backup_failed, backup_overdue, recovery_key_missing, remote_copy_missing, remote_copy_failed, remote_copy_overdue, drive_disconnected, drive_copy_overdue, photos_not_backed_up, restore_test_failed, restore_test_overdue, restore_test_no_room, restore_test_server_off, restore_test_server_unconfirmed, restore_test_missing, backup_unknown, restore_test_unknown, photos_unknown, remote_copy_unknown]
               handled_by: { type: string, enum: [person, kombify], description: Who settles it. For kombify nobody has to do anything. }
               server_id: { type: string }
               server_name: { type: string }

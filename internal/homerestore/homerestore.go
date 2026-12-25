@@ -117,6 +117,9 @@ type Orders struct {
 	// plan that runs. It words a refusal and never decides about an order. It is
 	// nil where no plan limits managed servers.
 	PlanState func(ctx context.Context, tenantID, ownerID string) (reason string, err error)
+	// SetUp starts the set-up of the home on its new server, admitted like the
+	// Owner's own request. While a set-up runs it starts no second one.
+	SetUp func(ctx context.Context, tenantID, ownerID, stackID string) error
 }
 
 // GuardAccess ends the credential of a server.
@@ -161,6 +164,86 @@ func (s *Service) WithRuntime(runtime Runtime, release ReleaseReader, orders Ord
 	bound := *s
 	bound.runtime, bound.release, bound.orders = runtime, release, orders
 	return &bound
+}
+
+// Stop is what a failed set-up means for the restore that brings a home back.
+type Stop struct {
+	// Restore is the open restore, empty when there is none.
+	Restore string
+	// Stopped: bringing the data back failed, or the next set-up is an hour or
+	// more away.
+	Stopped bool
+	// Continues: the page of the home offers the Owner to continue right now.
+	// It does not while the server takes no set-up or the plan does not carry it.
+	Continues bool
+}
+
+// StoppedRestore says what the failed set-up jobID means for the restore of its
+// home.
+func StoppedRestore(ctx context.Context, db *sql.DB, tenantID, stackID, jobID string) (stop Stop, err error) {
+	err = (&Service{db: db}).withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		home := Home{TenantID: tenantID, StackID: stackID}
+		err := tx.QueryRowContext(ctx, `
+			SELECT s.owner_subject_id FROM stack_home_restores r JOIN stacks s ON s.tenant_id = r.tenant_id AND s.id = r.stack_id
+			WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.state = 'open' AND s.deleted_at IS NULL
+		`, tenantID, stackID).Scan(&home.OwnerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		f, err := readFacts(ctx, tx, home)
+		if err != nil || f.run == nil || f.run.state != stateOpen {
+			return err
+		}
+		// As in setUp, a failure counts only for the server it happened on.
+		next, since, dataFailed := f.newServer(), time.Time{}, f.run.lastError != ""
+		if next != nil {
+			since, dataFailed = next.created, dataFailed && f.run.serverID == next.id
+		}
+		stop = Stop{
+			Restore: f.run.id, Stopped: dataFailed || setUpStops(f.failedSetUps, jobID, since),
+			Continues: next != nil && next.takesSetUp(time.Now()) && f.unpaid() == "",
+		}
+		return nil
+	})
+	return stop, err
+}
+
+// setUpStops counts the job that just failed, whether or not its row says so
+// yet, and the ones after since, when the new server was created.
+func setUpStops(failed []failedSetUp, jobID string, since time.Time) bool {
+	count := 1
+	for _, one := range failed {
+		if one.jobID != jobID && one.at.After(processStarted) && one.at.After(since) {
+			count++
+		}
+	}
+	return count >= len(retryPauses)
+}
+
+// SetUpKey is the key of the next set-up of an open restore, empty without one.
+// It changes only when a set-up ends, so the sweep, a page and another replica
+// that ask at the same time get one job.
+func (s *Service) SetUpKey(ctx context.Context, tenantID, stackID string) (key string, err error) {
+	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var restore, ended string
+		err := tx.QueryRowContext(ctx, `
+			SELECT r.id, COALESCE((SELECT j.id FROM jobs j WHERE j.tenant_id = r.tenant_id AND j.stack_id = r.stack_id AND j.type = 'deploy'
+				AND j.state IN ('completed', 'failed', 'cancelled') ORDER BY j.created_at DESC, j.id DESC LIMIT 1), 'first')
+			FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.state = 'open'
+		`, tenantID, stackID).Scan(&restore, &ended)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		key = "home-restore-" + restore + "-after-" + ended
+		return nil
+	})
+	return key, err
 }
 
 func (s *Service) withTenant(ctx context.Context, tenantID string, fn func(*sql.Tx) error) error {

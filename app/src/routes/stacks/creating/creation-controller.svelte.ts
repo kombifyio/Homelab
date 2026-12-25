@@ -5,6 +5,7 @@ import { withSentry } from "#lib/observability/sentry-lazy.js";
 import { sanitizeSensitiveText } from "#lib/security/sensitive-data.js";
 import { companion } from "#lib/companion/ask.svelte.js";
 import { getJob, listJobs, streamJobProgress } from "#lib/api/jobs.js";
+import { useHomeOnlyAddress } from "#lib/api/server-home-address.js";
 import { getRuntimeLogs } from "#lib/api/runtime-logs.js";
 import { renewNodePairing } from "#lib/api/pairing.js";
 import {
@@ -178,6 +179,16 @@ let groupLabels = $derived<Partial<Record<string, string>>>(
   modernRollout ? { rollout: modernInstallLabel(modernRollout) } : {},
 );
 let runtimePhase = $state("");
+let pendingHomeAddressServerId = $state("");
+let pendingHomeAddressEmail = $state("");
+let pendingHomeAddressConfirmed = $state(false);
+let pendingHomeAddressError = $state("");
+let switchingPendingHomeOnly = $state(false);
+let awaitingHomeAddress = $derived(
+  runtimePhase === "awaiting_home_address" &&
+    Boolean(pendingHomeAddressServerId) &&
+    !pendingHomeAddressConfirmed,
+);
 let verificationStatus = $state("");
 let runtimeProof = $state<Record<string, RuntimeProofEntry>>({});
 let simulationPreviewStatus = $state("");
@@ -1575,6 +1586,14 @@ function applyJobResult(result: Record<string, unknown>) {
     expectedDeviceName || getString(result, ["server_remote_host"]);
   stackId = getString(result, ["stack_id"]) || stackId;
   runtimePhase = getString(result, ["runtime_phase"]);
+  const nextServerId = getString(result, ["runtime_server_id"]);
+  if (nextServerId) pendingHomeAddressServerId = nextServerId;
+  const nextHomeEmail = getString(result, ["home_address_email"]);
+  if (nextHomeEmail && !pendingHomeAddressEmail) pendingHomeAddressEmail = nextHomeEmail;
+  if (runtimePhase !== "awaiting_home_address") {
+    pendingHomeAddressConfirmed = false;
+    pendingHomeAddressError = "";
+  }
   verificationStatus = getString(result, ["verification_status"]);
   stackKitHandoff = extractStackKitIdentityHandoff(result);
   modernRollout = extractModernRollout(result);
@@ -1765,6 +1784,11 @@ function resetCreationState() {
   stackKitHandoff = null;
   lease = null;
   runtimePhase = "";
+  pendingHomeAddressServerId = "";
+  pendingHomeAddressEmail = "";
+  pendingHomeAddressConfirmed = false;
+  pendingHomeAddressError = "";
+  switchingPendingHomeOnly = false;
   verificationStatus = "";
   runtimeProof = {};
   simulationPreviewStatus = "";
@@ -2799,6 +2823,46 @@ export const creation = {
   },
   get agentPairingWaiting() {
     return agentPairingWaiting;
+  },
+  get awaitingHomeAddress() {
+    return awaitingHomeAddress;
+  },
+  get pendingHomeAddressServerId() {
+    return pendingHomeAddressServerId;
+  },
+  get pendingHomeAddressEmail() {
+    return pendingHomeAddressEmail;
+  },
+  get pendingHomeAddressError() {
+    return pendingHomeAddressError;
+  },
+  get switchingPendingHomeOnly() {
+    return switchingPendingHomeOnly;
+  },
+  setPendingHomeAddressEmail(email: string) {
+    pendingHomeAddressEmail = email;
+    pendingHomeAddressError = "";
+  },
+  onPendingHomeAddressConfirmed() {
+    pendingHomeAddressError = "";
+    pendingHomeAddressConfirmed = true;
+  },
+  async useHomeOnlyForPendingAddress() {
+    if (!pendingHomeAddressServerId || switchingPendingHomeOnly) return;
+    pendingHomeAddressError = "";
+    switchingPendingHomeOnly = true;
+    try {
+      await useHomeOnlyAddress(pendingHomeAddressServerId);
+      pendingHomeAddressConfirmed = true;
+    } catch (error) {
+      pendingHomeAddressConfirmed = false;
+      pendingHomeAddressError =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : tr("wizard.create.homeAddress.serverSilent");
+    } finally {
+      switchingPendingHomeOnly = false;
+    }
   },
   get remoteEnrollmentActive() {
     return remoteEnrollmentActive;

@@ -298,6 +298,9 @@ func (o *Orchestrator) settlementInFlight(ctx context.Context, tenantID string, 
 // choice becomes the stored StackSpec, and the next server starts with it; that
 // is reported.
 func (o *Orchestrator) settleBeforeRollout(ctx context.Context, stack *orchestratorStack) (bool, error) {
+	if err := o.homeReachBeforeRollout(ctx, stack); err != nil {
+		return false, err
+	}
 	pending, err := controlplane.PendingSettlementOf(stack.config)
 	if err != nil || pending == nil {
 		return false, err
@@ -409,6 +412,9 @@ func (o *Orchestrator) CommitPrivilegedRouteSettlement(ctx context.Context, tena
 // its enqueue and now the owner may have sent a choice, from another process
 // too: then only the rollout of that choice may change the home. A job that
 // changes several homes, as a move does, waits for the choice on each of them.
+//
+// An open change of the home's address holds the same jobs back, and a job from
+// before that change ends here: it carries the address from before.
 func (o *Orchestrator) admitJobBesideSettlement(ctx context.Context, job jobs.JobSnapshot) error {
 	settlement := job.Type == jobs.JobTypeDeploy && job.Payload[jobs.RolloutRetryPrivilegedRouteSettlementField] == true
 	if !settlement && !settlementHoldsJob(job) {
@@ -435,6 +441,9 @@ func (o *Orchestrator) admitJobBesideSettlement(ctx context.Context, job jobs.Jo
 		}
 		if err := controlplane.RequireNoPendingSettlement(stack.Config); err != nil {
 			return jobs.NewPermanentError(err)
+		}
+		if err := o.admitJobBesideHomeReach(ctx, stack, job); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -462,7 +462,7 @@ func stackKitOutputsFromLatestDeployJob(ctx context.Context, store controlplane.
 	if store == nil {
 		return nil
 	}
-	jobs, err := store.ListJobsByStack(ctx, tenantID, stackID, 20)
+	jobs, err := store.ListJobsByStack(ctx, tenantID, stackID, controlplane.RegistryPageJobLimit)
 	if err != nil {
 		return nil
 	}

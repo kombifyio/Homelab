@@ -189,27 +189,27 @@ func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.URL.Query().Get("challenge")
 	if len(id) != 43 {
-		http.Error(w, "invalid login", http.StatusBadRequest)
+		nativeLoginRefusal(w, r, http.StatusBadRequest)
 		return
 	}
 	transfer, err := h.browser.VerifyTransfer(r)
 	if err != nil {
-		http.Error(w, "browser login required", http.StatusUnauthorized)
+		nativeLoginRefusal(w, r, http.StatusUnauthorized)
 		return
 	}
 	if !h.activeMembership(r, transfer.Claims) {
-		http.Error(w, "membership required", http.StatusForbidden)
+		nativeLoginRefusal(w, r, http.StatusForbidden)
 		return
 	}
 	ticket, err := nativeRandom()
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		nativeLoginRefusal(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	claimsJSON, err := json.Marshal(nativeSessionClaims{Claims: transfer.Claims, DeviceID: transfer.DeviceID,
 		EnrollmentSession: enrollmentSession(r, h.cookieName)})
 	if err != nil {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		nativeLoginRefusal(w, r, http.StatusServiceUnavailable)
 		return
 	}
 	var port int
@@ -220,7 +220,7 @@ func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
 		RETURNING callback_port, callback_state`, id, nativeHash(ticket), string(claimsJSON),
 		transfer.SessionExpiry, transfer.OriginExpiry).Scan(&port, &state)
 	if err != nil {
-		http.Error(w, "login attempt expired", http.StatusGone)
+		nativeLoginRefusal(w, r, http.StatusGone)
 		return
 	}
 	callback := url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), Path: nativeCallbackPath}

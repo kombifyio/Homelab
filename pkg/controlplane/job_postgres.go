@@ -346,9 +346,9 @@ func (s *PostgresStore) SyncJobSnapshot(ctx context.Context, syncReq SyncJobSnap
 					ELSE '{}'::jsonb END,
 				scheduled_for = $15, completed_at = $18, updated_at = $19,
 				execution_owner_id = CASE WHEN $6 = 'running' THEN execution_owner_id ELSE NULL END,
-				execution_lease_expires_at = CASE WHEN $6 = 'running'
-					THEN clock_timestamp() + interval '`+jobExecutionLeaseTTLInterval+`'
-					ELSE NULL END
+				execution_lease_expires_at = CASE WHEN $6 <> 'running' THEN NULL
+					WHEN $20::boolean THEN clock_timestamp()
+					ELSE clock_timestamp() + interval '`+jobExecutionLeaseTTLInterval+`' END
 			WHERE tenant_id = $1 AND id = $2
 				AND stack_id IS NOT DISTINCT FROM NULLIF($4, '')
 				AND (type = $5 OR (type = 'provision' AND $5 = 'deploy'))
@@ -391,7 +391,8 @@ func (s *PostgresStore) SyncJobSnapshot(ctx context.Context, syncReq SyncJobSnap
 		`, tenantID, strings.TrimSpace(req.ID), req.InstanceID, strings.TrimSpace(req.StackID),
 			strings.TrimSpace(req.Type), firstNonEmpty(req.State, jobStatePending), req.Priority, req.Progress,
 			req.Step, req.Message, req.Error, req.ErrorDetails, logsJSON, resultJSON, scheduledFor,
-			observedState, nullableTime(syncReq.AttemptStartedAt), nullableTime(syncReq.CompletedAt), updatedAt))
+			observedState, nullableTime(syncReq.AttemptStartedAt), nullableTime(syncReq.CompletedAt), updatedAt,
+			syncReq.HandOver))
 		if scanErr == sql.ErrNoRows {
 			return ErrConflict
 		}
@@ -770,7 +771,10 @@ func (s *PostgresStore) ListJobsByStack(ctx context.Context, tenantID, stackID s
 	// lives in stack_federation_links, and as history it would push the
 	// stack's deploys out of every "latest N jobs" window (S7). An active one
 	// stays, so the stack fence and the sweeper still see it.
-	return s.listJobsWithPayload(ctx, tenantID, `
+	return queryTenantRows(ctx, s, tenantID, jobsByStackSQL, scanJobWithPayload, stackID, limit)
+}
+
+const jobsByStackSQL = `
 		SELECT id, tenant_id, instance_id, stack_id, type, state, priority,
 			progress, step, message, error, error_details, logs_json::text,
 			result_json::text,
@@ -793,8 +797,7 @@ func (s *PostgresStore) ListJobsByStack(ctx context.Context, tenantID, stackID s
 			AND (type <> 'modern_link_renew' OR state IN ('pending', 'waiting', 'running'))
 		ORDER BY created_at DESC
 		LIMIT $3
-	`, tenantID, stackID, limit)
-}
+	`
 
 func (s *PostgresStore) ListPendingJobs(ctx context.Context, tenantID string, limit int) ([]Job, error) {
 	if limit <= 0 {

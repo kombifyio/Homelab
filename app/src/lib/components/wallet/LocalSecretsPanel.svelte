@@ -36,6 +36,7 @@
   } from "#lib/wallet/types.js";
   import { buildWalletEntryPayload } from "#lib/wallet/payload.js";
   import { authHandler } from "#lib/stores/authHandler.svelte.js";
+  import { homeNames } from "#lib/stores/home-names.svelte.js";
   import SessionRenewalPanel from "#lib/components/SessionRenewalPanel.svelte";
   import StepUpPrompt from "#lib/components/server-access/StepUpPrompt.svelte";
   import { isEmbeddedWindow } from "#lib/auth/embedded-session.js";
@@ -568,7 +569,7 @@
   }
 
   function openWalletLink(item: WalletItem) {
-    if (!item.url) {
+    if (!item.url || homeNames.hold(item.url)) {
       return;
     }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
@@ -194,9 +195,15 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		// Mode "reinstall-guard" answers the command that brings the Guard of an
 		// enrolled server forward in place; the capability only downloads it.
 		Mode string `json:"mode"`
+		// EnvironmentClass classifies the server being enrolled ("local" or "cloud").
+		EnvironmentClass string `json:"environment_class"`
 	}
 	if err := e.BindBody(&req); err != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "invalid request body", nil)
+	}
+	envClass := strings.ToLower(strings.TrimSpace(req.EnvironmentClass))
+	if envClass != "" && envClass != "local" && envClass != "cloud" {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "environment_class must be local or cloud", nil)
 	}
 	connect := req.Mode == "connect"
 	if connect && req.Token != "" {
@@ -239,7 +246,10 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		if err != nil {
 			return err
 		}
-		token, err := trust.MintStackPairingTokenOnly(ctx, pairing, tenantID, userID, nil, trust.PairingTokenParams{Name: tokenName})
+		token, err := trust.MintStackPairingTokenOnly(ctx, pairing, tenantID, userID, nil, trust.PairingTokenParams{
+			Name:             tokenName,
+			EnvironmentClass: envClass,
+		})
 		if err != nil {
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, token.FailureMessage(), nil)
 		}

@@ -119,6 +119,9 @@ func recordDeployRoutingEvidence(job *Job, state *stackrouting.DesiredState, pat
 		result["routing_server_id"] = state.ServerID
 		result["routing_domain"] = state.Domain
 		result["routing_mode"] = state.Mode
+		if additional := state.AdditionalDomainNames(); len(additional) > 0 {
+			result["routing_additional_domains"] = additional
+		}
 		if state.LeaseID != "" {
 			result["routing_lease_id"] = state.LeaseID
 		}
@@ -156,7 +159,7 @@ func routingBindingFromJob(job *Job) (exactRoutingJobBinding, bool, error) {
 }
 
 func reconcileRoutingRolloutOutcome(ctx context.Context, cfg *ProvisionConfig, job *Job, rolloutErr error) error {
-	if isJobWaitError(rolloutErr) {
+	if isJobWaitError(rolloutErr) || InterruptedByRestart(ctx) {
 		return nil
 	}
 	binding, exact, err := routingBindingFromJob(job)

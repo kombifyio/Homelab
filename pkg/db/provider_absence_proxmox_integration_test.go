@@ -20,10 +20,7 @@ import (
 // decommission could never reach absent. The observation goes through the real
 // recorder and verifier exactly as internal/substrateruntime records it.
 func TestIntegrationProxmoxAbsenceObservationAdmitted(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, _, _ := newForwardBatchDatabase(t, ctx, dsn)

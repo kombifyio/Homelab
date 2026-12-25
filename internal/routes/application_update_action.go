@@ -157,9 +157,40 @@ var applicationUseCases = struct {
 // catalog use case whose alternatives build its module: the slug the CLI
 // takes. A module in no or in several use cases resolves to "".
 func applicationUpdateUseCase(image string) string {
+	slugs, _ := applicationCatalogNames(image)
+	if len(slugs) != 1 {
+		return ""
+	}
+	return slugs[0]
+}
+
+// applicationUpdateName is the name StackKits updates the image's application
+// by, from stackkitcommand.MinApplicationNameRelease on: an added application
+// (a music server next to media) by its own, the main one by its use case.
+func applicationUpdateName(image string) string {
+	slugs, addOn := applicationCatalogNames(image)
+	if len(slugs) != 1 {
+		return ""
+	}
+	return firstNonEmptyString(addOn, slugs[0])
+}
+
+// applicationNaming is how the server names an application of a use case. An
+// older StackKits there knows only the use case.
+func applicationNaming(ctx context.Context, tenantID, workerID string) func(image string) string {
+	node, _ := jobs.ReadNodeStackKitRelease(ctx, tenantID, strings.TrimSpace(workerID))
+	if node.NamesApplications() {
+		return applicationUpdateName
+	}
+	return applicationUpdateUseCase
+}
+
+// applicationCatalogNames are the use cases that build the image's feed
+// application, and its add-on when it is one.
+func applicationCatalogNames(image string) (slugs []string, addOn string) {
 	application, ok := applicationReleasesStatus().Application(image)
 	if !ok {
-		return ""
+		return nil, ""
 	}
 	module := firstNonEmptyString(application.CatalogModule, application.Module)
 	applicationUseCases.Lock()
@@ -169,7 +200,7 @@ func applicationUpdateUseCase(image string) string {
 		// failed read is not cached, so the next request tries again.
 		catalog, err := stackkitrelease.ResolveUseCaseCatalog()
 		if err != nil {
-			return ""
+			return nil, ""
 		}
 		applicationUseCases.catalog, applicationUseCases.slugs, applicationUseCases.loaded = catalog, map[string][]string{}, true
 	}
@@ -178,10 +209,7 @@ func applicationUpdateUseCase(image string) string {
 		slugs = applicationUseCases.catalog.UseCasesForModule(module)
 		applicationUseCases.slugs[module] = slugs
 	}
-	if len(slugs) != 1 {
-		return ""
-	}
-	return slugs[0]
+	return slugs, applicationUseCases.catalog.AddOnForModule(module)
 }
 
 // applicationReleasesStatus is the current verified feed status.
@@ -303,13 +331,15 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	}
 	var admitted applicationUpdateTarget
 	var reason string
+	naming := applicationNaming(e.Request.Context(), tenantID, target.server.WorkerID)
 	if version.guidedDatabase() {
-		admitted, reason = admitDatabaseMove(version, request, h.closingUseCase(e.Request.Context(), *service), databaseComponentRef(*service),
+		admitted, reason = admitDatabaseMove(version, request, h.closingUseCase(e.Request.Context(), *service, naming), databaseComponentRef(*service),
 			h.databaseMoveDispatches(e.Request.Context(), tenantID, stack.ID, target.server.WorkerID, true))
 	} else {
 		admitted, reason = admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"),
 			homeRunsApplicationUpdates(e.Request.Context(), tenantID, target.server.WorkerID, true) &&
 				h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
+		admitted.useCase = naming(stringFromAnyMap(service.Metadata, "image"))
 	}
 	if reason != "" {
 		return applicationUpdateRefusal(e, reason)

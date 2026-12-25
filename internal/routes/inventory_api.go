@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/kombifyio/homelab/api/toolmanifest"
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/preenrollment"
@@ -495,6 +496,9 @@ func authorizeOwnerServerOperate(ctx context.Context, policy InventoryPolicy, se
 	if servers != nil && scope.householdOwnerID == "" {
 		server, err := servers.GetServerRuntime(ctx, scope.tenantID, strings.TrimSpace(serverID))
 		if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+			if errors.Is(err, tenantdb.ErrContextMismatch) {
+				return inventoryStoreError(err)
+			}
 			// An unread owner is neither a denial nor a missing plan.
 			return &inventoryError{status: http.StatusServiceUnavailable, reasonCode: "inventory_store_unavailable", message: "Inventory unavailable", cause: err}
 		}
@@ -563,6 +567,9 @@ func writeInventoryHTTPError(e *httpx.Event, err error) error {
 		return tenantguard.ExecutionRefusal(err)
 	}
 	details := map[string]any{inventoryReasonCodeField: inventoryErr.reasonCode}
+	if inventoryErr.reasonCode == "tenant_context_mismatch" {
+		details["retryable"] = false
+	}
 	switch inventoryErr.status {
 	case http.StatusUnauthorized:
 		return httpx.Error(e, inventoryErr.status, ksapi.ErrCodeUnauthorized, inventoryErr.message, details)
@@ -1092,6 +1099,9 @@ func (a *inventoryApplication) projectServer(server controlplane.ServerRuntime, 
 	if strings.TrimSpace(server.LeaseID) != "" {
 		lease.ID = safeLabel(server.LeaseID, 256)
 		lease.State = safeState(stringFromAnyMap(metadata, "lease_state"), "bound")
+		if lifecycle.State == string(serverregistry.LifecycleDecommissioned) {
+			lease.State = "released" // the server is gone, whatever its last report said
+		}
 	}
 	cleanup := inventoryCleanupFromServer(server, metadata)
 	return inventoryServer{
@@ -1529,6 +1539,17 @@ func inventoryNotFound(reason, message string) *inventoryError {
 }
 
 func inventoryStoreError(err error) *inventoryError {
+	if errors.Is(err, tenantdb.ErrContextMismatch) {
+		// The Edge-signed database context names another subject or
+		// organization than the tenant this read asks for: a refusal of the
+		// caller's reach, never a 5xx store outage.
+		return &inventoryError{
+			status:     http.StatusForbidden,
+			reasonCode: "tenant_context_mismatch",
+			message:    "This request cannot reach the named tenant",
+			cause:      err,
+		}
+	}
 	if errors.Is(err, controlplane.ErrInventoryProjectionPending) {
 		return &inventoryError{status: http.StatusServiceUnavailable, reasonCode: "inventory_projection_pending", message: "Inventory projection is still reconciling", cause: err}
 	}

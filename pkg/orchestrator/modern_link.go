@@ -406,10 +406,7 @@ func (o *Orchestrator) enqueueModernLinkRenewal(ctx context.Context, link contro
 	if err != nil {
 		return "", err
 	}
-	jobID, err := o.createJobRecordForStack(ctx, stack, string(jobs.JobTypeModernLinkRenew), linkRenewalStep)
-	if err != nil {
-		return "", err
-	}
+	jobID := jobs.NewID()
 	job := &jobs.Job{
 		ID: jobID, Type: jobs.JobTypeModernLinkRenew, TargetType: targetTypeStack, TargetID: stack.id, TargetName: stack.name,
 		Payload: map[string]interface{}{
@@ -419,6 +416,11 @@ func (o *Orchestrator) enqueueModernLinkRenewal(ctx context.Context, link contro
 		},
 		MaxAttempts: 1,
 	}
+	jobID, err = o.createJobRecordForStack(ctx, stack, jobID, string(jobs.JobTypeModernLinkRenew), linkRenewalStep, job.Payload, nil)
+	if err != nil {
+		return "", err
+	}
+	job.ID = jobID
 	if err := o.enqueueWithSync(job, stack.tenantID); err != nil {
 		// The pending record must not outlive a failed enqueue: nothing
 		// would ever run it, and it would hold the stack's renewal.

@@ -187,6 +187,7 @@ export function capacityRequestHost(
       },
       ...kitIdentity(config),
     };
+  if (server.mode !== "kombify-cloud") return kitIdentity(config);
   return {};
 }
 

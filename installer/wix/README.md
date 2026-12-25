@@ -2,7 +2,7 @@
 
 The public Windows release contains two WiX v4 MSI and Burn bootstrapper pairs,
 built from the same stage (`Homelab.wxs` with `InstallScope`, platform-o5ul20).
-The Connected edition adds `-Cloud` after `kombify-Homelab`:
+The package with the kombify account adds `-Cloud` after `kombify-Homelab`:
 
 - `kombify-Homelab-Setup.exe` and `kombify-Homelab-x64.msi` are the default
   downloads: a per-user installation below
@@ -20,6 +20,16 @@ The Connected edition adds `-Cloud` after `kombify-Homelab`:
 - `install-windows-client.ps1` and the ZIP remain the portable/development
   path.
 
+Both packages are called "Homelab Runtime". The setup window says under its
+title whether it is the one with the kombify account or the one without, the
+publisher says it in the list of installed apps, and the Start menu entry says
+it only when the other package is already installed.
+
+The setup window is a theme of the WiX standard bootstrapper (`theme/thm.xml`
+and its pictures, texts in `loc/*.wxl`). It has one light look: that
+bootstrapper does not follow the dark mode of Windows. The build makes the
+copies for Arabic (mirrored) and Chinese (its own typeface).
+
 Private Delivery signs the first-party executables before WiX runs, builds
 the MSI alone (`-Part Msi`) and signs it, builds the Burn setup from the signed
 MSI (`-Part Bundle`), then detaches the Burn engine (`wix burn detach`), signs
@@ -36,15 +46,19 @@ that user state. Use `scripts/uninstall-windows-client.ps1 -RemoveState` for an
 explicit state removal.
 
 The per-user MSI adds no firewall rule: a per-user package cannot write the
-machine's firewall policy. In a per-user Standalone installation, the first
+machine's firewall policy. In a per-user installation without an account, the first
 time the person turns on private-LAN enrollment, Windows Defender Firewall asks
 once whether the runtime may accept connections on private networks; allowing
 it needs an administrator's consent, and declining leaves enrollment blocked
 while everything else keeps working. The runtime itself still answers only
-private addresses and the enrollment routes on that port.
+private addresses and the enrollment routes on that port. Windows keeps its
+answer as a firewall rule for `homelab.exe`. A person who removes Homelab
+Runtime is asked once for an administrator's consent to delete that rule;
+declining keeps it, and a quiet removal does not ask.
 
-The all-users Standalone MSI owns one inbound Windows Firewall exception for `TCP/5264`, limited to
-the `Private` profile and `LocalSubnet`. It removes the rule on uninstall. The
+The all-users MSI without an account owns one inbound Windows Firewall exception for `TCP/5264`, limited to
+the `Private` profile and `LocalSubnet`. It removes the rule on uninstall, together with those Windows wrote for
+`homelab.exe`. The
 runtime still keeps the listener closed until the authenticated local user
 explicitly enables private-LAN enrollment in the client; the rule alone does
 not expose a service.

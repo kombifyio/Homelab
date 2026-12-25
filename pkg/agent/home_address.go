@@ -322,6 +322,7 @@ const (
 	homeAddressCoreProject  = "stackkit-basement-core"
 	homeAddressGateService  = "stackkit-server"
 	homeAddressLoginService = "pocketid"
+	homeAddressHubService   = "hub"
 	homeAddressGateRoutes   = "STACKKIT_ACCESS_GATE_ROUTES="
 	homeAddressGateSchema   = "stackkit.access-gate-routes/v1"
 	homeAddressLocalOnly    = "local-only"
@@ -330,6 +331,14 @@ const (
 	homeAddressApplication  = "user"
 	// homeAddressPersonAndDevice: the signed-in person on an enrolled device.
 	homeAddressPersonAndDevice = "human+device"
+	// homeAddressAgent: the Owner's own agents, only at homeAddressAgentPath of
+	// the home's own page.
+	homeAddressAgent     = "agent"
+	homeAddressAgentPath = "/mcp"
+	// homeAddressWorkerPath is where the gate itself answers everybody, for an
+	// application that takes its sign-in from the gate: with a script that only
+	// removes that application's old service worker from the browser.
+	homeAddressWorkerPath = "/sw.js"
 )
 
 var (
@@ -387,7 +396,7 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 	}
 	signIn, hub := strings.ToLower(origin.Hostname()), "base."+domain
 	// The sign-in answers at its own address and at its name in the home.
-	core := map[string]string{signIn: homeAddressLoginService, "id." + domain: homeAddressLoginService, hub: homeAddressGateService}
+	core := map[string]string{signIn: homeAddressLoginService, "id." + domain: homeAddressLoginService, hub: homeAddressHubService}
 	listener, err := homeAddressListener(ctx)
 	if err != nil {
 		return stackkitcommand.HomeAddressReasonNoHome, false
@@ -408,8 +417,10 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 			return notReady, true
 		}
 		// What is more than an application asks for the person and the device
-		// both; a machine's credential alone never reaches it from outside.
-		if entry.Privilege != homeAddressSignIn && entry.Privilege != homeAddressApplication && entry.Authentication != homeAddressPersonAndDevice {
+		// both. The one exception is the home's own address for the Owner's
+		// agents; that it refuses a stranger is tried below.
+		agents := entry.Authentication == homeAddressAgent && entry.Host == hub && entry.Path == homeAddressAgentPath
+		if entry.Privilege != homeAddressSignIn && entry.Privilege != homeAddressApplication && entry.Authentication != homeAddressPersonAndDevice && !agents {
 			return notReady, true
 		}
 		if entry.Exposure != homeAddressPublished {
@@ -418,9 +429,6 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 	}
 	served := false
 	for _, route := range routes {
-		if !slices.ContainsFunc(known, func(entry homeAddressGateRoute) bool { return entry.Host == route.host }) {
-			return notReady, true
-		}
 		if owner := core[route.host]; owner != "" {
 			// Only the sign-in and the home's own page answer at these names; the
 			// gate itself serves its part of both.
@@ -428,9 +436,10 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 				return notReady, true
 			}
 			served = served || route.host == signIn && route.service == homeAddressLoginService
-			continue
-		}
-		if !strings.HasSuffix(route.host, "."+domain) {
+			if route.service != homeAddressHubService {
+				continue
+			}
+		} else if !strings.HasSuffix(route.host, "."+domain) {
 			return notReady, true
 		}
 		if !private[route.host] && slices.ContainsFunc(known, func(entry homeAddressGateRoute) bool {
@@ -440,12 +449,22 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 			// else answers at its name.
 			continue
 		}
+		// A name the table does not have, an application of the Owner's own, is
+		// asked like every other: the gate knows it or refuses it.
 		for _, path := range route.paths {
 			answer, err := homeAddressAsk(ctx, listener, route.host, path)
 			if err != nil {
 				return notReady, false
 			}
-			if !answer.refused() {
+			switch {
+			case answer.refused():
+			case route.service == homeAddressGateService && path == homeAddressWorkerPath && answer.script:
+			case answer.absent() && route.waiting:
+				// The router serves no container that is not healthy, so nobody
+				// gets anywhere at this name; it does not keep the home closed.
+			case answer.absent():
+				return notReady, false
+			default:
 				return notReady, true
 			}
 		}
@@ -458,7 +477,7 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 	if err != nil || page.status != http.StatusOK {
 		return notReady, false
 	}
-	for _, closed := range []struct{ host, path string }{{signIn, homeAddressAdminPage}, {"id." + domain, homeAddressAdminPage}, {hub, "/mcp"}} {
+	for _, closed := range []struct{ host, path string }{{signIn, homeAddressAdminPage}, {"id." + domain, homeAddressAdminPage}, {hub, homeAddressAgentPath}} {
 		answer, err := homeAddressAsk(ctx, listener, closed.host, closed.path)
 		if err != nil {
 			return notReady, false
@@ -543,16 +562,19 @@ func homeAddressListener(ctx context.Context) (string, error) {
 
 // homeAddressRoute is one name the public listener serves. service is the
 // container's service when it belongs to the home's own core, else "".
+// waiting is a container whose health check has not passed yet or fails.
 type homeAddressRoute struct {
 	host    string
 	paths   []string
 	service string
+	waiting bool
 }
 
 // homeAddressGateRoute is one line of the table the running Access Gate decides
 // by (StackKits internal/accessgatetable).
 type homeAddressGateRoute struct {
 	Host           string `json:"host"`
+	Path           string `json:"path"`
 	Exposure       string `json:"exposure"`
 	Privilege      string `json:"privilege"`
 	Authentication string `json:"authentication"`
@@ -574,28 +596,38 @@ func homeAddressRoutes(ctx context.Context) ([]homeAddressRoute, []homeAddressGa
 		if !homeAddressContainerID.MatchString(id) {
 			return nil, nil, errors.New("docker named no container")
 		}
-		output, err := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .Config}}", id).Output() // #nosec G204 -- fixed executable and a validated ID
+		output, err := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .}}", id).Output() // #nosec G204 -- fixed executable and a validated ID
 		if err != nil {
 			return nil, nil, err
 		}
 		var container struct {
-			Labels map[string]string
-			Env    []string
+			Config struct {
+				Labels map[string]string
+				Env    []string
+			}
+			State struct {
+				Health *struct{ Status string }
+			}
 		}
 		if err := json.Unmarshal(output, &container); err != nil {
 			return nil, nil, err
 		}
 		service := ""
-		if container.Labels["com.docker.compose.project"] == homeAddressCoreProject {
-			service = container.Labels["com.docker.compose.service"]
+		if container.Config.Labels["com.docker.compose.project"] == homeAddressCoreProject {
+			service = container.Config.Labels["com.docker.compose.service"]
 		}
-		found, err := homeAddressLabelRoutes(container.Labels, service)
+		found, err := homeAddressLabelRoutes(container.Config.Labels, service)
 		if err != nil {
 			return nil, nil, err
 		}
+		if health := container.State.Health; health != nil && (health.Status == "starting" || health.Status == "unhealthy") {
+			for i := range found {
+				found[i].waiting = true
+			}
+		}
 		routes = append(routes, found...)
 		if service == homeAddressGateService {
-			if known, err = homeAddressGateTable(container.Env); err != nil {
+			if known, err = homeAddressGateTable(container.Config.Env); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -750,14 +782,21 @@ func homeAddressUnwrap(rule string) (string, bool) {
 }
 
 // homeAddressAnswer is what a stranger gets: the status and, when the Access
-// Gate itself refused, its reason.
+// Gate itself refused, its reason. script is a page that is only a script.
 type homeAddressAnswer struct {
 	status int
 	reason string
+	script bool
 }
 
 func (a homeAddressAnswer) refused() bool {
 	return a.reason != "" && a.status >= http.StatusBadRequest && a.status < http.StatusInternalServerError
+}
+
+// absent is an answer nobody behind the gate gave: the router has no route yet,
+// or the gate or what it stands before is not up.
+func (a homeAddressAnswer) absent() bool {
+	return a.reason == "" && (a.status == http.StatusNotFound || a.status >= http.StatusInternalServerError)
 }
 
 // homeAddressAsk opens one page of host as a stranger would, without any
@@ -780,7 +819,8 @@ func homeAddressAsk(ctx context.Context, listener, host, path string) (homeAddre
 		return homeAddressAnswer{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer := homeAddressAnswer{status: response.StatusCode}
+	answer := homeAddressAnswer{status: response.StatusCode,
+		script: response.StatusCode == http.StatusOK && strings.HasPrefix(response.Header.Get("Content-Type"), "text/javascript")}
 	var refusal struct {
 		Code   string `json:"error_code"`
 		Reason string `json:"reason_code"`

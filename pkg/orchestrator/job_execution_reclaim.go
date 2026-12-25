@@ -69,8 +69,9 @@ type JobExecutionReclaimConfig struct {
 	RecordStats  func(JobExecutionReclaimStats)
 }
 
-// JobExecutionReclaimer terminalizes durable job rows whose owning process is
-// provably gone and releases the per-stack execution claim they were holding.
+// JobExecutionReclaimer settles durable job rows whose owning process is
+// provably gone: it goes on with a job that can be replayed, and ends the others
+// and releases the per-stack execution claim they were holding.
 //
 // Without it a job row left 'running' by an OOM kill or a process restart is an
 // impossible state that nothing can clear: controlplane.StartJob refuses a
@@ -281,12 +282,13 @@ const (
 	reclaimOutcomeConflict
 )
 
-// reclaimOne terminalizes exactly one orphaned execution.
+// reclaimOne settles exactly one orphaned execution. A job that can go on does
+// (resumeInterruptedJob).
 //
-// The transition is always running -> failed. A reclaim can never report
-// success, never re-dispatch, and never touch a provider operation: an
-// execution whose outcome nobody observed is recorded as unresolved and stays
-// in the operator-resolution path that owns it.
+// For every other one the transition is running -> failed. It never reports
+// success and never touches a provider operation: an execution whose outcome
+// nobody observed is recorded as unresolved and stays in the
+// operator-resolution path that owns it.
 func (r *JobExecutionReclaimer) reclaimOne(
 	ctx context.Context,
 	lease controlplane.JobExecutionLease,
@@ -324,6 +326,9 @@ func (r *JobExecutionReclaimer) reclaimOne(
 			return reclaimOutcomeNone, fmt.Errorf("rehydrate orphaned provider wait %s: %w", lease.JobID, err)
 		}
 		return reclaimOutcomeLeftToResume, nil
+	}
+	if outcome, handled, err := r.resumeInterruptedJob(ctx, lease, now); handled || err != nil {
+		return outcome, err
 	}
 
 	reasonCode := JobReclaimReasonProcessRestart
@@ -415,6 +420,9 @@ func (r *JobExecutionReclaimer) reclaimOne(
 	// A hard-stopped move or unwind job tells its owner after the committed
 	// reclaim (APPLICATION-MOVE-UNWIND.md, section 11); nothing else would.
 	if err := r.orch.emitReclaimedApplicationMoveNotice(ctx, r.store, lease); err != nil {
+		return reclaimOutcomeReclaimed, fmt.Errorf("reclaimed job %s: %w", lease.JobID, err)
+	}
+	if err := r.orch.tellReclaimedHomeReturn(ctx, r.store, lease); err != nil {
 		return reclaimOutcomeReclaimed, fmt.Errorf("reclaimed job %s: %w", lease.JobID, err)
 	}
 	return reclaimOutcomeReclaimed, nil

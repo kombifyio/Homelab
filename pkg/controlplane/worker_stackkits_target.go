@@ -31,11 +31,12 @@ const (
 // own CLI can finish `stackkit upgrade` on every home. Empty means there is
 // none, and every update is on hold: the pull request that pins that release
 // names it here and thereby offers updates again. A CLI before v0.67.18 ends
-// each archive download after 30 seconds, and every CLI up to v0.69.11 ends the
-// whole upgrade after 15 minutes, which can leave a home partly applied
-// (kombify-StackKits-qa4u). A node below this release installs the target CLI
+// each archive download after 30 seconds, every CLI up to v0.69.11 ends the
+// whole upgrade after 15 minutes (kombify-StackKits-qa4u), and every CLI up to
+// v0.70.14 fails with stale Guard operations digest after Guard self-updates
+// (platform-7rni.10.99.3). A node below this release installs the target CLI
 // first.
-const UpgradeCapableStackKitsRelease = "v0.70.2"
+const UpgradeCapableStackKitsRelease = "v0.70.16"
 
 // StackKitsUpdatesOnHold takes the StackKits update of every deployed node off:
 // it is not offered, not started automatically and refused at dispatch.

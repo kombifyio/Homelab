@@ -26,6 +26,7 @@ var lifecycleOperationRules = map[string]lifecycleOperationRule{
 	StackKitLifecycleUpgrade:              validateUpgradeRequest,
 	StackKitLifecycleRemove:               validateRemoveRequest,
 	StackKitLifecycleHomeTakeover:         validateHomeTakeoverRequest,
+	StackKitLifecycleHomeReach:            validateHomeReachRequest,
 	StackKitLifecycleMonitoringReconcile:  validateMonitoringReconcileRequest,
 	StackKitLifecyclePaperworkMove:        validatePaperworkMoveRequest,
 	StackKitLifecyclePublicTLSRepair:      validatePublicTLSRepairRequest,

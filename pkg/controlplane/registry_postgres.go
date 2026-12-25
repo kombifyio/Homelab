@@ -192,13 +192,15 @@ func (s *PostgresStore) ListNodesByStack(ctx context.Context, tenantID, stackID 
 // ListNodesByTenant is ListNodesByStack for every stack of the tenant in one
 // transaction.
 func (s *PostgresStore) ListNodesByTenant(ctx context.Context, tenantID string) ([]Node, error) {
-	return queryTenantRows(ctx, s, tenantID, `
-		SELECT `+nodeColumns+`
+	return queryTenantRows(ctx, s, tenantID, nodesByTenantSQL, scanNode)
+}
+
+const nodesByTenantSQL = `
+		SELECT ` + nodeColumns + `
 		FROM nodes
 		WHERE tenant_id = $1
 		ORDER BY created_at ASC, id ASC
-	`, scanNode)
-}
+	`
 
 func (s *PostgresStore) ListServicesByStack(ctx context.Context, tenantID, stackID string) ([]Service, error) {
 	return queryTenantRows(ctx, s, tenantID, `

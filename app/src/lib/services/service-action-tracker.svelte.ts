@@ -641,6 +641,8 @@ export class ServiceActionTracker {
     try {
       const page = await getManagedServiceLogs(serviceId, { cursor });
       if (!this.#active) return;
+      if (page.status === "failed")
+        throw new Error(tr("ui.services.serviceLogsCouldNotBe"));
       this.logs = {
         ...this.logs,
         [serviceId]: {

@@ -511,6 +511,33 @@ func (catalog UseCaseCatalog) UseCasesForModule(moduleID string) []string {
 	return slugs
 }
 
+// AddOnForModule is the add-on application the catalog module id builds, "" for
+// a main application, an unknown module, or one that builds several add-ons.
+func (catalog UseCaseCatalog) AddOnForModule(moduleID string) string {
+	found := ""
+	for _, useCase := range catalog.UseCases {
+		for _, alternative := range useCase.Alternatives {
+			if alternative.builds(moduleID) {
+				return ""
+			}
+		}
+		for _, addOn := range useCase.AddOns {
+			if !slices.ContainsFunc(addOn.Alternatives, func(a UseCaseAlternative) bool { return a.builds(moduleID) }) {
+				continue
+			}
+			if found != "" && found != addOn.ID {
+				return ""
+			}
+			found = addOn.ID
+		}
+	}
+	return found
+}
+
+func (alternative UseCaseAlternative) builds(moduleID string) bool {
+	return moduleID != "" && slices.ContainsFunc(alternative.Modules, func(m UseCaseModule) bool { return m.ID == moduleID })
+}
+
 // ModuleCloudEligible reports whether every catalog entry of moduleID is
 // declared Cloud-eligible. An unknown or empty module is not eligible.
 func (catalog UseCaseCatalog) ModuleCloudEligible(moduleID string) bool {
