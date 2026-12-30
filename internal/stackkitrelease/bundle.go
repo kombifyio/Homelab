@@ -160,13 +160,15 @@ func resolveLinuxRuntimeBundleReader(bundlePath string, input io.Reader, admit f
 		useCases = &decoded
 	}
 	return Release{
-		useCaseCatalog:     useCases,
-		advancedOperations: catalog,
-		verifyExpectedPlan: binary.verifyExpectedPlan,
-		restartOwnerStop:   binary.restartOwnerStop,
-		rilPrimitiveHashes: binary.rilPrimitiveHashes,
-		binaryPath:         linuxRuntimeBinaryPath,
-		receiptPath:        bundlePath,
+		useCaseCatalog:      useCases,
+		advancedOperations:  catalog,
+		verifyExpectedPlan:  binary.verifyExpectedPlan,
+		restartOwnerStop:    binary.restartOwnerStop,
+		candidateValidation: binary.candidateValidation,
+		confirmAccess:       binary.confirmAccess,
+		rilPrimitiveHashes:  binary.rilPrimitiveHashes,
+		binaryPath:          linuxRuntimeBinaryPath,
+		receiptPath:         bundlePath,
 		receipt: Receipt{
 			Candidate:     pin.Candidate,
 			SchemaVersion: pin.SchemaVersion,

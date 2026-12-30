@@ -13,6 +13,7 @@ import {
   cloneDefaultServerProvisioning,
   cloneStandardBundleDefaults,
   type CanonicalUseCaseGoalKey,
+  type PlannedUseCaseGoalKey,
   type IonosDatacenterValue,
   type RegistryNodeRoleValue,
   type ServerProvisioningModeValue,
@@ -298,24 +299,27 @@ export interface SubstrateGuestConfig {
   accelerator?: SubstrateAccelerator;
 }
 
+/** The same check drives admission and the field shown on a blocked attempt. */
+export function invalidSubstrateGuestField(guest: SubstrateGuestConfig | undefined) {
+  if (!guest?.serverId.trim()) return "serverId";
+  if (!guest.storage.trim()) return "storage";
+  if (!guest.bridge.trim()) return "bridge";
+  if (guest.profileId !== "ubuntu-26.04" && guest.profileId !== "ubuntu-24.04")
+    return "serverId";
+  if (!Number.isInteger(guest.cpu) || guest.cpu < 2) return "cpu";
+  if (!Number.isInteger(guest.memoryMiB) || guest.memoryMiB < 2048)
+    return "memoryMiB";
+  if (!Number.isInteger(guest.diskGiB) || guest.diskGiB < 32)
+    return "diskGiB";
+  if (guest.requiresAccelerator && !guest.accelerator?.address)
+    return "accelerator";
+  return undefined;
+}
+
 export function isValidSubstrateGuest(
   guest: SubstrateGuestConfig | undefined,
 ): boolean {
-  return Boolean(
-    guest &&
-    guest.serverId.trim() &&
-    guest.storage.trim() &&
-    guest.bridge.trim() &&
-    (guest.profileId === "ubuntu-26.04" ||
-      guest.profileId === "ubuntu-24.04") &&
-    Number.isInteger(guest.cpu) &&
-    guest.cpu >= 2 &&
-    Number.isInteger(guest.memoryMiB) &&
-    guest.memoryMiB >= 2048 &&
-    Number.isInteger(guest.diskGiB) &&
-    guest.diskGiB >= 32 &&
-    (!guest.requiresAccelerator || Boolean(guest.accelerator?.address)),
-  );
+  return invalidSubstrateGuestField(guest) === undefined;
 }
 
 export function isManagedServerMode(mode: ServerMode): boolean {
@@ -365,7 +369,7 @@ export interface AudienceConfig {
  */
 export type GoalsConfig = Record<CanonicalUseCaseGoalKey, boolean> & {
   everything: boolean;
-};
+} & Partial<Record<PlannedUseCaseGoalKey, boolean>>;
 
 export function selectedUseCasesFromGoals(
   goals: Partial<GoalsConfig> | undefined,
@@ -409,7 +413,11 @@ export interface StackConfig {
       import("./creationTemplates.js").CreationTemplateId,
       {
         added: import("./standardBundle.js").GoalConfigKey[];
-        skipped?: import("./creationGoals.js").CreationGoalId[];
+        /**
+         * The last catalog's list of possible wishes. A restored draft
+         * reconciles it on load. The server verifies each new request.
+         */
+        allowedExpansion?: string[];
       }
     >
   >;
@@ -433,6 +441,11 @@ export interface StackConfig {
    * use case inherits the stack default.
    */
   workloadBootstrapLevels?: Record<string, WorkloadBootstrapLevel>;
+  /**
+   * The language and time zone the review showed for the home. Set when the
+   * answers are handed on; absent for a home that has its own.
+   */
+  region?: import("./home-region.js").HomeRegion;
   services: ServicesConfig;
 
   // Access & Network

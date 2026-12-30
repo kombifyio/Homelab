@@ -1,0 +1,277 @@
+/* Compact, illustrated answers inside the existing shared guide. The same
+   controls and fieldset serve the preview and an editable wizard draft. */
+.goal-card .setup-guidance {
+  min-width: 0;
+  position: relative;
+}
+.goal-card .setup-guidance .explain-choices {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  display: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-control, 10px);
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.goal-card .setup-guidance .explain-choices:is(:hover, [aria-expanded="true"]) {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--primary) 12%, var(--card));
+}
+.goal-card .setup-guidance .explain-choices:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* Hide only optional copy. A refusal, a risk, a pending wish and the
+   essential context above the choices stay in the person's reading order. */
+.goal-card .setup-guidance:has([data-optional]) .explain-choices {
+  display: grid;
+}
+.goal-card .setup-guidance:has([data-optional]) .kf-uc-setup-rail {
+  padding-inline-end: 36px;
+}
+.goal-card
+  .setup-guidance:not(.explain)
+  .kf-uc-setup-choice:has([data-optional])
+  small:not(.kf-uc-setup-reason) {
+  display: none;
+}
+.goal-card .setup-guidance .kf-uc-setup-dot {
+  font-size: 0.75rem;
+  min-height: 32px;
+}
+.goal-card .setup-guidance .kf-uc-setup-help {
+  margin-top: 3px;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.goal-card .setup-guidance .kf-uc-setup-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice {
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+  padding: 9px 10px;
+  padding-inline-end: 34px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 10px);
+  box-shadow: none;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice:not([data-disabled]):hover {
+  background: color-mix(in oklab, var(--primary) 4%, var(--card));
+  border-color: color-mix(in oklab, var(--primary) 60%, var(--border));
+}
+.goal-card .setup-guidance .kf-uc-setup-choice[data-on="true"] {
+  border-color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 7%, var(--card));
+  box-shadow: inset 0 0 0 0.5px var(--primary);
+}
+.goal-card .setup-guidance .kf-uc-setup-choice:has(input:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice input {
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+  appearance: auto;
+  accent-color: var(--primary);
+  height: 17px;
+  width: 17px;
+  margin: 0;
+  opacity: 1;
+  cursor: inherit;
+  pointer-events: auto;
+}
+.goal-card[data-card-id]
+  .setup-guidance
+  .kf-uc-setup-choices
+  .kf-uc-setup-choice
+  .kf-uc-setup-choice-mark {
+  width: clamp(54px, 11cqi, 72px);
+  height: auto;
+  aspect-ratio: 3 / 2;
+  color: var(--foreground);
+  background: transparent;
+  border-radius: 0;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice-copy {
+  gap: 4px;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+/* Under a pair of titles the explanation gets the whole card width. */
+.goal-card
+  .setup-guidance
+  .kf-uc-setup-choices:not(:has(> :nth-child(3)))
+  .kf-uc-setup-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  gap: 4px 8px;
+  padding-inline-end: 10px;
+}
+.goal-card
+  .setup-guidance
+  .kf-uc-setup-choices:not(:has(> :nth-child(3)))
+  .kf-uc-setup-choice-copy {
+  display: contents;
+}
+.goal-card
+  .setup-guidance
+  .kf-uc-setup-choices:not(:has(> :nth-child(3)))
+  .kf-uc-setup-choice-head {
+  padding-inline-end: 22px;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice small {
+  grid-column: 1 / -1;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice-head {
+  gap: 3px 6px;
+  font-size: 0.875rem;
+  line-height: 1.3;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice-head strong {
+  font-weight: 650;
+}
+.goal-card .setup-guidance .kf-uc-setup-choice small {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.goal-card .setup-guidance .kf-uc-setup-chip,
+.goal-card
+  .setup-guidance
+  .kf-uc-setup-choice:has([data-kubi])
+  .kf-uc-setup-choice-head::after {
+  padding: 1px 5px;
+  font-size: 0.6875rem;
+  letter-spacing: 0;
+  line-height: 1.4;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.goal-card
+  .setup-guidance
+  .kf-uc-setup-choice:has([data-kubi])
+  .kf-uc-setup-choice-head::after {
+  content: "Kubi";
+  border-radius: 999px;
+  font-weight: 650;
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.goal-card .setup-guidance .kf-uc-fs-mark {
+  display: grid;
+  place-items: center;
+  width: 86%;
+  height: 88%;
+  background: color-mix(in oklab, var(--primary) 16%, var(--card));
+  border-radius: 54% 46% 52% 48%;
+}
+.goal-card .setup-guidance .kf-uc-fs-mark svg {
+  width: 26px;
+  height: 26px;
+}
+/* Three alternatives in one row. Five read as one row on wide cards,
+   or three over two on laptop layouts, including the photo starters. */
+@container goal-card (min-width: 30rem) {
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(3):last-child),
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(5):last-child),
+  .goal-template-row:has(> :nth-child(5):last-child) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:is(
+      :has(> :nth-child(3):last-child),
+      :has(> :nth-child(5):last-child)
+    )
+    > *,
+  .goal-template-row:has(> :nth-child(5):last-child) > * {
+    grid-column: span 2;
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(5):last-child)
+    > :nth-last-child(-n + 2),
+  .goal-template-row:has(> :nth-child(5):last-child) > :nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(3))
+    .kf-uc-setup-choice {
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 7px 8px 9px;
+    text-align: center;
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(3))
+    .kf-uc-setup-choice-head {
+    justify-content: center;
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(3))
+    .kf-uc-setup-choice-mark {
+    width: clamp(54px, 10cqi, 66px);
+  }
+}
+@container goal-card (min-width: 41rem) {
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(4):last-child) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@container goal-card (min-width: 46rem) {
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(5):last-child),
+  .goal-template-row:has(> :nth-child(5):last-child) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .goal-card
+    .setup-guidance
+    .kf-uc-setup-choices:has(> :nth-child(5):last-child)
+    > :nth-child(n),
+  .goal-template-row:has(> :nth-child(5):last-child) > :nth-child(n) {
+    grid-column: auto;
+  }
+}
+@media (pointer: coarse) {
+  .goal-card .setup-guidance .kf-uc-setup-dot,
+  .goal-card .setup-guidance .kf-uc-setup-link {
+    min-height: 44px;
+  }
+  .goal-card .setup-guidance .explain-choices {
+    width: 44px;
+    height: 44px;
+  }
+  .goal-card .setup-guidance:has([data-optional]) .kf-uc-setup-rail {
+    padding-inline-end: 48px;
+  }
+}
+@media (forced-colors: active) {
+  .goal-card .setup-guidance .kf-uc-setup-choice[data-on="true"] {
+    border-color: Highlight;
+  }
+}

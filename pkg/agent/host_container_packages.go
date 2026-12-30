@@ -16,6 +16,7 @@ import (
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/containerpackages"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -23,8 +24,8 @@ import (
 // (`docker cp <id>:<constant path> -`, the engine's archive API: nothing runs
 // inside the container, and a symbolic link is copied as a link, never
 // followed; /etc/os-release falls back to /usr/lib/os-release) and parses them here. Before it copies anything
-// it admits the container on this node: running, the Compose project of a
-// stacked own application in the node's StackKits custody, and the owner chose
+// it admits the container on this node: running, the Compose project of an own
+// application in the node's StackKits custody, and the owner chose
 // security observability for that application.
 const (
 	containerPackagesCopyLimit   = 16 << 20
@@ -42,7 +43,7 @@ const (
 	ownApplicationComposePrefix  = "stackkit-own-"
 	composeProjectLabel          = "com.docker.compose.project"
 	ownApplicationRemovedState   = "removed"
-	containerPackagesRefusalHint = "only a running container of a stacked own application whose owner chose security observability is read"
+	containerPackagesRefusalHint = "only a running container of an own application whose owner chose security observability is read"
 )
 
 type containerPackagesInspect struct {
@@ -64,10 +65,7 @@ type ownApplicationCustody struct {
 		State  string `json:"state"`
 		Bundle struct {
 			Application struct {
-				Name        string `json:"name"`
-				AdoptedFrom *struct {
-					ContainerID string `json:"containerId"`
-				} `json:"adoptedFrom"`
+				Name               string `json:"name"`
 				IntegrationOptions *struct {
 					SecurityObservability bool `json:"securityObservability"`
 				} `json:"integrationOptions"`
@@ -110,8 +108,8 @@ func readContainerPackages(ctx context.Context, command *agentpb.StackKitCommand
 }
 
 // admitStackedOwnApplication accepts a Compose project only when it is exactly
-// stackkit-own-<name>-<nodeRef> of a stacked (adopted), not removed own
-// application whose owner chose security observability.
+// stackkit-own-<name>-<nodeRef> of an own application, adopted or created and
+// not removed, whose owner chose security observability in its signed document.
 func admitStackedOwnApplication(workspace, project string) error {
 	if workspace == "" {
 		return &hostOperationRefusal{code: hostCodeWorkspaceMissing, message: "this node has no StackKits workspace"}
@@ -129,7 +127,7 @@ func admitStackedOwnApplication(workspace, project string) error {
 			project != ownApplicationComposePrefix+name+"-"+record.Bundle.Installation.NodeRef {
 			continue
 		}
-		if record.State == ownApplicationRemovedState || app.AdoptedFrom == nil {
+		if record.State == ownApplicationRemovedState {
 			return &hostOperationRefusal{code: hostCodeContainerNotStacked, message: containerPackagesRefusalHint}
 		}
 		if app.IntegrationOptions == nil || !app.IntegrationOptions.SecurityObservability {
@@ -285,6 +283,9 @@ func copyFromContainer(ctx context.Context, id, source string) ([][]byte, bool, 
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		return nil, false, false, errors.New("docker is not available on this node")
+	}
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return nil, false, false, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, containerPackagesCopyTimeout)
 	defer cancel()

@@ -33,6 +33,11 @@ const (
 	// address, or that switch did not finish.
 	ReasonHomeReachOpen   = "home_reach_open"
 	HomeReachOpenGuidance = "Wait until the switch is done, or finish it or take it back on the server page; then repeat this change."
+
+	// ReasonRolledBackSetupUndecided: a rollback undid a change that the saved
+	// setup still contains.
+	ReasonRolledBackSetupUndecided   = "rolled_back_setup_undecided"
+	RolledBackSetupUndecidedGuidance = "The owner confirms the saved setup on the server page, or runs the rollback again to take it back; then repeat this change."
 )
 
 // ExecutionRefusal preserves the existing structured403 response for central
@@ -52,6 +57,11 @@ func ExecutionRefusal(err error) *httpx.APIError {
 	if errors.Is(err, controlplane.ErrHomeReachOpen) {
 		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This home's address is changing, so nothing else changes until that is finished or taken back", map[string]any{
 			"reason_code": ReasonHomeReachOpen, "retryable": true, "guidance": HomeReachOpenGuidance,
+		})
+	}
+	if errors.Is(err, controlplane.ErrRolledBackSetupUndecided) {
+		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "A rollback undid a change that this home's saved setup still contains, so nothing applies that setup until the owner confirms it", map[string]any{
+			"reason_code": ReasonRolledBackSetupUndecided, "retryable": false, "guidance": RolledBackSetupUndecidedGuidance,
 		})
 	}
 	if !errors.Is(err, releasechannel.ErrTenantNotOwned) {

@@ -20,6 +20,7 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -152,6 +153,7 @@ func (runtime orchestratorWizardIdentityRuntime) InviteHouseholdMember(ctx conte
 		Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE, OwnerApproved: request.OwnerApproved,
 		HouseholdUsername: request.Username, HouseholdEmail: request.Email, HouseholdDisplayName: request.DisplayName,
 		HouseholdApps: request.Apps, HouseholdAppsSet: true,
+		HouseholdApproveExpiredReissue: request.ApproveExpiredReissue,
 	})
 	if err != nil {
 		return WizardHouseholdInvitation{}, err
@@ -278,7 +280,8 @@ type WizardHouseholdMember struct {
 }
 
 type WizardHouseholdInvitationRequest struct {
-	Apps []string
+	ApproveExpiredReissue bool
+	Apps                  []string
 	WizardIdentityRuntimeRequest
 	ClientRef     string
 	Username      string
@@ -303,12 +306,13 @@ type ownerActivationRequest struct {
 }
 
 type householdInvitationBody struct {
-	Apps          []string `json:"apps"`
-	ClientRef     string   `json:"client_ref"`
-	Username      string   `json:"username"`
-	Email         string   `json:"email"`
-	DisplayName   string   `json:"display_name,omitempty"`
-	OwnerApproved bool     `json:"owner_approved"`
+	ApproveExpiredReissue bool     `json:"approve_expired_reissue,omitempty"`
+	Apps                  []string `json:"apps"`
+	ClientRef             string   `json:"client_ref"`
+	Username              string   `json:"username"`
+	Email                 string   `json:"email"`
+	DisplayName           string   `json:"display_name,omitempty"`
+	OwnerApproved         bool     `json:"owner_approved"`
 }
 
 func (h wizardRunHandlers) getStackIdentity(e *httpx.Event) error {
@@ -522,7 +526,7 @@ func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	}
 	invitation, err := h.cfg.IdentityRuntime.InviteHouseholdMember(ctx, WizardHouseholdInvitationRequest{
 		WizardIdentityRuntimeRequest: request, ClientRef: body.ClientRef, Username: body.Username,
-		Email: body.Email, DisplayName: body.DisplayName, OwnerApproved: true, Apps: body.Apps,
+		Email: body.Email, DisplayName: body.DisplayName, OwnerApproved: true, Apps: body.Apps, ApproveExpiredReissue: body.ApproveExpiredReissue,
 	})
 	if err != nil {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Household invitation failed", map[string]any{"reason_code": "household_invitation_failed", "retryable": true})
@@ -589,7 +593,13 @@ func (h wizardRunHandlers) identityResponse(ctx context.Context, request WizardI
 			}
 		}
 	}
-	return map[string]any{"owner": ownerActivationWire(owner, false), "household": household}
+	wire := ownerActivationWire(owner, false)
+	if stack != nil && stack.DeletedAt == nil && owner.Status == "active" && wire["hub_url"] == nil {
+		if hub, pin, ok := guardreach.KeyBoundEnrollment(stack.Config, owner.Origin, owner.CompanionAddress); ok {
+			writeOwnerDeviceLinks(wire, hub, pin)
+		}
+	}
+	return map[string]any{"owner": wire, "household": household}
 }
 
 func householdIntentFromHomelab(homelab *controlplane.Homelab) specv2.HouseholdIntent {
@@ -628,8 +638,12 @@ func ownerDeviceLinks(value WizardOwnerActivation, out map[string]any) {
 	if !ok || address != base || len(fingerprint) != 43 || err != nil || len(decoded) != 32 {
 		return
 	}
+	writeOwnerDeviceLinks(out, base, fingerprint)
+}
+
+func writeOwnerDeviceLinks(out map[string]any, base, fingerprint string) {
 	out["hub_url"] = base + "/device/"
-	out["companion_link"] = "https://kombify.io/app/homelab/enroll#address=" + url.QueryEscape(value.CompanionAddress)
+	out["companion_link"] = "https://kombify.io/app/homelab/enroll#address=" + url.QueryEscape(base+"#okf="+fingerprint)
 	out["owner_key_fingerprint"] = fingerprint
 }
 

@@ -359,6 +359,45 @@ export function heldByOwnHome(
   );
 }
 
+export interface CanonicalGuardMessage {
+  id: string;
+  params?: Record<string, string | number>;
+}
+
+export interface CanonicalGuardFact {
+  key:
+    | "bound"
+    | "connected"
+    | "operations"
+    | "configuration"
+    | "updated"
+    | "recoverable"
+    | "reachable";
+  state: "ok" | "attention" | "unknown";
+  reduced: boolean;
+  observed_at?: string;
+  expires_at?: string;
+  reason: CanonicalGuardMessage;
+  next?: CanonicalGuardMessage;
+  details: CanonicalGuardMessage[];
+}
+
+/**
+ * Canonical 7-fact Guard readiness verdict persisted/evaluated by the backend
+ * (GUARD-RELIABILITY-SECURITY-TARGET.md §5.1). The UI renders this directly
+ * without client-side state derivation.
+ */
+export interface CanonicalGuardReadiness {
+  evaluated_at: string;
+  facts: CanonicalGuardFact[];
+  ok_count: number;
+  attention_count: number;
+  unknown_count: number;
+  ready: boolean;
+  overall: "ready" | "attention" | "unverified";
+  notices?: CanonicalGuardMessage[];
+}
+
 export interface CanonicalServer {
   node_role?: string;
   id: string;
@@ -398,6 +437,7 @@ export interface CanonicalServer {
   recovery?: CanonicalServerRecovery;
   updates?: CanonicalServerUpdates;
   capabilities?: CanonicalServerCapabilities;
+  guard_readiness?: CanonicalGuardReadiness;
   created_at: string;
   updated_at: string;
 }
@@ -424,10 +464,10 @@ export type LegacyServerStateName =
  * The canonical read model publishes connection and health as two orthogonal
  * dimensions. Views that still speak the single-valued legacy vocabulary
  * collapse them HERE, from persisted state, instead of asking a legacy route to
- * do it. The mapping is copied verbatim from the Go doc comment and pinned by
- * `registry.test.ts`; changing one side without the other is a contract break.
+ * do it. The mapping is copied verbatim from the Go doc comment; changing one
+ * side without the other is a contract break.
  */
-export function legacyServerState(
+function legacyServerState(
   connection: string | undefined,
   health: string | undefined,
 ): LegacyServerStateName {

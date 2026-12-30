@@ -36,6 +36,7 @@
     value: string;
     onchange: (itemId: string, name?: string) => void;
     id: string;
+    errorId?: string;
     disabled?: boolean;
     /** The server the access is for: items for other hosts are not offered. */
     host?: string;
@@ -54,6 +55,7 @@
     value,
     onchange,
     id,
+    errorId,
     disabled = false,
     host = "",
     method,
@@ -178,6 +180,8 @@
       {id}
       class="kw-input"
       data-testid="wallet-access-select"
+      aria-invalid={errorId ? "true" : undefined}
+      aria-describedby={errorId}
       disabled={disabled || loadState !== "ready" || allowing}
       {value}
       onchange={(event) => void choose(event.currentTarget.value)}

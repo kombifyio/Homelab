@@ -274,7 +274,7 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 	}
 	if err != nil {
 		details := map[string]any{"reason": err.Error()}
-		if errors.Is(err, jobs.ErrNativeMoveCommandChannelUnfenced) {
+		if errors.Is(err, jobs.ErrNativeMoveCommandChannelUnfenced) || errors.Is(err, jobs.ErrRelocationCommandChannelUnfenced) {
 			// Refused before a job exists (APPLICATION-MOVE-UNWIND.md, section 5.3).
 			details["reason_code"] = jobs.NativeMoveCommandChannelReasonCode
 		}

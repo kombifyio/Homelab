@@ -7,8 +7,11 @@ import { browser } from "$app/env";
  *
  * Auth state and embedded-session renewal are client-owned, so prerendered
  * requests pass through and client hydration performs the redirect.
+ *
+ * Sign-in comes back to the page that was asked for. Its address is read only
+ * then: a guard that always read it would run again on every query change.
  */
-export async function protectedLoad() {
+export async function protectedLoad(event?: { url: URL }) {
   if (browser) {
     const { initAuth, isAuthenticated, sessionCheckUnconfirmed } =
       await import("#lib/stores/auth.svelte.js");
@@ -24,7 +27,7 @@ export async function protectedLoad() {
       if (sessionCheckUnconfirmed()) return {};
       const { resolveUnauthenticatedEntry } =
         await import("#lib/auth/unauthenticated-redirect.js");
-      throw redirect(302, resolveUnauthenticatedEntry());
+      throw redirect(302, resolveUnauthenticatedEntry(event?.url));
     }
   }
   return {};

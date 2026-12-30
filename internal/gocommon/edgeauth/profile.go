@@ -171,6 +171,7 @@ func SignProfileHeaders(input ProfileSignInput) (http.Header, error) {
 // It authenticates the identity through the generic verifier, which does not
 // support v6. A v6-capable origin must verify identity first, then validate the
 // separate profile HMAC with BuildProfileSignaturePayload and the shared codec.
+// It verifies headers only, like VerifyDecisionHeadersWithKeys.
 func VerifyProfileHeaders(r *http.Request, cfg ProfileVerifyConfig) (dataprofile.Profile, ProfileBinding, error) {
 	cfg.PrimarySecret = resolveEnv(cfg.PrimarySecret, "EDGE_PROFILE_SECRET")
 	cfg.NextSecret = resolveEnv(cfg.NextSecret, "EDGE_PROFILE_SECRET_NEXT")

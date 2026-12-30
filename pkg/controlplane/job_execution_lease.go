@@ -31,6 +31,18 @@ var processExecutionOwnerID = uuid.NewString()
 // log it and so the reclaimer can recognise its own executions.
 func ProcessExecutionOwnerID() string { return processExecutionOwnerID }
 
+// newExecutionClaimID names one claim of this process. A process can lose a
+// claim and take the same job again, so the process identity alone would let
+// the end of the first claim act on the second.
+func newExecutionClaimID() string { return processExecutionOwnerID + "/" + uuid.NewString() }
+
+// ExecutionOwnedByThisProcess reports an execution that this process holds,
+// under its own identity or under one of its claims.
+func ExecutionOwnedByThisProcess(ownerID string) bool {
+	process, _, _ := strings.Cut(strings.TrimSpace(ownerID), "/")
+	return process == processExecutionOwnerID
+}
+
 // JobExecutionLease is the secret-free view of one leased running execution.
 // It is deliberately narrower than Job: the reclaim scan needs identity, the
 // lease fence and the durable receipt that classifies recoverability, and

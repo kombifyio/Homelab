@@ -189,6 +189,13 @@ func (m *Manifest) validateShape() error {
 			!digestPattern.MatchString(artifact.SHA256) || artifact.Size <= 0 {
 			return fmt.Errorf("release manifest artifact %q is invalid or duplicated", key)
 		}
+		if m.BuildProvenance != nil && artifact.OS == "linux" && (artifact.Arch == "amd64" || artifact.Arch == "arm64") {
+			name := fmt.Sprintf("homelab-%s-%s", artifact.OS, artifact.Arch)
+			subject, ok := m.BuildProvenance.Subjects[name]
+			if !ok || subject.SHA256 != artifact.SHA256 || subject.Size != artifact.Size {
+				return fmt.Errorf("release manifest artifact %q differs from signed build provenance", key)
+			}
+		}
 		seen[key] = true
 	}
 	if m.StackKits != nil {

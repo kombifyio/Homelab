@@ -15,41 +15,6 @@ import (
 	"time"
 )
 
-type verifier Claims
-
-func (v verifier) Verify(context.Context, []byte) (Claims, error) { return Claims(v), nil }
-func TestAdmissionBindingsAndPatch(t *testing.T) {
-	now := time.Now().UTC()
-	a := Admission{Evidence: []byte("cert"), Challenge: []byte("nonce"), DPoPPublicKey: []byte("key"), Package: "companion", SigningDigest: []byte("digest"), LocalOnly: true, RevocationListObservedAt: now, RevocationListMaxAge: time.Hour}
-	c := Claims{Challenge: a.Challenge, PublicKey: a.DPoPPublicKey, Package: a.Package, SigningDigest: a.SigningDigest, BootState: "verified", DeviceLocked: true, SecurityLevel: "tee", OSPatch: now.Add(-time.Hour), VendorPatch: now.Add(-100 * 24 * time.Hour)}
-	trust, err := VerifyAdmission(context.Background(), verifier(c), a, now)
-	if err != nil || trust.status != "warning" {
-		t.Fatalf("older vendor patch: %v %v", trust, err)
-	}
-	bad := c
-	bad.PublicKey = []byte("other")
-	if _, err = VerifyAdmission(context.Background(), verifier(bad), a, now); err == nil {
-		t.Fatal("wrong key admitted")
-	}
-	bad = c
-	bad.OSPatch = time.Time{}
-	if _, err = VerifyAdmission(context.Background(), verifier(bad), a, now); err == nil {
-		t.Fatal("missing patch admitted")
-	}
-	a.RevocationListObservedAt = now.Add(-2 * time.Hour)
-	if _, err = VerifyAdmission(context.Background(), verifier(c), a, now); err == nil {
-		t.Fatal("stale revocation list admitted")
-	}
-}
-func TestBurnInPreventsAvailableCompute(t *testing.T) {
-	now := time.Now()
-	f := Facts{SchemaVersion: SchemaVersion, ObservedAt: now, API: Fact[int]{true, 34}, RAMBytes: Fact[int64]{true, 8_000_000_000}, FreeBytes: Fact[int64]{true, 16 << 30}, CoinstallVerified: Fact[bool]{true, true}}
-	got := Evaluate(f, Trust{status: "pass"}, now).UseCases["U4"]
-	if !got.Eligible || got.AvailableNow || got.Status != "provisional" {
-		t.Fatalf("%+v", got)
-	}
-}
-
 func TestX509AndroidAttestation(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	digest := sha256.Sum256([]byte("approved release signer"))

@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/backupjobs"
+	storageauth "github.com/kombifyio/homelab/pkg/auth"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
 
@@ -31,9 +33,15 @@ func composeBackupScanner(deps *routeDeps) *backupjobs.Scanner {
 		// principal, which the HTTP process never receives.
 		return nil
 	}
+	var usageReader backupjobs.UsageReader
+	if custody, err := backupstore.NewPostgresCustodyStore(boot.db.DB, storageauth.GetEncryptor()); err == nil {
+		if usageStore, err := backupstore.NewPostgresUsageStore(boot.db.DB); err == nil {
+			usageReader = backupjobs.CurrentUsage{Custody: custody, Store: usageStore}
+		}
+	}
 	scanner, err := backupjobs.NewScanner(backupjobs.ScannerConfig{
 		Store:     schedules,
-		Admission: schedules.AdmitRemoteCopy(time.Now),
+		Admission: schedules.AdmitRemoteCopy(time.Now, usageReader),
 		Enqueuer:  orch,
 		Lock:      boot.backgroundLock,
 		OnError: func(scanErr error) {
@@ -45,9 +53,9 @@ func composeBackupScanner(deps *routeDeps) *backupjobs.Scanner {
 			if log == nil {
 				return
 			}
-			// A denial is expected operation, not a fault: it is how an
-			// ended plan is meant to end. Backups are retention-limited, never
-			// size-limited.
+			// A denial is expected operation, not a fault: it is how an ended
+			// plan or a capped Pro remote copy (D-2026-12-25-02) pauses new
+			// off-site copies without removing existing backups.
 			log.Info("backup_scan_denied",
 				"tenant_id", due.TenantID, "stack_id", due.StackID,
 				"reason_code", decision.Details["reason_code"])

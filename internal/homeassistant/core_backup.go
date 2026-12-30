@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -19,7 +21,16 @@ type CoreBackup struct {
 	Client        *Client
 	AgentID       string
 	BackupGranted bool
+	// RestoreGranted is set only for a granted lab target, never for a source.
+	RestoreGranted bool
 }
+
+// coreLocalAgent is the store Core itself always has.
+const coreLocalAgent = "backup.local"
+
+const commandReadLimit = 2 * 1024 * 1024
+
+var errCoreCommandRefused = errors.New("native Core backup command failed or outcome uncertain")
 
 func (c *CoreBackup) BackupAllowed() bool { return c != nil && c.BackupGranted }
 func (c *CoreBackup) ws(ctx context.Context, message map[string]any, out any) error {
@@ -29,6 +40,9 @@ func (c *CoreBackup) ws(ctx context.Context, message map[string]any, out any) er
 	return c.Client.websocket(ctx, message, out)
 }
 func (c *Client) websocket(ctx context.Context, message map[string]any, out any) error {
+	return c.command(ctx, message, out, commandReadLimit)
+}
+func (c *Client) command(ctx context.Context, message map[string]any, out any, limit int64) error {
 	transport := c.http.Transport.(*http.Transport)
 	dialer := websocket.Dialer{NetDialContext: transport.DialContext, TLSClientConfig: transport.TLSClientConfig, HandshakeTimeout: 10 * time.Second}
 	// The handshake addresses the pinned address and presents the owner-supplied
@@ -44,7 +58,7 @@ func (c *Client) websocket(ctx context.Context, message map[string]any, out any)
 	}
 	_ = conn.SetReadDeadline(deadline)
 	_ = conn.SetWriteDeadline(deadline)
-	conn.SetReadLimit(2 * 1024 * 1024)
+	conn.SetReadLimit(limit)
 	var auth struct {
 		Type string `json:"type"`
 	}
@@ -54,7 +68,10 @@ func (c *Client) websocket(ctx context.Context, message map[string]any, out any)
 	if auth.Type != "auth_required" {
 		return errors.New("home Assistant WebSocket auth challenge missing")
 	}
-	if conn.WriteJSON(map[string]any{"type": "auth", "access_token": c.token}) != nil || conn.ReadJSON(&auth) != nil || auth.Type != "auth_ok" {
+	if conn.WriteJSON(map[string]any{"type": "auth", "access_token": c.token}) != nil || conn.ReadJSON(&auth) != nil {
+		return ErrUnavailable
+	}
+	if auth.Type != "auth_ok" {
 		return ErrUnauthorized
 	}
 	message["id"] = 1
@@ -71,7 +88,7 @@ func (c *Client) websocket(ctx context.Context, message map[string]any, out any)
 		return ErrUnavailable
 	}
 	if result.ID != 1 || result.Type != "result" || !result.Success {
-		return errors.New("native Core backup command failed or outcome uncertain")
+		return errCoreCommandRefused
 	}
 	if out != nil && json.Unmarshal(result.Result, out) != nil {
 		return errors.New("invalid native Core backup response")
@@ -82,6 +99,11 @@ func (c *CoreBackup) Observe(ctx context.Context) (PlatformObservation, error) {
 	observation, err := c.Client.Observe(ctx)
 	if err != nil {
 		return PlatformObservation{}, err
+	}
+	// Core names no installation type, but only the Supervisor loads hassio. Its
+	// add-ons and folders are outside what this manager can vouch for.
+	if slices.Contains(observation.Components, "hassio") {
+		return PlatformObservation{}, errors.New("a Supervisor installation is not a Home Assistant Container")
 	}
 	var agents struct {
 		Agents []struct {
@@ -105,7 +127,7 @@ func (c *CoreBackup) SubmitFullBackup(ctx context.Context, name, password string
 	var result struct {
 		JobID string `json:"backup_job_id"`
 	}
-	err := c.ws(ctx, map[string]any{"type": "backup/generate", "agent_ids": []string{c.AgentID}, "name": name, "password": password, "include_database": true, "include_homeassistant": true, "include_all_addons": true}, &result)
+	err := c.ws(ctx, map[string]any{"type": "backup/generate", "agent_ids": []string{c.AgentID}, "name": name, "password": password, "include_database": true, "include_homeassistant": true}, &result)
 	if err == nil && result.JobID == "" {
 		err = errors.New("native Core backup lacks job correlation")
 	}
@@ -194,13 +216,85 @@ func (c *CoreBackup) DownloadFullBackup(ctx context.Context, id string) (io.Read
 	req.Header.Set("Authorization", "Bearer "+c.Client.token)
 	client := *c.Client.http
 	client.Timeout = 10 * time.Minute
+	return download(&client, req)
+}
+
+// coreRestoreStatus is what the Backup Manager says about its last action.
+type coreRestoreStatus struct {
+	State      string `json:"state"`
+	LastAction struct {
+		Manager string `json:"manager_state"`
+		State   string `json:"state"`
+	} `json:"last_action_event"`
+	Backups []struct {
+		ID string `json:"backup_id"`
+	} `json:"backups"`
+}
+
+func (c *CoreBackup) restoreStatus(ctx context.Context) (coreRestoreStatus, error) {
+	var out coreRestoreStatus
+	err := c.ws(ctx, map[string]any{"type": "backup/info"}, &out)
+	return out, err
+}
+
+func (c *CoreBackup) hasBackup(ctx context.Context, id string) (bool, error) {
+	status, err := c.restoreStatus(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, backup := range status.Backups {
+		if backup.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// uploadBackup streams the encrypted copy to a granted target.
+func (c *CoreBackup) uploadBackup(ctx context.Context, archive io.Reader) error {
+	if !c.RestoreGranted {
+		return ErrUnauthorized
+	}
+	body, form := io.Pipe()
+	writer := multipart.NewWriter(form)
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		part, err := writer.CreateFormFile("file", "backup.tar")
+		if err == nil {
+			_, err = io.Copy(part, archive)
+		}
+		if err == nil {
+			err = writer.Close()
+		}
+		_ = form.CloseWithError(err)
+	}()
+	// The caller closes the archive, so its last read has to be over.
+	defer func() { _ = body.Close(); <-written }()
+	req, err := c.Client.newRequest(ctx, http.MethodPost, "/api/backup/upload?agent_id="+url.QueryEscape(c.AgentID), body)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Client.token)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	client := *c.Client.http
+	client.Timeout = 10 * time.Minute
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("native Core encrypted download failed")
+		return errors.New("native Core encrypted upload failed")
 	}
-	if resp.StatusCode != 200 {
-		resp.Body.Close()
-		return nil, errors.New("native Core download denied")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return errors.New("native Core upload denied")
 	}
-	return resp.Body, nil
+	return nil
+}
+
+// submitRestore makes Core clear its configuration and restart into the copy.
+// Core keeps the key in its own configuration until that restart.
+func (c *CoreBackup) submitRestore(ctx context.Context, id, password string) error {
+	if !c.RestoreGranted || id == "" || password == "" {
+		return ErrUnauthorized
+	}
+	return c.ws(ctx, map[string]any{"type": "backup/restore", "backup_id": id, "agent_id": c.AgentID, "password": password, "restore_database": true, "restore_homeassistant": true}, nil)
 }

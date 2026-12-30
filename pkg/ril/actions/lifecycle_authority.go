@@ -100,6 +100,7 @@ func lockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID
 		       COALESCE(metadata_json->>$5, '')
 		FROM servers
 		WHERE tenant_id = $1 AND owner_subject_id = $2 AND id = $3 AND stack_id = $4
+		  AND decommissioned_at IS NULL
 		FOR UPDATE
 	`, tenantID, ownerID, serverID, stackID, nodehandoff.KeyServerNodeRole).Scan(
 		&authority.InventoryRevision, &authority.ServerRevision, &authority.ServerGeneration, &authority.WorkerID,
@@ -119,6 +120,46 @@ func lockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID
 	reachable := connected == "connected" || managedRestart && connected == "degraded"
 	if lifecycle != "active" || desired != "running" || !reachable || strings.TrimSpace(authority.WorkerID) == "" {
 		return LifecycleAuthority{}, fmt.Errorf("%w: runtime server is not active, desired-running, and connected", ErrExecutionAdmission)
+	}
+	var stackAlive int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT 1 FROM stacks
+		WHERE tenant_id = $1 AND id = $2 AND owner_subject_id = $3 AND deleted_at IS NULL
+		FOR SHARE
+	`, tenantID, stackID, ownerID).Scan(&stackAlive); errors.Is(err, sql.ErrNoRows) {
+		return LifecycleAuthority{}, fmt.Errorf("%w: runtime stack is not active", ErrExecutionAdmission)
+	} else if err != nil {
+		return LifecycleAuthority{}, fmt.Errorf("load lifecycle stack authority: %w", err)
+	}
+	var workerApproved bool
+	var workerStatus string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT approved, COALESCE(status, '')
+		FROM workers
+		WHERE tenant_id = $1 AND id = $2
+		FOR SHARE
+	`, tenantID, strings.TrimSpace(authority.WorkerID)).Scan(&workerApproved, &workerStatus); errors.Is(err, sql.ErrNoRows) {
+		return LifecycleAuthority{}, fmt.Errorf("%w: runtime worker is not registered", ErrExecutionAdmission)
+	} else if err != nil {
+		return LifecycleAuthority{}, fmt.Errorf("load lifecycle worker authority: %w", err)
+	}
+	normalizedStatus := strings.ToLower(strings.TrimSpace(workerStatus))
+	if !workerApproved || normalizedStatus == "rejected" || normalizedStatus == "revoked" {
+		return LifecycleAuthority{}, fmt.Errorf("%w: runtime worker is not approved or has been revoked", ErrExecutionAdmission)
+	}
+	var identityState string
+	var identityRevoked bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT state, revoked_at IS NOT NULL
+		FROM worker_identities
+		WHERE tenant_id = $1 AND worker_id = $2
+		FOR SHARE
+	`, tenantID, strings.TrimSpace(authority.WorkerID)).Scan(&identityState, &identityRevoked); err == nil {
+		if identityRevoked || strings.EqualFold(strings.TrimSpace(identityState), "revoked") {
+			return LifecycleAuthority{}, fmt.Errorf("%w: runtime worker identity has been revoked", ErrExecutionAdmission)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return LifecycleAuthority{}, fmt.Errorf("load lifecycle worker identity authority: %w", err)
 	}
 	target.Offering, target.EvidenceRef = serverregistry.Offering(offering), evidence
 	switch {

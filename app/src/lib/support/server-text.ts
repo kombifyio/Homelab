@@ -112,6 +112,9 @@ const TOPIC_CODES = {
     "stored_plan_upgrade_required",
   ],
   ownBackup: ["managed_backup_custody"],
+  remoteCopyCapExceeded: ["remote_copy_cap_exceeded"],
+  remoteCopyUsageUnavailable: ["remote_copy_usage_unavailable"],
+  remoteCopyCapUnavailable: ["remote_copy_cap_unavailable"],
   portTaken: [
     "host_listener_occupied",
     "host_port_reserved",

@@ -55,7 +55,10 @@ func lockGuardTouchHeadTx(ctx context.Context, tx *sql.Tx, tenantID, serverID st
 	err := tx.QueryRowContext(ctx, `
 		SELECT generation, COALESCE(source_authority, ''), COALESCE(source_id, ''),
 			COALESCE(source_epoch, ''), source_sequence, inventory_revision,
-			lifecycle_state, COALESCE(metadata_json->>$3, '')
+			lifecycle_state,
+			CASE WHEN jsonb_typeof(metadata_json->'host') = 'object'
+				AND metadata_json->'host' <> '{}'::jsonb
+				THEN COALESCE(metadata_json->>$3, '') ELSE '' END
 		FROM servers
 		WHERE tenant_id = $1 AND id = $2
 		FOR UPDATE

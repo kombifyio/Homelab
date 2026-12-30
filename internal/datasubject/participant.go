@@ -60,9 +60,9 @@ type Outcome struct {
 }
 
 // Executor resolves the opaque subject to Homelab's own data and acts on it.
-// Both methods are idempotent on the same subject: Cloud redelivers. Erase
-// carries the request id, which names the erasure in the lease journal of a
-// decommission it admits.
+// Both methods are idempotent on the same subject: Cloud redelivers. Erase and
+// Reset each carry their own request id, which names the erasure or reset
+// separately in the lease journal of a decommission they admit.
 type Executor interface {
 	Export(ctx context.Context, subjectRef string) (Outcome, error)
 	Erase(ctx context.Context, subjectRef, requestID string) (Outcome, error)
@@ -165,8 +165,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		err = errWrongParticipant
 	case req.Kind == contract.KindReset:
 		out, err = h.cfg.Executor.Reset(ctx, req.SubjectRef, req.RequestID)
-	default:
+	case req.Kind == contract.KindErase:
 		out, err = h.cfg.Executor.Erase(ctx, req.SubjectRef, req.RequestID)
+	default:
+		// Only a named erasure may release what is kept for the person.
+		err = errors.New("datasubject: request of an unknown kind")
 	}
 	var blocked BlockedError
 	switch {

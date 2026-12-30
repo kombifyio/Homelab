@@ -102,6 +102,9 @@ func RILStackKitOperationJobID(tenant, owner, card, activityKey string) string {
 
 func rilStackKitIntentDigest(req StackKitLifecycleRequest) (string, error) {
 	req.RILOperation, req.DurableJobID, req.ServiceActionDigest = nil, "", ""
+	// What the rollback replaces is not part of what was asked for: a repeated
+	// request finds the setup already back and is still the same request.
+	req.RollbackFromSpecSHA256 = ""
 	intent, err := json.Marshal(struct {
 		StackID string         `json:"kit_deployment_id"`
 		Payload map[string]any `json:"lifecycle_payload"`
@@ -148,6 +151,9 @@ func (job *Job) replaceStackKitLifecycleResult(req StackKitLifecycleRequest, res
 	}
 	if receipt := RILStackKitOperationReceipt(req); receipt != nil {
 		result[RILOperationReceiptKey] = receipt
+	}
+	if receipt := ChangeUndoReceipt(req); receipt != nil {
+		result[ChangeUndoResultField] = receipt
 	}
 	job.replaceResult(result)
 }

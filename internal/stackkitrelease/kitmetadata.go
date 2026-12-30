@@ -55,6 +55,11 @@ type pinnedMetadataDocument struct {
 		SHA256 string `json:"sha256"`
 		JSON   string `json:"json"`
 	} `json:"agentSurfaces,omitempty"`
+	ManagedApplications *struct {
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+		JSON   string `json:"json"`
+	} `json:"managedApplications,omitempty"`
 }
 
 func decodePinnedMetadata(data []byte) (pinnedMetadataDocument, error) {

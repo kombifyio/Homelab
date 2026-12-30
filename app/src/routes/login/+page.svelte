@@ -7,6 +7,8 @@
   import {
     buildCloudAuthRedirectURL,
     formatLoginError,
+    sanitizeAuthReturnTo,
+    withAuthReturnTo,
     resolveLoginExperience,
     shouldAutoStartCloudLogin,
   } from "#lib/auth/login-experience.js";
@@ -50,6 +52,8 @@
   let autoStartingCloudLogin = $state(false);
   let windowsClient = $state(false);
   let recovery = $state(false);
+  // The page that asked for this sign-in; the dashboard when none did.
+  let returnTo = $state(sanitizeAuthReturnTo(null));
   let backendUnavailable = $state(false);
 
   let emergencyPassword = $state("");
@@ -84,10 +88,13 @@
   );
   const emergencyEmail = $derived(bg?.email || "breakglass@homelab.local");
   const localOwnerHref = $derived(
-    selfHostedLoginHref({
-      windowsClient,
-      storage: typeof window === "undefined" ? null : window.localStorage,
-    }),
+    withAuthReturnTo(
+      selfHostedLoginHref({
+        windowsClient,
+        storage: typeof window === "undefined" ? null : window.localStorage,
+      }),
+      returnTo,
+    ),
   );
 
   onMount(async () => {
@@ -100,6 +107,7 @@
       params.get("manual") === "1" || signedOut || hasShellBridge();
     windowsClient = params.get("client") === "windows";
     recovery = params.get("recovery") === "1";
+    returnTo = sanitizeAuthReturnTo(params.get("return_to"));
     const errParam = params.get("error");
     if (errParam) {
       error = formatLoginError(errParam);
@@ -122,7 +130,8 @@
         await authStore.clearSession();
       } else if (authStore.isAuthenticated || authStore.v2SessionActive) {
         await goto(
-          hostNavigation ? withHostNavigation("/dashboard") : "/dashboard",
+          hostNavigation ? withHostNavigation(returnTo) : returnTo,
+          { replaceState: true },
         );
         return;
       }
@@ -134,7 +143,7 @@
     loading = false;
 
     if (!recovery && windowsClient && authStore.deploymentMode !== "saas") {
-      await goto(localOwnerHref);
+      await goto(localOwnerHref, { replaceState: true });
       return;
     }
 
@@ -157,7 +166,8 @@
     const refreshed = await refreshEmbeddedCloudSession();
     if (refreshed) {
       await goto(
-        hostNavigation ? withHostNavigation("/dashboard") : "/dashboard",
+        hostNavigation ? withHostNavigation(returnTo) : returnTo,
+        { replaceState: true },
       );
       return;
     }
@@ -208,9 +218,11 @@
       return;
     }
     autoStartingCloudLogin = true;
-    window.location.href = buildCloudAuthRedirectURL(provider.auth_url, {
-      returnTo: "/dashboard",
-    });
+    window.location.replace(
+      buildCloudAuthRedirectURL(provider.auth_url, {
+        returnTo,
+      }),
+    );
   }
 
   async function onEmergencyLogin(e: Event) {
@@ -219,10 +231,25 @@
     emergencyBusy = true;
     try {
       await loginWithLocalSession(emergencyEmail, emergencyPassword);
+      // Clear logged_out from the address before adopting the new session so an
+      // account-switch reload does not immediately clear the fresh sign-in.
+      if (signedOut) {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("logged_out")) {
+          params.delete("logged_out");
+          const next = params.toString();
+          window.history.replaceState(
+            {},
+            "",
+            next ? `/login?${next}` : "/login",
+          );
+        }
+      }
       // This page has settled as signed out before: the session is read again.
       await authStore.refreshSession();
       await goto(
-        hostNavigation ? withHostNavigation("/dashboard") : "/dashboard",
+        hostNavigation ? withHostNavigation(returnTo) : returnTo,
+        { replaceState: true },
       );
     } catch (err) {
       const status =
@@ -391,7 +418,7 @@
             <Button
               variant="primary"
               class="w-full"
-              onclick={() => goto(localOwnerHref)}
+              onclick={() => goto(localOwnerHref, { replaceState: true })}
             >
               {tr("ui.login.continueAsLocalOwner")}
             </Button>

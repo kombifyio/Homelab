@@ -109,6 +109,7 @@ export class WizardPreviewController {
   clear(): void {
     this.#sequence++;
     this.cancelPending();
+    this.#cache.clear();
     this.#current = undefined;
     this.#onchange({ phase: "idle" });
   }
@@ -148,6 +149,10 @@ function normalizeRequest(
       : {}),
     goals,
     services,
+    ...(request.selection_intent ? { selection_intent: request.selection_intent } : {}),
+    ...(request.available_goals
+      ? { available_goals: normalizeList(request.available_goals) }
+      : {}),
     deployment_lane: request.deployment_lane,
     ...(provider ? { provider_id: provider } : {}),
     ...(request.server_fit ? { server_fit: request.server_fit } : {}),

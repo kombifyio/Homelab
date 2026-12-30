@@ -17,13 +17,19 @@ import (
 const (
 	inventoryCursorField = "cursor"
 	inventoryLimitField  = "limit"
-	inventoryCursorV1    = 1
-	maxInventoryCursor   = 2048
+	// inventoryNameField finds services by a part of their name.
+	inventoryNameField = "name"
+	inventoryCursorV1  = 1
+	maxInventoryCursor = 2048
+	maxInventoryName   = 128
 )
 
 type inventoryPageOptions struct {
 	Limit  int
 	Cursor string
+	// Name keeps only the services whose name or key contains it. Only
+	// listServices reads it, and answers with every match at once.
+	Name string
 }
 
 type inventoryCursorPayload struct {
@@ -57,6 +63,10 @@ func inventoryPageFromQuery(values map[string][]string) (inventoryPageOptions, e
 	options.Cursor = strings.TrimSpace(firstQueryValue(values, inventoryCursorField))
 	if len(options.Cursor) > maxInventoryCursor {
 		return inventoryPageOptions{}, inventoryValidationError("invalid_cursor", "Inventory cursor is invalid")
+	}
+	options.Name = strings.TrimSpace(firstQueryValue(values, inventoryNameField))
+	if len(options.Name) > maxInventoryName {
+		return inventoryPageOptions{}, inventoryValidationError("invalid_name", "Service name is invalid")
 	}
 	return options, nil
 }

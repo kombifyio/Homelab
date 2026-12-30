@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,8 +28,11 @@ var (
 	ErrNotFound   = errors.New("substrate: resource not found")
 	ErrConflict   = errors.New("substrate: resource or operation conflict")
 	ErrCapability = errors.New("substrate: required capability unavailable")
-	identifier    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
-	operationTag  = regexp.MustCompile(`^kombify-op-[a-f0-9]{32,64}$`)
+	// ErrTransient says that nothing is known about the outcome or that the
+	// guest is busy: observe again before deciding.
+	ErrTransient = errors.New("substrate: no current answer")
+	identifier   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$`)
+	operationTag = regexp.MustCompile(`^kombify-op-[a-f0-9]{32,64}$`)
 )
 
 // Config is local configuration, not a remotely supplied request. TokenFile
@@ -141,11 +145,14 @@ func (c *Client) request(ctx context.Context, method, path string, values url.Va
 	}
 	response, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("substrate: API transport: %w", err)
+		return fmt.Errorf("%w: API transport: %w", ErrTransient, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode == 404 {
 		return ErrNotFound
+	}
+	if response.StatusCode >= 502 && response.StatusCode <= 504 {
+		return fmt.Errorf("%w: API returned HTTP %d", ErrTransient, response.StatusCode)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		// API errors may echo credential or caller-provided values. Do not
@@ -187,6 +194,40 @@ type Guest struct {
 	Tags   string         `json:"tags"`
 	Lock   string         `json:"lock,omitempty"`
 	Config map[string]any `json:"config,omitempty"`
+}
+
+// runningConfig reads what a guest runs with. The configuration Proxmox answers
+// by default already contains changes a running guest has not taken over.
+func (c *Client) runningConfig(ctx context.Context, id int) (map[string]any, error) {
+	var config map[string]any
+	err := c.request(ctx, http.MethodGet, c.vmPath(id)+"/config?current=1", nil, &config)
+	return config, err
+}
+
+// Devices names every USB and PCI device a guest is configured with and, unless
+// it is stopped, every one it still runs with.
+func (c *Client) Devices(ctx context.Context, id int) ([]string, error) {
+	guest, err := c.Guest(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	configs := []map[string]any{guest.Config}
+	if guest.Status != "stopped" {
+		running, err := c.runningConfig(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, running)
+	}
+	var devices []string
+	for _, config := range configs {
+		for key := range config {
+			if (strings.HasPrefix(key, "usb") || strings.HasPrefix(key, "hostpci")) && !slices.Contains(devices, key) {
+				devices = append(devices, key)
+			}
+		}
+	}
+	return devices, nil
 }
 
 func (c *Client) Guest(ctx context.Context, id int) (Guest, error) {
@@ -296,7 +337,7 @@ func (c *Client) SubmitLifecycle(ctx context.Context, identity GuestIdentity, ac
 		return Submission{}, err
 	}
 	if guest.Lock != "" {
-		return Submission{}, ErrConflict
+		return Submission{}, fmt.Errorf("%w: %w: guest is locked", ErrTransient, ErrConflict)
 	}
 	if action == "delete" {
 		if guest.Status != "stopped" {

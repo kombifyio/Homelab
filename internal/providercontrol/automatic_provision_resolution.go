@@ -2,6 +2,7 @@ package providercontrol
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,8 +13,8 @@ const automaticProvisionResolutionQueueSize = 100
 // automaticProvisionResolver converts the provider-neutral, read-only
 // discovery result for a parked at-most-once provision into its append-only
 // zero/one/many decision. It never retries provider creation. Multiple
-// candidates remain quarantined and zero candidates remain eligible for a
-// later observation.
+// candidates remain quarantined. Zero candidates are decided only on provider
+// evidence; otherwise nothing is recorded and the next pass reads again.
 type automaticProvisionResolver struct {
 	service ProvisionResolutionApplication
 	subject string
@@ -68,7 +69,8 @@ func (r *automaticProvisionResolver) run(ctx context.Context) {
 			key := operation.TenantID + "\x00" + operation.OperationID
 			err := r.resolve(ctx, operation)
 			r.queued.Delete(key)
-			if err != nil {
+			// An unsettled outcome is expected; the next pass reads again.
+			if err != nil && !errors.Is(err, ErrProvisionOutcomeUnsettled) {
 				r.report(fmt.Errorf(
 					"providercontrol: automatically resolve parked provision %s/%s: %w",
 					operation.TenantID, operation.OperationID, err,

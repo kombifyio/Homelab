@@ -1,5 +1,6 @@
 import type { EntityDownload, EntityLink } from "@kombiverselabs/ui/entity";
 import type {
+  ApplicationLink,
   CanonicalService,
   ServiceCatalogRef,
   ServiceClient,
@@ -9,7 +10,11 @@ import { tr } from "#lib/i18n.svelte.js";
 
 const CONTAINER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
-const PLATFORM_NAMES: Record<ServiceClient["platform"], string> = {
+const PLATFORM_NAMES: Record<
+  NonNullable<ApplicationLink["platform"]>,
+  string
+> = {
+  web: "Web",
   android: "Android",
   ios: "iOS",
   windows: "Windows",
@@ -44,7 +49,9 @@ export function currentClientPlatform(): ServiceClient["platform"] | undefined {
   return undefined;
 }
 
-export function platformDisplayName(platform: ServiceClient["platform"]): string {
+export function platformDisplayName(
+  platform: NonNullable<ApplicationLink["platform"]>,
+): string {
   return PLATFORM_NAMES[platform];
 }
 
@@ -60,22 +67,37 @@ function downloadLabel(client: ServiceClient): string {
   });
 }
 
-/** Official client downloads from the catalog, ordered with the visitor's platform first. */
+/** Client downloads from the catalog or an own application's profile, ordered with the visitor's platform first. */
 export function catalogDownloads(
   catalog?: ServiceCatalogRef | null,
 ): EntityDownload[] {
   const own = currentClientPlatform();
-  const clients = [...(catalog?.clients ?? [])].sort(
-    (a, b) => Number(b.platform === own) - Number(a.platform === own),
-  );
-  return clients.map((client) => ({
-    label: downloadLabel(client),
-    href: client.url,
-    meta: PLATFORM_NAMES[client.platform],
+  const clients = [
+    ...(catalog?.clients ?? []).map((client) => ({
+      platform: client.platform,
+      label: downloadLabel(client),
+      href: client.url,
+    })),
+    ...(catalog?.links ?? []).flatMap((link) =>
+      link.platform
+        ? [{ platform: link.platform, label: link.label, href: link.url }]
+        : [],
+    ),
+  ].sort((a, b) => Number(b.platform === own) - Number(a.platform === own));
+  return clients.map(({ platform, label, href }) => ({
+    label,
+    href,
+    meta: PLATFORM_NAMES[platform],
   }));
 }
 
-/** Key documentation, vendor, homepage, and support links from the catalog. */
+const OWN_LINK_KINDS = {
+  guide: "docs",
+  source: "source",
+  support: "support",
+} as const;
+
+/** Key documentation, vendor, homepage, and support links from the catalog or an own application's profile. */
 export function catalogLinks(
   catalog?: ServiceCatalogRef | null,
   appName?: string,
@@ -108,6 +130,14 @@ export function catalogLinks(
       kind: "support",
       href: support.url,
       label: tr(`ui.appSheet.${support.kind}`),
+    });
+  }
+  for (const link of catalog?.links ?? []) {
+    if (link.kind === "client") continue;
+    out.push({
+      kind: OWN_LINK_KINDS[link.kind],
+      href: link.url,
+      label: link.label,
     });
   }
   return out;
@@ -207,7 +237,8 @@ export function buildConnectDevicesConfig(options: {
     catalogIds.has("audiobookshelf") ||
     catalogIds.has("paperless-ngx") ||
     catalogIds.has("paperless") ||
-    (options.catalog?.clients?.length ?? 0) > 0
+    (options.catalog?.clients?.length ?? 0) > 0 ||
+    options.catalog?.links?.some((link) => link.kind === "client")
   ) {
     clientHints.push({
       id: "client-server-url",

@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>设置 Home Node</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>设置 Home Node…</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>Home Node 概述</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>Home Node 在 WSL2 中隔离的 Ubuntu Linux 节点内运行 Homelab，带有独立的 Guard 和原生 Docker Engine（不使用 Docker Desktop）。除启用和使用 WSL2 外，不会对 Windows 做其他更改。</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>只要此电脑保持开机且您已登录 Windows，Home Node 就会持续运行。台式电脑不是 24/7 主机：当电脑休眠或关机时，此 homelab 及其应用会暂停。如需持续在线，请迁移到专用服务器。</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>配对令牌来自 Homelab（添加设备）。它仅使用一次，不会被保存。</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>Homelab 会将此节点与当前登录的账户配对，无需复制令牌。</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>服务器</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>此 Home Node 要注册的 Homelab 服务器 URL。</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>配对令牌</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>从 Homelab（添加设备）复制的一次性配对令牌。</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>Ubuntu 根文件系统</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>Ubuntu WSL 根文件系统归档的路径。</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>检查</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>检查此电脑是否满足 Home Node 要求，不会进行任何更改。</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>设置</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>在此电脑上设置 Home Node。</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>关闭</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>取消</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>关闭此对话框或取消正在进行的设置。</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>Home Node 状态</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>Home Node 检查或设置的当前状态。</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>已准备好将此电脑检查或设置为 Home Node。</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>正在检查此电脑…</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>正在设置 Home Node…</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>计划已检查；未做任何更改。</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Home Node 已就绪。</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>请重启 Windows 以完成 WSL2 启用。</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>此电脑尚无法作为 Home Node。</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>设置已停止。</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>已取消。</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>设置输出</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>显示 Home Node 检查结果、配置步骤和错误消息。</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>需要配对令牌。请从 Homelab（添加设备）中复制。</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>配对前设置已停止：{0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>请粘贴来自 Homelab（添加设备）的配对令牌，然后再次选择“设置”。</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>已取消。</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>请输入有效的 Homelab 服务器 URL（HTTPS，或 localhost 上的 HTTP）。</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>请输入 Ubuntu 根文件系统文件的绝对路径。</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>客户端状态目录必须是绝对路径。</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>某项 Home Node 设置无效。请检查服务器 URL 和文件路径后重试。</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>准备 Home Node 时 Windows 拒绝了访问。请检查文件权限后重试。</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>无法读取或写入 Home Node 所需的文件或文件夹。请检查可用磁盘空间和文件路径后重试。</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>Windows 无法启动所需的设置工具（例如 WSL）。请确认 WSL 可用后重试。</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>Home Node 设置因意外错误而停止。请重试或重启客户端。</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>此电脑尚无法作为 Home Node：{0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>必须重启 Windows 才能完成 WSL2 启用。重启后请再次启动客户端。</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>计划已检查；未做任何更改。</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Home Node 已就绪。只要此电脑保持开机且您已登录 Windows，它就会持续运行。</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>设置在“{0}”处停止：{1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>未知步骤</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>已计划</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>已开始</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>已成功</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>失败</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>启用 WSL2（Windows 会请求一次权限）</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>创建隔离的 Ubuntu 节点</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>在节点中开启 systemd</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>重启节点</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>检查 systemd</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>检查节点无法访问 Windows</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>安装 Docker Engine 并配对 Guard</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>检查节点</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>在您保持登录时维持节点运行</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>Home Node 仅支持在 Windows 上运行。</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>WSL2 需要 Windows 10 21H2 或 Windows 11。</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>至少需要 20 GB 可用磁盘空间。</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>此安装缺少 Ubuntu 根文件系统；请修复或重新安装客户端。</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>某个步骤失败；上方详情已标明具体步骤。</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>需要配对令牌。请从 Homelab（添加设备）中复制。</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>Home Node 已完成设置和配对，并在此窗口打开期间运行，但无法创建用于在关闭窗口后保持运行的登录任务；请再次选择“设置”以重试。</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>无法在节点中启用 systemd。</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>无法将节点与 Windows 隔离（互操作和驱动器挂载仍处于开启状态）。</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>节点仍可访问 Windows（已挂载驱动器或已开启互操作），因此设置已停止。</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>此窗口现已登录另一个账户。请关闭此对话框并重新打开。</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>此设备已退出此账户登录。</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>此设备已不再拥有设备密钥。</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>此窗口中的 Homelab 登录已结束。请重新登录后再设置 Home Node。</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>设备密钥库正忙。请一分钟后再试。</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>Homelab 暂时无法创建配对令牌。请一分钟后再试。</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>此账户不是其 homelab 的有效成员。</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>此设备登录的账户与此窗口不同。</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>此设备的登录已失效。请在此窗口中重新登录。</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>Homelab 无法确认此设备。</value></data>
+</root>

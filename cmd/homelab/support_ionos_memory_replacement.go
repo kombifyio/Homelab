@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,8 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/homerestore"
+	productnotifications "github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes"
+	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/logger"
@@ -22,6 +24,40 @@ import (
 
 type providerControlSupportReplacementStore struct {
 	admission *providercontrol.NativeAdmission
+	notices   productnotifications.ProductEventEnqueuer
+}
+
+// memoryUpgradeOperationsOpen opens offering and running moves. It stays closed
+// until the live provider run has passed; accepting has its own feature flag.
+func memoryUpgradeOperationsOpen() bool {
+	return strings.TrimSpace(os.Getenv("HOMELAB_MEMORY_UPGRADE_OPERATIONS_ENABLED")) == "true"
+}
+
+// notifyMemoryUpgrade tells the owner of one step. The move never waits for or
+// fails on a notice.
+func notifyMemoryUpgrade(ctx context.Context, notices productnotifications.ProductEventEnqueuer, rec providercontrol.SupportReplacementRecord, stage productnotifications.MemoryUpgradeStage) {
+	if notices == nil {
+		return
+	}
+	notice := productnotifications.MemoryUpgradeNotice{
+		TenantID: rec.TenantID, OwnerID: rec.OwnerSubjectID, ReplacementID: rec.ReplacementID, StackID: rec.StackID,
+		Stage: stage, FromGB: providercontrol.SupportReplacementFromMemoryGB, ToGB: providercontrol.SupportReplacementToMemoryGB,
+		ExpiresAt: rec.AuthorizedAt.Add(providercontrol.SupportReplacementOfferValidity), At: rec.UpdatedAt,
+	}
+	for _, event := range notice.Events() {
+		if err := notices.Enqueue(context.WithoutCancel(ctx), event); err != nil {
+			logger.Get().Warn("memory_upgrade_notice_failed", "stack_id", rec.StackID, "stage", string(stage), "error", err)
+		}
+	}
+}
+
+func notifyMemoryUpgradeSettled(ctx context.Context, notices productnotifications.ProductEventEnqueuer, rec providercontrol.SupportReplacementRecord) {
+	switch rec.Phase {
+	case providercontrol.SupportReplacementPhaseCompleted:
+		notifyMemoryUpgrade(ctx, notices, rec, productnotifications.MemoryUpgradeFinished)
+	case providercontrol.SupportReplacementPhaseRolledBack:
+		notifyMemoryUpgrade(ctx, notices, rec, productnotifications.MemoryUpgradeRolledBack)
+	}
 }
 
 func (s providerControlSupportReplacementStore) GetSupportReplacement(ctx context.Context, tenantID, replacementID string) (jobs.SupportReplacementState, error) {
@@ -41,6 +77,7 @@ func (s providerControlSupportReplacementStore) AdmitSupportReplacementDestinati
 	if err != nil {
 		return jobs.SupportReplacementState{}, err
 	}
+	notifyMemoryUpgrade(ctx, s.notices, rec, productnotifications.MemoryUpgradeStarted)
 	return supportReplacementRecordToJobState(rec), nil
 }
 
@@ -59,6 +96,7 @@ func (s providerControlSupportReplacementStore) TransitionSupportReplacement(ctx
 	if err != nil {
 		return jobs.SupportReplacementState{}, err
 	}
+	notifyMemoryUpgradeSettled(ctx, s.notices, rec)
 	return supportReplacementRecordToJobState(rec), nil
 }
 
@@ -101,14 +139,25 @@ type routeSupportReplacementController struct {
 	admission *providercontrol.NativeAdmission
 	orch      *orchestrator.Orchestrator
 	ops       *jobs.DefaultSupportReplacementStepOps
+	notices   productnotifications.ProductEventEnqueuer
 }
 
 func (c routeSupportReplacementController) Authorize(ctx context.Context, req providercontrol.AuthorizeSupportReplacementRequest) (providercontrol.SupportReplacementRecord, error) {
-	return c.admission.AuthorizeSupportReplacement(ctx, req)
+	rec, err := c.admission.AuthorizeSupportReplacement(ctx, req)
+	if err == nil && rec.Phase == providercontrol.SupportReplacementPhaseAuthorized {
+		// A replay notifies too: the outbox key makes it one notice, and a
+		// failed enqueue is made good.
+		notifyMemoryUpgrade(ctx, c.notices, rec, productnotifications.MemoryUpgradeOffered)
+	}
+	return rec, err
 }
 
-func (c routeSupportReplacementController) Accept(ctx context.Context, req providercontrol.AcceptSupportReplacementRequest) (providercontrol.SupportReplacementRecord, error) {
-	return c.admission.AcceptSupportReplacement(ctx, req)
+func (c routeSupportReplacementController) Withdraw(ctx context.Context, tenantID, replacementID string) (providercontrol.SupportReplacementRecord, error) {
+	return c.admission.CloseSupportReplacement(ctx, tenantID, replacementID, "", providercontrol.SupportReplacementClosedWithdrawn)
+}
+
+func (c routeSupportReplacementController) Counts(ctx context.Context, from, to time.Time) (providercontrol.SupportReplacementCounts, error) {
+	return c.admission.CountSupportReplacements(ctx, from, to)
 }
 
 func (c routeSupportReplacementController) Get(ctx context.Context, tenantID, replacementID string) (providercontrol.SupportReplacementRecord, error) {
@@ -132,14 +181,18 @@ func (c routeSupportReplacementController) EnqueueRun(
 }
 
 func (c routeSupportReplacementController) ReconcileConflict(ctx context.Context, tenantID, replacementID, targetPhase, reason string) (providercontrol.SupportReplacementRecord, error) {
-	return reconcileSupportReplacementConflict(ctx, c.admission, c.ops, c.orch, tenantID, replacementID, targetPhase, reason)
+	rec, err := reconcileSupportReplacementConflict(ctx, c.admission, c.ops, c.orch, tenantID, replacementID, targetPhase, reason)
+	if err == nil {
+		notifyMemoryUpgradeSettled(ctx, c.notices, rec)
+	}
+	return rec, err
 }
 
 var _ routes.SupportReplacementController = routeSupportReplacementController{}
 
 func runSupportIONOSMemoryReplacement(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: support-ionos-memory-replacement <authorize|accept|status|list|rollback|reconcile> [flags]")
+		return errors.New("usage: support-ionos-memory-replacement <authorize|status|list|rollback|reconcile> [flags]")
 	}
 	action := strings.TrimSpace(args[0])
 	rest := args[1:]
@@ -148,7 +201,8 @@ func runSupportIONOSMemoryReplacement(ctx context.Context, args []string) error 
 	fs.SetOutput(os.Stderr)
 	var (
 		tenantID, replacementID, ownerID, stackID, sourceLeaseID string
-		caseRef, reason, authorizedBy, evidenceRef, acceptedBy   string
+		caseRef, reason, authorizedBy, evidenceRef               string
+		reasonCategory, ownerDecisionRef                         string
 		idempotencyKey, phase, targetPhase                       string
 		noChargeConfirmed                                        bool
 	)
@@ -161,7 +215,8 @@ func runSupportIONOSMemoryReplacement(ctx context.Context, args []string) error 
 	fs.StringVar(&reason, "reason", "", "authorization / rollback / reconciliation reason")
 	fs.StringVar(&authorizedBy, "authorized-by", "", "staff principal authorizing replacement")
 	fs.StringVar(&evidenceRef, "evidence-ref", "", "support evidence reference")
-	fs.StringVar(&acceptedBy, "accepted-by", "", "customer acceptance principal")
+	fs.StringVar(&reasonCategory, "reason-category", "", "out_of_memory|memory_pressure|too_small_for_apps")
+	fs.StringVar(&ownerDecisionRef, "owner-decision-ref", "", "owner decision admitting a move beyond the limit")
 	fs.StringVar(&idempotencyKey, "idempotency-key", "", "idempotency key")
 	fs.StringVar(&phase, "phase", "", "phase filter for list")
 	fs.StringVar(&targetPhase, "target-phase", "", "reconcile target phase (completed|rolled_back|cutover_in_progress|rolling_back)")
@@ -183,6 +238,9 @@ func runSupportIONOSMemoryReplacement(ctx context.Context, args []string) error 
 	cliOps := composeSupportReplacementCLIOps(database)
 	switch action {
 	case "authorize":
+		if !memoryUpgradeOperationsOpen() {
+			return errors.New("memory upgrades are not open in this deployment")
+		}
 		rec, err := admission.AuthorizeSupportReplacement(ctx, providercontrol.AuthorizeSupportReplacementRequest{
 			TenantID:          tenantID,
 			ReplacementID:     replacementID,
@@ -195,17 +253,8 @@ func runSupportIONOSMemoryReplacement(ctx context.Context, args []string) error 
 			EvidenceRef:       evidenceRef,
 			IdempotencyKey:    idempotencyKey,
 			NoChargeConfirmed: noChargeConfirmed,
-		})
-		if err != nil {
-			return err
-		}
-		return printSupportReplacementJSON(os.Stdout, rec)
-	case "accept":
-		rec, err := admission.AcceptSupportReplacement(ctx, providercontrol.AcceptSupportReplacementRequest{
-			TenantID:       tenantID,
-			ReplacementID:  replacementID,
-			OwnerSubjectID: ownerID,
-			AcceptedBy:     acceptedBy,
+			ReasonCategory:    reasonCategory,
+			OwnerDecisionRef:  ownerDecisionRef,
 		})
 		if err != nil {
 			return err
@@ -252,18 +301,20 @@ func composeSupportReplacementCLIOps(database *db.DB) *jobs.DefaultSupportReplac
 		v2:  &v2Boot{db: database},
 		log: logger.Get(),
 	}
-	inv := managedStackKitInventoryBuilder(deps)
-	var backupDelivery jobs.ManagedBackupTargetDelivery
-	if provider, ok := inv.(interface {
-		BackupDelivery() jobs.ManagedBackupTargetDelivery
-	}); ok {
-		backupDelivery = provider.BackupDelivery()
+	// The operator commands end a move and never open a copy.
+	var copies *homerestore.Service
+	if store, provider := controlPlanePostgresStore(deps.v2), homeCopyProvider(); store != nil && provider != nil {
+		service, err := homerestore.NewForMoves(database.DB, storageauth.GetEncryptor(), provider, store)
+		if err != nil {
+			deps.log.Warn("support_move_copies_unavailable", "error", err)
+		}
+		copies = service
 	}
 	return &jobs.DefaultSupportReplacementStepOps{
 		DB:                 database.DB,
 		ControlPlaneDB:     database.DB,
-		BackupDelivery:     backupDelivery,
-		Inventory:          inv,
+		Copies:             supportReplacementCopies(copies),
+		Inventory:          managedStackKitInventoryBuilder(deps),
 		OriginCertificates: composeOriginCertificates(deps.v2, deps.log),
 	}
 }
@@ -333,7 +384,7 @@ func prepareSupportReplacementTerminalOutcome(
 	case providercontrol.SupportReplacementPhaseRolledBack:
 		return prepareSupportReplacementRollback(ctx, ops, rec, false)
 	case providercontrol.SupportReplacementPhaseCompleted:
-		if err := requireSupportReplacementCleanupDeps(ctx, ops, rec); err != nil {
+		if err := requireSupportReplacementCleanupDeps(ops); err != nil {
 			return err
 		}
 		state := supportReplacementRecordToJobState(rec)
@@ -345,6 +396,9 @@ func prepareSupportReplacementTerminalOutcome(
 		}
 		if err := ops.ResumeDestinationWriters(ctx, state); err != nil {
 			return fmt.Errorf("resume destination writers: %w", err)
+		}
+		if err := ops.SettleHome(ctx, state, jobs.SupportReplacementGoneServer{ServerID: state.SourceServerID, LeaseID: state.SourceLeaseID}); err != nil {
+			return fmt.Errorf("settle the home on its new server: %w", err)
 		}
 		return nil
 	default:
@@ -358,7 +412,7 @@ func prepareSupportReplacementRollback(
 	rec providercontrol.SupportReplacementRecord,
 	verifyNoDestinationWrites bool,
 ) error {
-	if err := requireSupportReplacementCleanupDeps(ctx, ops, rec); err != nil {
+	if err := requireSupportReplacementCleanupDeps(ops); err != nil {
 		return err
 	}
 	state := supportReplacementRecordToJobState(rec)
@@ -374,30 +428,21 @@ func prepareSupportReplacementRollback(
 			return fmt.Errorf("destination writes observed; refusing pre-write rollback")
 		}
 	}
-	if ops.BackupDelivery != nil {
-		if err := ops.DiscardReplacementBackupCustody(ctx, state); err != nil {
-			return fmt.Errorf("discard replacement backup custody: %w", err)
-		}
-	}
 	if err := ops.RevokeStagedOriginCertificate(ctx, state); err != nil {
 		return fmt.Errorf("revoke staged origin certificate: %w", err)
 	}
 	if err := ops.ResumeSourceWriters(ctx, state); err != nil {
 		return fmt.Errorf("resume source writers: %w", err)
 	}
+	if err := ops.SettleHome(ctx, state, jobs.SupportReplacementGoneServer{ServerID: state.DestinationServerID, LeaseID: state.DestinationLeaseID}); err != nil {
+		return fmt.Errorf("settle the home on its old server: %w", err)
+	}
 	return nil
 }
 
-func requireSupportReplacementCleanupDeps(
-	ctx context.Context,
-	ops *jobs.DefaultSupportReplacementStepOps,
-	rec providercontrol.SupportReplacementRecord,
-) error {
-	if ops == nil {
-		return fmt.Errorf("support replacement cleanup dependencies are not configured")
-	}
-	if ops.BackupDelivery == nil && hasStagedReplacementHandoff(ctx, ops.ControlPlaneDB, rec.TenantID, rec.StackID, rec.ReplacementID) {
-		return fmt.Errorf("staged backup replacement handoff exists for %q but BackupDelivery is not configured in this context", rec.ReplacementID)
+func requireSupportReplacementCleanupDeps(ops *jobs.DefaultSupportReplacementStepOps) error {
+	if ops == nil || ops.Copies == nil {
+		return errors.New("the store of the home's copies is not configured in this context, so the move cannot be settled")
 	}
 	return nil
 }
@@ -423,31 +468,6 @@ func enqueueReconciledSupportReplacementWorkflow(
 	default:
 		return nil
 	}
-}
-
-func hasStagedReplacementHandoff(ctx context.Context, controlPlaneDB *sql.DB, tenantID, stackID, replacementID string) bool {
-	if controlPlaneDB == nil {
-		return false
-	}
-	tx, err := controlPlaneDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return true
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
-		return true
-	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM stack_backup_replacement_handoffs
-			WHERE tenant_id = $1 AND stack_id = $2 AND replacement_id = $3 AND status = 'staged'
-		)
-	`, tenantID, stackID, replacementID).Scan(&exists); err != nil {
-		return true
-	}
-	return exists
 }
 
 func printSupportReplacementJSON(out io.Writer, v any) error {

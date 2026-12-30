@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="NoInternetTitle" xml:space="preserve"><value>आप इंटरनेट से कनेक्ट नहीं हैं</value></data>
+  <data name="NoInternetText" xml:space="preserve"><value>Homelab Runtime को इंटरनेट चाहिए। अपना वाई-फ़ाई या नेटवर्क केबल जाँचें। कनेक्शन वापस आते ही यह अपने आप आगे बढ़ेगा।</value></data>
+  <data name="NoAnswerTitle" xml:space="preserve"><value>kombify अभी जवाब नहीं दे रहा है</value></data>
+  <data name="NoAnswerText" xml:space="preserve"><value>Homelab Runtime कोशिश करता रहेगा। kombify से जवाब मिलते ही यह अपने आप आगे बढ़ेगा।</value></data>
+  <data name="ServerNoAnswerTitle" xml:space="preserve"><value>आपका सर्वर अभी जवाब नहीं दे रहा है</value></data>
+  <data name="ServerNoAnswerText" xml:space="preserve"><value>जाँचें कि आपका सर्वर चालू है और यह कंप्यूटर नेटवर्क से जुड़ा है। सर्वर से जवाब मिलते ही यह अपने आप आगे बढ़ेगा।</value></data>
+  <data name="LocalNoAnswerTitle" xml:space="preserve"><value>Homelab Runtime इस कंप्यूटर पर जवाब नहीं दे रहा है</value></data>
+  <data name="LocalNoAnswerText" xml:space="preserve"><value>इसे फिर से शुरू करने के लिए “फिर से कोशिश करें” चुनें।</value></data>
+  <data name="TryAgain" xml:space="preserve"><value>फिर से कोशिश करें</value></data>
+  <data name="Trying" xml:space="preserve"><value>कोशिश जारी है…</value></data>
+  <data name="WhatHappened" xml:space="preserve"><value>क्या हुआ</value></data>
+  <data name="MaybeSignIn" xml:space="preserve"><value>कुछ नेटवर्क, जैसे होटल में, पहले ब्राउज़र में साइन इन माँगते हैं।</value></data>
+  <data name="NetworkSignInTitle" xml:space="preserve"><value>इस नेटवर्क में शायद साइन इन करना होगा</value></data>
+  <data name="NetworkSignInText" xml:space="preserve"><value>ब्राउज़र खोलें और वहाँ नेटवर्क में साइन इन करें। उसके बाद यहाँ सब अपने आप आगे बढ़ेगा।</value></data>
+  <data name="NotSecureTitle" xml:space="preserve"><value>kombify से कनेक्शन सुरक्षित नहीं है</value></data>
+  <data name="NotSecureText" xml:space="preserve"><value>हो सकता है कि कोई बीच में हो। इसलिए Homelab Runtime यहाँ रुक गया है। इस कंप्यूटर की तारीख और समय जाँचें। होटल या कैफ़े में पहले ब्राउज़र में नेटवर्क में साइन इन करें।</value></data>
+  <data name="ServerNotSecureTitle" xml:space="preserve"><value>आपके सर्वर से कनेक्शन सुरक्षित नहीं है</value></data>
+  <data name="ServerNotSecureText" xml:space="preserve"><value>हो सकता है कि कोई बीच में हो या आपके सर्वर का प्रमाणपत्र मान्य न हो। इसलिए Homelab Runtime यहाँ रुक गया है। इस कंप्यूटर और अपने सर्वर की तारीख और समय जाँचें।</value></data>
+  <data name="OpenBrowser" xml:space="preserve"><value>ब्राउज़र खोलें</value></data>
+  <data name="GetHelp" xml:space="preserve"><value>मदद पाएँ</value></data>
+  <data name="ReasonDisconnected" xml:space="preserve"><value>यह कंप्यूटर किसी नेटवर्क से जुड़ा नहीं है।</value></data>
+  <data name="ReasonNoInternet" xml:space="preserve"><value>Windows के अनुसार इंटरनेट उपलब्ध नहीं है।</value></data>
+  <data name="ReasonPortal" xml:space="preserve"><value>Windows के अनुसार इंटरनेट सीमित है। नेटवर्क का अपना साइन-इन पेज है।</value></data>
+  <data name="ReasonProxy" xml:space="preserve"><value>नेटवर्क कनेक्शन की अनुमति देने से पहले साइन इन माँगता है (प्रॉक्सी)।</value></data>
+  <data name="ReasonRedirect" xml:space="preserve"><value>जवाब Homelab Runtime के बजाय किसी दूसरे पते पर ले गया।</value></data>
+  <data name="ReasonName" xml:space="preserve"><value>सर्वर का नाम नहीं मिला (DNS)।</value></data>
+  <data name="ReasonNoReply" xml:space="preserve"><value>सर्वर ने समय पर जवाब नहीं दिया।</value></data>
+  <data name="ReasonBroken" xml:space="preserve"><value>सर्वर से कनेक्शन नहीं बन सका या टूट गया।</value></data>
+  <data name="ReasonHttp" xml:space="preserve"><value>सर्वर के आगे की सेवा बताती है कि सर्वर उपलब्ध नहीं है।</value></data>
+  <data name="ReasonCertName" xml:space="preserve"><value>प्रमाणपत्र किसी दूसरे पते का है।</value></data>
+  <data name="ReasonCertDate" xml:space="preserve"><value>प्रमाणपत्र की अवधि समाप्त हो गई है या अभी शुरू नहीं हुई है। इसका कारण इस कंप्यूटर की घड़ी हो सकती है।</value></data>
+  <data name="ReasonCertRevoked" xml:space="preserve"><value>प्रमाणपत्र रद्द कर दिया गया है।</value></data>
+  <data name="ReasonCertInvalid" xml:space="preserve"><value>प्रमाणपत्र भरोसेमंद नहीं है।</value></data>
+</root>

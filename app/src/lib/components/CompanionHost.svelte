@@ -46,6 +46,7 @@
     stackIdentity,
     type StackIdentity,
   } from "#lib/stores/stackIdentity.js";
+  import { accountNavigation } from "#lib/stores/accountNavigation.svelte.js";
   import { theme } from "#lib/stores/theme.js";
   import {
     currentAiSetup,
@@ -115,6 +116,7 @@
     // Initial context covers a synchronous open notification during mount.
     let syncContext = (_view = currentViewContext()) => {};
 
+    let running = false;
     const mounted: CompanionController = mountCompanion(mount, {
       ...companionMountOptions({
         getToken: getGatewayToken,
@@ -149,6 +151,12 @@
         onOpenChange?.(open);
       },
       onLayoutChange: (layout) => onLayoutChange?.(layout),
+      // The Companion may have arranged the navigation: read it once a run ends.
+      onRunState: ({ pending, phase }) => {
+        const active = pending || phase === "thinking" || phase === "working";
+        if (running && !active) void accountNavigation.refresh();
+        running = active;
+      },
     });
     syncContext = (view = currentViewContext()) => {
       const context = pageContext(view);

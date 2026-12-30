@@ -71,6 +71,14 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	// POST /api/v1/stacks/{id}/deploy - Rollout Homelab (final unify + IaC + tofu apply)
 	r.POST("/api/v1/stacks/{id}/deploy", h.deployStack)
 
+	// POST /api/v1/stacks/{id}/jobs/{jobId}/withdraw-first-setup - The owner
+	// takes the approval of a first setup back before anything reached the server.
+	r.POST("/api/v1/stacks/{id}/jobs/{jobId}/withdraw-first-setup", h.withdrawFirstSetup)
+
+	// POST /api/v1/stacks/{id}/saved-setup/confirm - The owner confirms the
+	// setup a rollback kept, so that rollouts apply it again.
+	r.POST("/api/v1/stacks/{id}/saved-setup/confirm", h.confirmSavedSetup)
+
 	// POST /api/v1/stacks/{id}/stackkit/operations - Dispatch one closed,
 	// typed StackKits lifecycle operation to an enrolled mTLS agent.
 	r.POST("/api/v1/stacks/{id}/stackkit/operations", h.startStackKitLifecycle)
@@ -101,6 +109,7 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	// targets additionally bind the exact provider lease.
 	r.GET("/api/v1/stacks/{id}/routing", h.getStackRouting)
 	r.PUT("/api/v1/stacks/{id}/routing", h.putStackRouting)
+	r.DELETE("/api/v1/stacks/{id}/routing/additional-domains/{domain}", h.deleteStackRoutingAdditionalDomain)
 	r.GET("/api/v1/stacks/{id}/routing/targets", h.listStackRoutingTargets)
 
 	// POST /api/v1/stacks/{id}/destroy - Destroy a stack
@@ -110,6 +119,9 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	// caller's stack (kombify-Cloud handover). Service-JWT authenticated (NOT user auth);
 	// delegates an exact stack/server/lease tuple to revisioned routing desired state.
 	r.POST("/api/internal/stacks/domain-attach", h.attachDomainToStack)
+	// POST /api/internal/stacks/domain-detach - Detach a lapsed, deleted or
+	// disconnected additional custom domain from stack_routing_desired (platform-xm4nlw).
+	r.POST("/api/internal/stacks/domain-detach", h.detachDomainFromStack)
 
 	// GET /api/internal/stacks/domain-target - the owner's home for one domain, with
 	// the exact tuple domain-attach requires and its address (service-JWT auth).

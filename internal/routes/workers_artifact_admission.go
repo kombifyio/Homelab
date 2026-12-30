@@ -119,7 +119,7 @@ func loadArtifactDeliveryIndex() (*artifactDeliveryIndex, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	dir := guardReleaseDir()
+	dir, _ := configuredGuardReleaseDir()
 	if dir == "" {
 		return nil, "", fmt.Errorf("the signed release manifest is unavailable")
 	}
@@ -243,17 +243,30 @@ func (h workerRouteHandlers) admitArtifact(e *httpx.Event, kind string) error {
 	if !ok {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The admitted release has no artifact for this platform", nil)
 	}
-	served, _, err := currentGuardManifest(guardReleaseDir())
-	if err != nil || !now.Before(served.manifest.ExpiresAt) || now.Before(served.manifest.IssuedAt) {
+	dir, _ := configuredGuardReleaseDir()
+	served, _, err := currentGuardManifest(dir)
+	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
 	}
-	policyBinary, hasBinary := served.manifest.Artifact(goos, arch)
-	if !hasBinary || served.manifest.Admit(index.ReleaseVersion, policyBinary.SHA256) != nil || served.manifest.Admit(index.ReleaseVersion, entry.SHA256) != nil {
+	verifier, verifiedManifest, err := verifyServedGuardManifest(served, now)
+	if err != nil {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
+	}
+	policyBinary, hasBinary := verifiedManifest.Artifact(goos, arch)
+	if !hasBinary || verifiedManifest.Admit(index.ReleaseVersion, policyBinary.SHA256) != nil || verifiedManifest.Admit(index.ReleaseVersion, entry.SHA256) != nil {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
+	}
+	if kind == "guard_binary" {
+		if _, err := verifySignedGuardArtifactDigest(verifier, verifiedManifest, dir, goos, arch, entry.SHA256, entry.Size, nil); err != nil {
+			if isGuardReleasePolicyDenial(err) {
+				return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
+			}
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed Guard release is temporarily unavailable", nil)
+		}
 	}
 	if kind == "stackkit_runtime" {
 		anchor, _ := json.Marshal(index.seed.StackKits)
-		current, _ := json.Marshal(served.manifest.StackKits)
+		current, _ := json.Marshal(verifiedManifest.StackKits)
 		if !bytes.Equal(anchor, current) {
 			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed runtime differs from the delivery catalog", nil)
 		}
@@ -261,14 +274,14 @@ func (h workerRouteHandlers) admitArtifact(e *httpx.Event, kind string) error {
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	e.Response.Header().Set("Vary", "Authorization")
 	repaired := false
-	if kind == "stackkit_runtime" && served.manifest.StackKits != nil {
+	if kind == "stackkit_runtime" && verifiedManifest.StackKits != nil {
 		var refused bool
-		if repaired, refused = h.repairStackKitsRuntime(e, served.manifest.StackKits.Version); refused {
+		if repaired, refused = h.repairStackKitsRuntime(e, verifiedManifest.StackKits.Version); refused {
 			return nil
 		}
 	}
-	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); !repaired && kind == "stackkit_runtime" && served.manifest.StackKits != nil &&
-		h.withheldStackKitsRuntime(e, served.manifest.StackKits.Version, installed, entry.SHA256) {
+	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); !repaired && kind == "stackkit_runtime" && verifiedManifest.StackKits != nil &&
+		h.withheldStackKitsRuntime(e, verifiedManifest.StackKits.Version, installed, entry.SHA256) {
 		// The edge admits a 304 only when the digest header names the caller's
 		// validator; here that is the installed bundle the node keeps.
 		e.Response.Header().Set("ETag", `"`+installed+`"`)

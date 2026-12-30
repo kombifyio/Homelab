@@ -244,7 +244,7 @@ func (s *PostgresStore) claimRelocationUnwindTx(ctx context.Context, tx *sql.Tx,
 	// 0. The source stack's content lock (shared) comes before any job row,
 	// the order the stack deletion purge takes (stack content lock, then the
 	// stack's job rows); createJobTx below re-takes it, which is a no-op.
-	if err := lockLiveStackTx(ctx, tx, req.TenantID, req.SourceStackID); err != nil {
+	if err := LockLiveStackTx(ctx, tx, req.TenantID, req.SourceStackID); err != nil {
 		if !errors.Is(err, ErrConflict) {
 			return nil, err
 		}

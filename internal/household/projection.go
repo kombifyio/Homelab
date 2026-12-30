@@ -102,6 +102,7 @@ func (s *Service) projectRevision(ctx context.Context, tenantID, owner string, r
 	projection := IdentityProjection{Key: hex.EncodeToString(key[:]), Revision: req.Revision, Action: req.Action, Username: binding.Username}
 	if req.Action == ActionAdd {
 		projection.Email, projection.DisplayName, projection.Apps = member.Email, member.DisplayName, apps
+		projection.ApproveExpiredReissue, projection.PasskeyReset = req.ApproveExpiredReissue, req.PasskeyReset
 	}
 	// Never fall back to a different stack or enrolled runtime after this
 	// binding, even when the first dispatch's effect/response is unknown.

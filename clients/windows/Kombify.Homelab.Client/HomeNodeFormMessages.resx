@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>Set up Home Node</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>Set up Home Node…</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>Home Node overview</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>A Home Node runs Homelab in an isolated Ubuntu Linux node in WSL2, with its own Guard and native Docker Engine (Docker Desktop is not used). Nothing on Windows changes beyond enabling and using WSL2.</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>The Home Node keeps running while this PC is on and you are signed in to Windows. A desktop PC is not a 24/7 host: this homelab and its apps pause while the PC sleeps or is shut down. Move to a dedicated server when it must stay online.</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>The pairing token comes from Homelab (Add a device). It is used once and is not saved.</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>Homelab pairs this node with the account signed in here; there is no token to copy.</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>Server</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>Homelab server URL this Home Node enrolls with.</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>Pairing token</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>One-time pairing token copied from Homelab (Add a device).</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>Ubuntu root file system</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>Path to the Ubuntu WSL root file system archive.</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>Check</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>Checks whether this PC meets Home Node requirements without making changes.</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>Set up</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>Sets up the Home Node on this PC.</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>Close</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>Cancel</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>Closes this dialog or cancels the running setup.</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>Home Node status</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>Current status of the Home Node check or setup.</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>Ready to check or set up this PC as a Home Node.</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>Checking this PC…</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>Setting up Home Node…</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>Plan checked; nothing was changed.</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Home Node is ready.</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>Restart Windows to finish enabling WSL2.</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>This PC cannot be a Home Node yet.</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>Setup stopped.</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>Cancelled.</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>Setup output</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>Shows Home Node check results, provisioning steps, and error messages.</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>A pairing token is required. Copy it from Homelab (Add a device).</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>Setup stopped before pairing: {0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>Paste a pairing token from Homelab (Add a device) and choose Set up again.</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>Cancelled.</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>Enter a valid Homelab server URL (HTTPS, or HTTP on localhost).</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>Enter an absolute path to the Ubuntu root file system file.</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>The client state directory must be an absolute path.</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>One of the Home Node settings is not valid. Check the server URL and file path and try again.</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>Windows denied access while preparing the Home Node. Check file permissions and try again.</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>A file or folder required for the Home Node could not be read or written. Check available disk space and file paths, then try again.</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>Windows could not start a required setup tool (such as WSL). Check that WSL is available and try again.</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>Home Node setup stopped because of an unexpected error. Try again, or restart the client.</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>This PC cannot be a Home Node yet: {0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>Windows must restart to finish enabling WSL2. Start the client again after the restart.</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>Plan checked; nothing was changed.</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Home Node is ready. It keeps running while this PC is on and you are signed in to Windows.</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>Setup stopped at {0}: {1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>an unknown step</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>planned</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>started</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>succeeded</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>failed</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>Enable WSL2 (Windows asks for permission once)</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>Create the isolated Ubuntu node</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>Turn on systemd in the node</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>Restart the node</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>Check systemd</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>Check the node cannot reach Windows</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>Install Docker Engine and pair the Guard</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>Check the node</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>Keep the node running while you are signed in</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>Home Node runs on Windows only.</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>Windows 10 21H2 or Windows 11 is required for WSL2.</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>At least 20 GB of free disk space is required.</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>The Ubuntu root file system is missing from this installation; repair or reinstall the client.</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>A step failed; the details above name it.</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>A pairing token is required. Copy it from Homelab (Add a device).</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>The Home Node is set up and paired and runs while this window is open, but the sign-in task that keeps it running without the window could not be created; choose Set up again to retry.</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>systemd could not be enabled in the node.</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>The node could not be isolated from Windows (interop and drive mounts stay on).</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>The node can still reach Windows (a drive is mounted or interop is on), so setup stopped.</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>This window is now signed in to another account. Close this dialog and open it again.</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>This device is no longer signed in to this account.</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>This device has no device key any more.</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>The Homelab sign-in in this window has ended. Sign in again, then set up the Home Node.</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>The device key store is busy. Try again in a minute.</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>Homelab could not create the pairing token right now. Try again in a minute.</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>This account is not an active member of its homelab.</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>This device is signed in to another account than this window.</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>This device's sign-in is no longer valid. Sign in again in this window.</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>Homelab could not confirm this device.</value></data>
+</root>

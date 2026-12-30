@@ -77,6 +77,47 @@ func (t *generatedTable) assetURL(slug string, asset iconAsset, formats ...strin
 	return ""
 }
 
+// Icon is one mirrored icon by its slug: the logo and the PNG native clients
+// draw. ok is false for a slug kombify does not mirror and for the icon of an
+// application whose logo kombify removed on request, so a caller can offer
+// exactly the icons this package already serves.
+func Icon(slug string) (logo *Logo, iconURL string, ok bool) {
+	t := loadGeneratedTable()
+	if strings.HasPrefix(slug, simpleIconsPrefix) || t.logoWithdrawn(slug) {
+		return nil, "", false
+	}
+	if logo = t.logo(slug); logo == nil {
+		return nil, "", false
+	}
+	return logo, t.rasterURL(slug), true
+}
+
+// logoWithdrawn reports an icon kombify no longer shows for its application.
+func (t *generatedTable) logoWithdrawn(slug string) bool {
+	for id, override := range t.overrides {
+		if override.Logo != logoRemoved {
+			continue
+		}
+		if app := t.apps[id]; id == slug || override.Icon == slug || (app != nil && app.Icon == slug) {
+			return true
+		}
+	}
+	return false
+}
+
+// IconSlug is the slug Icon resolves to this entry's logo, or "" when it is
+// drawn without one.
+func (e *Entry) IconSlug() string {
+	if e == nil || e.Logo == nil {
+		return ""
+	}
+	slug := e.iconSlug()
+	if _, _, ok := Icon(slug); !ok {
+		return ""
+	}
+	return slug
+}
+
 func genericIconURL(t *generatedTable) string {
 	return t.iconBase + genericIconSlug + ".png"
 }

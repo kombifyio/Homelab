@@ -2,35 +2,24 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/kombifyio/homelab/internal/backupjobs"
+	productnotifications "github.com/kombifyio/homelab/internal/notifications"
+	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 )
 
 const remoteCopyTermsScope = "entitlements.remote-copy:read"
 
-// remoteCopyTerms is Cloud's answer about the remote copy in one person's
+// remoteCopyTerms reads Cloud's answer about the remote copy in one person's
 // plan. Cloud alone knows the plan; Homelab carries out what it says.
-type remoteCopyTerms struct {
-	Subject           string `json:"subject"`
-	RequestedTenantID string `json:"requested_tenant_id"`
-	RequestID         string `json:"request_id"`
-	State             string `json:"state"`
-	Copy              *struct {
-		Cadence     string `json:"cadence"`
-		KeepDaily   int    `json:"keep_daily"`
-		KeepWeekly  int    `json:"keep_weekly"`
-		KeepMonthly int    `json:"keep_monthly"`
-		KeepYearly  int    `json:"keep_yearly"`
-		Photos      bool   `json:"photos"`
-	} `json:"copy"`
-}
-
 func (r *managedAppBudgetReader) remoteCopyTerms(ctx context.Context, tenantID, ownerID string) (backupjobs.Terms, error) {
-	var answer remoteCopyTerms
+	var answer backupjobs.RemoteCopyTermsPayload
 	requestID, err := r.read(ctx, remoteCopyTermsScope, ownerID, tenantID, &answer)
 	if err != nil {
 		return backupjobs.Terms{}, err
@@ -38,16 +27,7 @@ func (r *managedAppBudgetReader) remoteCopyTerms(ctx context.Context, tenantID, 
 	if answer.Subject != ownerID || answer.RequestedTenantID != tenantID || answer.RequestID != requestID {
 		return backupjobs.Terms{}, errors.New("cloud answered for another person or organization")
 	}
-	terms := backupjobs.Terms{State: backupjobs.PlanState(answer.State)}
-	if terms.State != backupjobs.PlanIncluded {
-		return terms, nil
-	}
-	if answer.Copy == nil {
-		return backupjobs.Terms{}, errors.New("cloud names no terms for the included remote copy")
-	}
-	terms.Cadence, terms.Photos = backupjobs.Cadence(answer.Copy.Cadence), answer.Copy.Photos
-	terms.KeepDaily, terms.KeepWeekly, terms.KeepMonthly, terms.KeepYearly = answer.Copy.KeepDaily, answer.Copy.KeepWeekly, answer.Copy.KeepMonthly, answer.Copy.KeepYearly
-	return terms, nil
+	return answer.ToTerms()
 }
 
 // testLaneRemoteCopyTerms gives the runtime test lane's own tenant what a Pro
@@ -74,13 +54,16 @@ func remoteCopyLedger(boot *v2Boot, log *logger.Logger) *backupjobs.Store {
 		}
 		return nil
 	}
+	if provider := homeCopyProvider(); provider != nil {
+		store.WithKeyChangeCheck(provider.CheckKeyChange)
+	}
 	return store
 }
 
 // composeRemoteCopyReconciler builds the loop that keeps every home's remote
 // copy at what its owner's plan promises. It returns nil on an installation
 // that has no Cloud plans to follow, such as a self-hosted Homelab.
-func composeRemoteCopyReconciler(boot *v2Boot, log *logger.Logger) *backupjobs.Reconciler {
+func composeRemoteCopyReconciler(boot *v2Boot, outbox *productnotifications.Outbox, log *logger.Logger) *backupjobs.Reconciler {
 	store := remoteCopyLedger(boot, log)
 	if store == nil {
 		return nil
@@ -105,7 +88,7 @@ func composeRemoteCopyReconciler(boot *v2Boot, log *logger.Logger) *backupjobs.R
 	default:
 		return nil
 	}
-	reconciler, err := backupjobs.NewReconciler(backupjobs.ReconcilerConfig{
+	cfg := backupjobs.ReconcilerConfig{
 		Store: store, Terms: terms, Lock: boot.backgroundLock,
 		Immediately: func(tenantID string) bool { return laneTenant != "" && tenantID == laneTenant },
 		OnError: func(tenantID, stackID string, err error) {
@@ -113,9 +96,31 @@ func composeRemoteCopyReconciler(boot *v2Boot, log *logger.Logger) *backupjobs.R
 				log.Warn("remote_copy_terms_blocked", "tenant_id", tenantID, "stack_id", stackID, "error", err)
 			}
 		},
-	})
+	}
+	// Only real hosted Cloud terms with storage encryption custody drive
+	// personal advance warnings; synthetic local E2E lane terms stay silent.
+	if encryptor := storageauth.GetEncryptor(); boot.saasMode && laneTenant == "" && outbox != nil && encryptor != nil {
+		cfg.NotifyCopiesWarning = copiesWarningNotifier(outbox)
+		cfg.CopiesWarningEncryptor = encryptor
+	}
+	reconciler, err := backupjobs.NewReconciler(cfg)
 	if err != nil {
 		return unavailable("reconciler_invalid", err)
 	}
 	return reconciler
+}
+
+// copiesWarningNotifier enqueues eligible personal advance warnings inside a
+// separate tenant-scoped transaction after the home's remote-copy schedule has
+// committed.
+func copiesWarningNotifier(outbox *productnotifications.Outbox) backupjobs.CopiesWarningNotifier {
+	return func(ctx context.Context, tx *sql.Tx, notice backupjobs.CopiesWarningNotice) error {
+		events := productnotifications.CopiesExpiringNotice{Target: notice.Target}.Events()
+		for _, event := range events {
+			if err := outbox.EnqueueTx(ctx, tx, event); err != nil {
+				return fmt.Errorf("enqueue expiring managed copy warning: %w", err)
+			}
+		}
+		return nil
+	}
 }

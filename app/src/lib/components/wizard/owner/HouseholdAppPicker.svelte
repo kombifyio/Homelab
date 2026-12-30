@@ -19,11 +19,11 @@
   } = $props();
 
   // Suggestions only. Replace the visible checkboxes without saving or changing a role.
+  // The same three people and apps as kombify Cloud offers.
   const suggestions: { label: MessageKey; apps: HouseholdApp[] }[] = [
-    { label: "wizard.identity.partnerApps", apps: ["photos", "files"] },
-    { label: "wizard.identity.childApps", apps: ["media"] },
-    { label: "wizard.identity.familyApps", apps: ["photos", "media"] },
-    { label: "wizard.identity.guestApps", apps: ["photos"] },
+    { label: "wizard.identity.adultApps", apps: ["photos", "media", "smart-home", "files"] },
+    { label: "wizard.identity.childApps", apps: ["photos", "media", "smart-home"] },
+    { label: "wizard.identity.guestApps", apps: ["photos", "media"] },
   ];
 
   let selected = $state<HouseholdApp[]>([]);

@@ -72,21 +72,24 @@ export function parseApiError(err: unknown): ParsedApiError {
       ? (err as { retryable: boolean }).retryable
       : undefined;
   const outcome = normalizeServerOutcome(details) ?? undefined;
-  // The two refusals a person meets for their account, and the one while their
-  // homelab's address changes, are said in their own language wherever an error
-  // is shown.
+  // The two refusals a person meets for their account, the one while their
+  // homelab's address changes and the one after a rollback that kept the saved
+  // setup are said in their own language wherever an error is shown.
   const refused = homeChangeRefusalOf({ status, outcome });
-  const reachOpen =
-    (details as { reason_code?: unknown } | null | undefined)?.reason_code ===
-    "home_reach_open";
+  const reason = (details as { reason_code?: unknown } | null | undefined)
+    ?.reason_code;
   return {
     status,
     code,
     message: refused
       ? tr(HOME_CHANGE_TEXT[refused])
-      : reachOpen
+      : reason === "home_reach_open"
         ? tr("serverHome.reach.open")
-        : messageFromUnknown(err),
+        : reason === "rolled_back_setup_undecided"
+          ? tr("ui.savedSetup.undecided")
+          : status === 409 && reason === "creation_account_changed"
+            ? tr("ui.homeAssistantMove.accountUnverified")
+            : messageFromUnknown(err),
     details,
     retryable,
     outcome,
@@ -153,6 +156,16 @@ export function homeChangeRefusalOf(
   return parsed.status === 403 && parsed.outcome?.reasonCode === "owner_decides"
     ? "owner_decides"
     : null;
+}
+
+/** Whether the server or page account guard rejected the request because the signed-in account changed. */
+export function isCreationAccountChanged(cause: unknown): boolean {
+  const { status, details } = parseApiError(cause);
+  return (
+    status === 409 &&
+    (details as { reason_code?: unknown } | null | undefined)?.reason_code ===
+      "creation_account_changed"
+  );
 }
 
 export function isCancelledRequestError(err: unknown): boolean {

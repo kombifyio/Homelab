@@ -221,6 +221,17 @@ func (e guardExecution) terminalEligibilityProbe() func(context.Context) ([]byte
 	}
 }
 
+// containerRuntimeProbe describes the container runtime through the executor,
+// which alone can read root's own Compose plugin.
+func (e guardExecution) containerRuntimeProbe() func(context.Context) ([]byte, error) {
+	if e.remote == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]byte, error) {
+		return e.remote.ProbeDockerKind(ctx, guardexec.DockerProbeRuntime)
+	}
+}
+
 // containerStartsProbe reads when the running containers started and whether
 // their restart policy started them.
 func (e guardExecution) containerStartsProbe() func(context.Context) ([]byte, error) {

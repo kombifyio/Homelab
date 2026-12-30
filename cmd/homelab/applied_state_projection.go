@@ -28,11 +28,20 @@ func (p appliedStateProjector) ObserveTerminalJob(ctx context.Context, job jobs.
 	if p.store == nil {
 		return nil
 	}
-	change, ok := jobs.AppliedStateChangeForJob(job, appliedStateCatalog(ctx, job))
+	facts := appliedStateCatalog(ctx, job)
+	var servers []controlplane.ServerRuntime
+	if tenantID := appliedStateTenant(job); tenantID != "" && (job.Type == jobs.JobTypeDeploy || job.Type == jobs.JobTypeStackKitLifecycle) {
+		listed, err := p.store.ListServerRuntimesByTenant(ctx, tenantID, strings.TrimSpace(job.TargetID))
+		if err != nil {
+			return err
+		}
+		servers, facts.Servers = listed, jobs.AppliedStateActiveServers(listed, strings.TrimSpace(job.TargetID))
+	}
+	change, ok := jobs.AppliedStateChangeForJob(job, facts)
 	if !ok {
 		return nil
 	}
-	err := p.record(ctx, change)
+	err := p.record(ctx, change, servers)
 	if errors.Is(err, controlplane.ErrAppliedStateNotProvisioned) {
 		// Before migration 210 no row exists that a skipped write could leave
 		// wrong; retrying would hold the job's terminal sync open.
@@ -41,14 +50,10 @@ func (p appliedStateProjector) ObserveTerminalJob(ctx context.Context, job jobs.
 	return err
 }
 
-func (p appliedStateProjector) record(ctx context.Context, change jobs.AppliedStateChange) error {
+func (p appliedStateProjector) record(ctx context.Context, change jobs.AppliedStateChange, servers []controlplane.ServerRuntime) error {
 	if verification := change.Verification; verification != nil {
 		// Bind each node to the server that holds it now, so a server that
 		// later takes over the node slot never inherits this evidence.
-		servers, err := p.store.ListServerRuntimesByTenant(ctx, verification.TenantID, verification.StackID)
-		if err != nil {
-			return err
-		}
 		verification.ServerIDs = map[string]string{}
 		for nodeRef := range verification.NodeWorkloads {
 			verification.ServerIDs[nodeRef] = jobs.AppliedStateServerForNode(servers, verification.StackID, nodeRef)
@@ -85,15 +90,19 @@ func (p appliedStateProjector) record(ctx context.Context, change jobs.AppliedSt
 	return nil
 }
 
-// appliedStateCatalog is the use-case catalog Homelab runs with and the
-// exact pinned release of the job's deployment. Without both
-// the record keeps workloads unresolved.
-func appliedStateCatalog(ctx context.Context, job jobs.JobSnapshot) jobs.AppliedStateCatalog {
+func appliedStateTenant(job jobs.JobSnapshot) string {
 	tenantID, _ := job.Payload["tenant_id"].(string)
 	if tenantID == "" {
 		tenantID, _ = job.Result["tenant_id"].(string)
 	}
-	release, err := jobs.TargetStackKitReleaseForStack(ctx, strings.TrimSpace(tenantID), job.TargetID)
+	return strings.TrimSpace(tenantID)
+}
+
+// appliedStateCatalog is the use-case catalog Homelab runs with and the
+// exact pinned release of the job's deployment. Without both
+// the record keeps workloads unresolved.
+func appliedStateCatalog(ctx context.Context, job jobs.JobSnapshot) jobs.AppliedStateCatalog {
+	release, err := jobs.TargetStackKitReleaseForStack(ctx, appliedStateTenant(job), job.TargetID)
 	if err != nil || release == nil {
 		return jobs.AppliedStateCatalog{}
 	}

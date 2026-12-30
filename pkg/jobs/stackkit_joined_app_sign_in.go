@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -41,7 +43,10 @@ const (
 // JoinedAppSignInTarget is the homelab's Authority for a joined server's
 // deploy, with what Homelab recorded at the server's last bind.
 type JoinedAppSignInTarget struct {
-	AuthorityStackID string
+	AuthorityStackID   string
+	AuthorityOrigin    string
+	AuthorityLocalOnly bool
+	AuthorityDeparted  bool
 	// AuthorityNode resolves the Authority's server. It is called only when
 	// the Authority must register something: a deploy that asks it for nothing
 	// does not depend on it.
@@ -171,33 +176,78 @@ func missingCapability(err error) bool {
 	return ok || strings.Contains(err.Error(), "missing_capability: ")
 }
 
-// run is called after generate and plan and before Apply. It returns nil when
-// Apply may run. It stops a deploy only once StackKits stated that the
-// Authority must register something. Where that cannot be asked (a server that
-// reports no zone site, as every Cloud Kit server, an older StackKits or an
-// older Guard) the deploy runs as before, and StackKits' own Apply refuses an
-// application whose sign-in is missing.
-//
-//nolint:gocyclo // one ordered list of decisions and refusals before Apply
-func (s *joinedAppSignIn) run(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release) error {
+func (s *joinedAppSignIn) localJoinRequired(base StackKitLifecycleRequest) bool {
+	return NormalizeStackKitRef(base.StackKit) == specv2.KitSlugBasement && specv2.IsLocalOnlyDomain(base.Domain) &&
+		(s.target.AuthorityLocalOnly || specv2.IsLocalOnlyChildZone(base.Domain))
+}
+
+// For a local-only child this read must succeed before INIT, trust import,
+// generation or plan. Other deployments retain their optional post-plan
+// discovery for the application registration step.
+func (s *joinedAppSignIn) verifySite(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release) (bool, error) {
 	joined := joinedNodeOf(base)
 	tenant, owner := base.TenantID, base.OwnerID
+	requireJoined := s.localJoinRequired(base)
+	if s.target.AuthorityDeparted {
+		if requireJoined {
+			return false, s.refuse(JoinedAppSignInAuthorityUnreachable, errors.New("the homelab's identity Authority has departed; refusing a second independent apply until the Authority is current"))
+		}
+		return false, nil
+	}
 	if !stackkitcommand.ReleaseAtLeast(AddressedStackKitVersion(ctx, tenant, joined.AgentID, release), stackkitcommand.MinJoinedAppSignInRelease) {
-		return nil
+		if requireJoined {
+			return false, s.refuse(JoinedAppSignInNeedsStackKitsUpdate, fmt.Errorf("a local-only second server requires StackKits %s or newer to verify its Authority join before apply", stackkitcommand.MinJoinedAppSignInRelease))
+		}
+		return false, nil
 	}
 	raw, err := joinedAppStep(ctx, sender, jobID+"-app-site", joined, tenant, owner, stackkitcommand.HandoffIdentityZoneSite, nil, release)
 	if err != nil {
 		s.guardOutdated = missingCapability(err)
-		return ctx.Err()
+		if requireJoined && s.guardOutdated {
+			return false, s.refuse(JoinedAppSignInNeedsGuardUpdate, fmt.Errorf("update this server's Guard to verify its Authority join before apply: %w", err))
+		}
+		if requireJoined {
+			return false, s.refuse(JoinedAppSignInFailed, fmt.Errorf("could not verify this server's Authority join before apply: %w", err))
+		}
+		return false, ctx.Err()
 	}
 	var site identityJoinSite
 	if json.Unmarshal(raw, &site) != nil || site.Role != "joined" {
-		return nil
+		if requireJoined {
+			return false, s.refuse(JoinedAppSignInFailed, fmt.Errorf("this server has not joined the homelab's Authority (%s) yet; refusing a second independent apply", s.target.AuthorityStackID))
+		}
+		return false, nil
+	}
+	if requireJoined {
+		domain := specv2.NormalizeLocalOnlyName(base.Domain)
+		authority := specv2.NormalizeLocalOnlyName(s.target.AuthorityOrigin)
+		if !site.LocalChildZones || !s.target.AuthorityLocalOnly || authority != specv2.LocalOnlyCanonicalDomain ||
+			specv2.NormalizeLocalOnlyName(site.AuthorityDomain) != authority || !specv2.IsLocalOnlyChildZone(base.Domain) ||
+			specv2.NormalizeLocalOnlyName(site.Domain) != domain || site.ServerRef == "" {
+			return false, s.refuse(JoinedAppSignInFailed, errors.New("this server does not report the configured child zone and local Authority"))
+		}
+		zone, _, err := specv2.ValidateLocalOnlyChildHostnames(site.AuthorityDomain, site.Hostnames)
+		if err != nil || zone != domain || !slices.ContainsFunc(site.Hostnames, func(host string) bool { return specv2.NormalizeLocalOnlyName(host) == zone }) {
+			return false, s.refuse(JoinedAppSignInFailed, errors.New("this server is not approved for the configured child zone"))
+		}
+	}
+	return true, nil
+}
+
+// run registers the generated application's sign-in before Apply.
+func (s *joinedAppSignIn) run(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release) error {
+	joined := joinedNodeOf(base)
+	tenant, owner := base.TenantID, base.OwnerID
+	requireJoined := s.localJoinRequired(base)
+	if !requireJoined {
+		if joinedSite, err := s.verifySite(ctx, sender, jobID, base, release); err != nil || !joinedSite {
+			return err
+		}
 	}
 	request, parsed, err := s.request(ctx, sender, jobID+"-app-request", joined, tenant, owner, false, release)
 	if err != nil {
 		var refused *joinedAppSignInError
-		if errors.As(err, &refused) && refused.reason == JoinedAppSignInNeedsGuardUpdate {
+		if !requireJoined && errors.As(err, &refused) && refused.reason == JoinedAppSignInNeedsGuardUpdate {
 			s.guardOutdated = true
 			return nil
 		}

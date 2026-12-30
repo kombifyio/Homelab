@@ -1,5 +1,10 @@
 <script lang="ts">
   import { ArrowUpRight, Check, Layers, RefreshCw } from "@lucide/svelte";
+  import {
+    existingHomeAssistantHref,
+    installationMark,
+  } from "#lib/adoption/existing-home-assistant.js";
+  import { useCreationContext } from "#lib/creation/context.js";
   import type { DetectedExistingApp } from "#lib/api/unifier.js";
   import { tr } from "#lib/i18n.svelte.js";
   import { isSmartHomeApp } from "#lib/wizard/existing-apps.js";
@@ -19,9 +24,15 @@
     compact?: boolean;
   } = $props();
 
+  const creation = useCreationContext();
+
   const firstClassApps = $derived(
     apps.filter((app) => app.spectrum_tier === "first_class"),
   );
+  const smartHomeApps = $derived(firstClassApps.filter(isSmartHomeApp));
+  const multipleSmartHome = $derived(smartHomeApps.length > 1);
+  const adoptingExistingGlobal = $derived(smartHomeOrigin === "existing");
+  const settingUpNewGlobal = $derived(smartHomeOrigin === "new");
 
   function appIcon(app: DetectedExistingApp): string | undefined {
     return app.logo?.url || app.icon_url || undefined;
@@ -29,6 +40,20 @@
 
   function appDocs(app: DetectedExistingApp): string | undefined {
     return app.docs_url || app.homepage_url || undefined;
+  }
+
+  function nonSmartHomeNote(app: DetectedExistingApp): string | undefined {
+    if (app.adoption_mode === "stack_it") {
+      return tr("wizard.existingApps.stackItNote");
+    }
+    if (app.adoption_mode === "unsupported") {
+      return tr(
+        app.adoption_reason_code === "application_part_of_known"
+          ? "ui.services.adoptionPartOfKnown"
+          : "ui.services.adoptionProfileMissing",
+      );
+    }
+    return undefined;
   }
 </script>
 
@@ -59,11 +84,25 @@
     </div>
 
     <ul class="space-y-2.5">
-      {#each firstClassApps as app (app.service_id || app.app_id)}
+      {#each firstClassApps as app (`${app.service_id || ""}:${app.source?.server_id || ""}:${app.source?.ref || app.app_id}:${app.compose_project || ""}:${app.container_id || ""}`)}
         {@const icon = appIcon(app)}
         {@const docs = appDocs(app)}
         {@const smartHome = isSmartHomeApp(app)}
-        {@const adoptingExisting = smartHome && smartHomeOrigin !== "new"}
+        {@const mark = installationMark(app, firstClassApps)}
+        {@const note = smartHome ? undefined : nonSmartHomeNote(app)}
+        {@const adoptingExisting =
+          smartHome && !multipleSmartHome && smartHomeOrigin === "existing"}
+        {@const settingUpNew =
+          smartHome && !multipleSmartHome && smartHomeOrigin === "new"}
+        {@const reviewHref = smartHome
+          ? existingHomeAssistantHref({
+              installation: app.source?.ref || undefined,
+              server: app.source?.server_id || undefined,
+              ...creation.existingHomeAssistant,
+              answer:
+                compact && smartHomeOrigin !== "new" ? "existing" : undefined,
+            })
+          : undefined}
         <li
           class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card/80 px-3 py-2.5"
           data-testid={`detected-existing-app-${app.app_id}`}
@@ -89,6 +128,15 @@
                 <strong class="font-medium text-foreground">
                   {app.display_name}
                 </strong>
+                {#if mark}<bdi
+                    class="text-xs [overflow-wrap:anywhere]"
+                    data-testid="installation-mark">{mark}</bdi
+                  >{/if}
+                {#if app.source?.version}
+                  <span class="text-xs text-muted-foreground">
+                    <bdi>{app.source.version}</bdi>
+                  </span>
+                {/if}
                 {#if app.vendor_name}
                   <span class="text-xs text-muted-foreground">
                     {tr("wizard.existingApps.byVendor", {
@@ -108,50 +156,105 @@
                   </a>
                 {/if}
               </div>
-              {#if !smartHome}
+              {#if note}
                 <p class="text-xs text-muted-foreground">
-                  {tr("wizard.existingApps.stackItNote")}
+                  {note}
                 </p>
               {/if}
             </div>
           </div>
 
-          {#if smartHome && (onAdopt || onOverride)}
+          {#if smartHome}
             <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {adoptingExisting
-                  ? 'border-primary bg-primary text-primary-foreground'
-                  : 'border-border bg-background text-foreground hover:border-primary'}"
-                aria-pressed={adoptingExisting}
-                data-testid="existing-app-adopt-btn"
-                onclick={() => onAdopt?.(app)}
-              >
-                {#if adoptingExisting}
-                  <Check size={13} aria-hidden="true" />
-                  {tr("wizard.existingApps.adopted")}
-                {:else}
-                  {tr("wizard.existingApps.adoptInPlace")}
-                {/if}
-              </button>
-              <button
-                type="button"
-                class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {!adoptingExisting
-                  ? 'border-primary bg-primary/10 text-primary'
-                  : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
-                aria-pressed={!adoptingExisting}
-                data-testid="existing-app-override-btn"
-                onclick={() => onOverride?.(app)}
-              >
-                <RefreshCw size={12} aria-hidden="true" />
-                {!adoptingExisting
-                  ? tr("wizard.existingApps.freshSelected")
-                  : tr("wizard.existingApps.installFresh")}
-              </button>
+              {#if reviewHref}
+                <a
+                  href={reviewHref}
+                  class="inline-flex items-center gap-1 rounded-md border border-primary/50 bg-background px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:border-primary hover:bg-primary/5"
+                  data-testid="existing-home-assistant-link"
+                >
+                  {tr("wizard.existingApps.viewHomeAssistant")}
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+              {/if}
+              {#if !multipleSmartHome && (onAdopt || onOverride)}
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {adoptingExisting
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-background text-foreground hover:border-primary'}"
+                  aria-pressed={adoptingExisting}
+                  data-testid="existing-app-adopt-btn"
+                  onclick={() => onAdopt?.(app)}
+                >
+                  {#if adoptingExisting}
+                    <Check size={13} aria-hidden="true" />
+                    {tr("wizard.existingApps.adopted")}
+                  {:else}
+                    {tr("ui.existingHomeAssistant.choice.existing")}
+                  {/if}
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {settingUpNew
+                    ? 'border-primary bg-primary/10 text-primary'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+                  aria-pressed={settingUpNew}
+                  data-testid="existing-app-override-btn"
+                  onclick={() => onOverride?.(app)}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  {settingUpNew
+                    ? tr("wizard.existingApps.freshSelected")
+                    : tr("wizard.existingApps.installFresh")}
+                </button>
+              {/if}
             </div>
           {/if}
         </li>
       {/each}
     </ul>
+    {#if multipleSmartHome && (onAdopt || onOverride)}
+      <div
+        class="flex flex-wrap items-center gap-2 pt-1"
+        data-testid="existing-app-shared-decision"
+      >
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {adoptingExistingGlobal
+            ? 'border-primary bg-primary text-primary-foreground'
+            : 'border-border bg-background text-foreground hover:border-primary'}"
+          aria-pressed={adoptingExistingGlobal}
+          data-testid="existing-app-adopt-btn"
+          onclick={() => {
+            const first = smartHomeApps[0];
+            if (first) onAdopt?.(first);
+          }}
+        >
+          {#if adoptingExistingGlobal}
+            <Check size={13} aria-hidden="true" />
+            {tr("wizard.existingApps.adopted")}
+          {:else}
+            {tr("ui.existingHomeAssistant.choice.existing")}
+          {/if}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors {settingUpNewGlobal
+            ? 'border-primary bg-primary/10 text-primary'
+            : 'border-border bg-background text-muted-foreground hover:text-foreground'}"
+          aria-pressed={settingUpNewGlobal}
+          data-testid="existing-app-override-btn"
+          onclick={() => {
+            const first = smartHomeApps[0];
+            if (first) onOverride?.(first);
+          }}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+          {settingUpNewGlobal
+            ? tr("wizard.existingApps.freshSelected")
+            : tr("wizard.existingApps.installFresh")}
+        </button>
+      </div>
+    {/if}
   </section>
 {/if}

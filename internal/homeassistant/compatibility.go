@@ -152,6 +152,33 @@ func EvaluateCoreCompatibility(rawVersion string, components []string, mcpEndpoi
 	return out
 }
 
+// ReasonVersionUnsupported is the closed conflict reason_code emitted whenever
+// a Home Assistant Core version is outside SupportedCoreVersionRange or cannot
+// be read as a supported production release.
+const ReasonVersionUnsupported = "home_assistant_version_unsupported"
+
+// UnsupportedVersionMessage is shared by the connection and the worker.
+var UnsupportedVersionMessage = "The Home Assistant version is missing or unsupported. Nothing was changed. Supported Core versions are " + SupportedCoreVersionRange + "."
+
+// ErrVersionUnsupported refuses a Home Assistant whose Core version is outside the
+// supported range or cannot be read.
+var ErrVersionUnsupported = errors.New("home Assistant Core version is unsupported or unreadable")
+
+// RequireSupportedCoreVersion enforces a supported production Home Assistant
+// Core release (strict YYYY.M.P inside SupportedCoreVersionRange).
+func RequireSupportedCoreVersion(raw string) error {
+	if _, supported, err := IsSupportedCoreVersion(strings.TrimSpace(raw)); err != nil || !supported {
+		return ErrVersionUnsupported
+	}
+	return nil
+}
+
+// RequireSupportedVersion refuses to link, attach or report as healthy what runs an
+// unsupported Core. A probe alone stays possible and names the reason itself.
+func (o Observation) RequireSupportedVersion() error {
+	return RequireSupportedCoreVersion(o.CoreVersion)
+}
+
 func isDigits(value string) bool {
 	if value == "" {
 		return false

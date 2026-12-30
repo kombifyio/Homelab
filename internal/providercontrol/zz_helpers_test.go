@@ -182,7 +182,7 @@ func openNativeAdmissionIntegrationDBWithProfile(
 	ownerPassword := strings.ReplaceAll(uuid.NewString(), "-", "")
 	statements := []string{"CREATE ROLE " + owner + " LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '" + ownerPassword + "'"}
 	createdRoles := []string{}
-	for _, role := range []string{"techstack_application", "techstack_backup_worker", "techstack_household_worker", "techstack_platform_projection_system"} {
+	for _, role := range []string{"techstack_application", "techstack_backup_worker", "techstack_household_worker", "techstack_platform_projection_system", "homelab_datasubject_definer"} {
 		var exists bool
 		if err := adminDatabase.QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
 			_ = adminDatabase.Close()
@@ -195,7 +195,9 @@ func openNativeAdmissionIntegrationDBWithProfile(
 	}
 	statements = append(statements,
 		"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "+owner+" WITH GRANT OPTION",
-		"CREATE DATABASE "+quotedDatabase+" OWNER "+owner)
+		"CREATE DATABASE "+quotedDatabase+" OWNER "+owner,
+		// Migration 242 hands its erasure routines to this role.
+		"GRANT homelab_datasubject_definer TO "+owner+" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE")
 
 	scopedConfig := adminConfig.Copy()
 	scopedConfig.Database = databaseName
@@ -398,6 +400,7 @@ func openRestrictedNativeAdmissionRuntimeDB(t *testing.T, adminDatabase *sql.DB)
 		"substrate_lock_binding(text,text,bigint)",
 		"managed_runtime_capacity_policy_digest(text,text,text,text,text,integer,text)",
 		"provider_control_lock_runtime_lease_projection(text)",
+		"managed_runtime_support_replacement_fleet()",
 		"provider_control_count_unsettled_generation_dispatch_guards(text,uuid)",
 	} {
 		// #nosec G202 -- function and role identifiers are fixed or locally generated and quoted.
@@ -477,8 +480,6 @@ func nativeProvisionAdmissionFixture() NativeProvisionAdmissionRequest {
 		DesiredSpec:    json.RawMessage(`{"region":"de","cpu":4,"ram":8}`),
 	}
 }
-
-var contractNow = time.Date(2026, 7, 17, 16, 0, 0, 0, time.UTC)
 
 func testCredentialHandle() credentialHandleRow {
 	return credentialHandleRow{

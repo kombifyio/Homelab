@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -15,8 +16,107 @@ import (
 	"github.com/google/uuid"
 )
 
-const rilAuthorityPath = "/v1/internal/ril/authority"
-const managedEligibilitySchema = "kombify.ril-managed-restart-eligibility.v1"
+const (
+	rilAuthorityPath         = "/v1/internal/ril/authority"
+	managedEligibilitySchema = "kombify.ril-managed-restart-eligibility.v1"
+	targetKindAdoptedApp     = "adopted-application"
+)
+
+var (
+	rilStableIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$`)
+	rilContainerIDPattern         = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	rilAdoptedEvidenceSinkPattern = regexp.MustCompile(`^evidence:service-action/adopted-ha-[a-f0-9]{32}$`)
+	rilIncidentKeyPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{1,255}$`)
+)
+
+// AdoptedRestartEligibilityTarget carries the canonical adopted-application
+// target identity for Gateway K40 managed-restart-eligibility checks so active
+// adopted-HA escalation interlocks are enforced without affecting native
+// StackKits server recovery.
+type AdoptedRestartEligibilityTarget struct {
+	ServerID          string
+	ServiceID         string
+	ServiceControlKey string
+	ContainerID       string
+	EvidenceSinkRef   string
+	IncidentKey       string
+}
+
+func validateAdoptedRestartEligibilityTarget(target AdoptedRestartEligibilityTarget) error {
+	if !rilStableIDPattern.MatchString(target.ServerID) {
+		return errors.New("adopted restart eligibility serverId invalid")
+	}
+	if target.ServiceID != "" && !rilStableIDPattern.MatchString(target.ServiceID) {
+		return errors.New("adopted restart eligibility serviceId invalid")
+	}
+	if target.ServiceControlKey != "" && !rilStableIDPattern.MatchString(target.ServiceControlKey) {
+		return errors.New("adopted restart eligibility serviceControlKey invalid")
+	}
+	if target.ContainerID != "" && !rilContainerIDPattern.MatchString(target.ContainerID) {
+		return errors.New("adopted restart eligibility containerId invalid")
+	}
+	if target.EvidenceSinkRef != "" && !rilAdoptedEvidenceSinkPattern.MatchString(target.EvidenceSinkRef) {
+		return errors.New("adopted restart eligibility evidenceSinkRef invalid")
+	}
+	if target.IncidentKey != "" && !rilIncidentKeyPattern.MatchString(target.IncidentKey) {
+		return errors.New("adopted restart eligibility incidentKey invalid")
+	}
+	if target.ContainerID == "" && target.EvidenceSinkRef == "" && target.IncidentKey == "" &&
+		target.ServiceID == "" && target.ServiceControlKey == "" {
+		return errors.New("adopted restart eligibility target identity required")
+	}
+	return nil
+}
+
+// AdoptedRestartEligible reads one short-lived owner-bound prerequisite for an
+// adopted application target, passing its canonical target identity so Gateway
+// K40 enforces any active escalation retry interlock for that target.
+func (g *Gateway) AdoptedRestartEligible(ctx context.Context, owner, tenant string, target AdoptedRestartEligibilityTarget) (bool, error) {
+	if g == nil || owner == "" || tenant == "" ||
+		strings.TrimSpace(owner) != owner || strings.TrimSpace(tenant) != tenant ||
+		strings.ContainsAny(owner, " \t\r\n") || len(owner) > 255 {
+		return false, errors.New("adopted restart eligibility input invalid")
+	}
+	if err := validateAdoptedRestartEligibilityTarget(target); err != nil {
+		return false, err
+	}
+	requestID := uuid.NewString()
+	body, err := json.Marshal(struct {
+		Operation         string `json:"operation"`
+		ServerID          string `json:"serverId"`
+		RequestID         string `json:"requestId"`
+		TargetKind        string `json:"targetKind"`
+		ServiceID         string `json:"serviceId,omitempty"`
+		ServiceControlKey string `json:"serviceControlKey,omitempty"`
+		ContainerID       string `json:"containerId,omitempty"`
+		EvidenceSinkRef   string `json:"evidenceSinkRef,omitempty"`
+		IncidentKey       string `json:"incidentKey,omitempty"`
+	}{
+		Operation:         "managed-restart-eligibility",
+		ServerID:          target.ServerID,
+		RequestID:         requestID,
+		TargetKind:        targetKindAdoptedApp,
+		ServiceID:         target.ServiceID,
+		ServiceControlKey: target.ServiceControlKey,
+		ContainerID:       target.ContainerID,
+		EvidenceSinkRef:   target.EvidenceSinkRef,
+		IncidentKey:       target.IncidentKey,
+	})
+	if err != nil {
+		return false, err
+	}
+	start := time.Now()
+	var raw json.RawMessage
+	status, err := g.do(ctx, "ril-authority:managed-restart-eligibility", http.MethodPost, rilAuthorityPath, body,
+		&servicecall.OnBehalfOf{Sub: owner, OrgID: tenant}, &raw)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, errors.New("managed restart eligibility status invalid")
+	}
+	return parseManagedRestartEligibility(raw, owner, tenant, target.ServerID, requestID, start, time.Now())
+}
 
 // ManagedRestartEligible reads one short-lived owner-bound prerequisite. It
 // grants no lease or authority to act and must be requested again at each

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -20,6 +21,22 @@ const (
 // cube feature; Newark (us/ewr) has it too, Las Vegas (us/las) does not
 // (GET /locations, 2026-12-23).
 const IONOSRegionAmerica = "us/mci"
+
+// CentronPool is the centron resource pool the default location stands for.
+// ccloud reports no place for a pool, so any other pool has no known location.
+const CentronPool = "pool_aw3_ssd"
+
+// centronRegion is the region centron orders for the default location record.
+const centronRegion = "de-fra"
+
+// defaultLocationSpellings are the other names of the default location that
+// orders and leases recorded for a provider.
+var defaultLocationSpellings = map[string][]string{
+	ProviderIONOS: {
+		"default", DefaultIONOSDatacenter, centronRegion, "fra", "frankfurt", "de-fra-2", "fra2", "frankfurt-2",
+	},
+	ProviderCentron: {"default", DefaultIONOSDatacenter, "fra", "frankfurt", CentronPool},
+}
 
 // Location is one place a buyer can choose for a managed server. The size and
 // its price are the same everywhere; which providers build there is not.
@@ -44,7 +61,7 @@ var locations = []Location{
 	{
 		ID: "europe", CountryCode: "DE", Place: "Frankfurt", EU: true, Default: true,
 		ProviderRegions: map[string]string{
-			ProviderIONOS: IONOSCubeDatacenter, ProviderCentron: "de-fra", ProviderGCP: GCPRegion,
+			ProviderIONOS: IONOSCubeDatacenter, ProviderCentron: centronRegion, ProviderGCP: GCPRegion,
 		},
 	},
 	{
@@ -133,31 +150,40 @@ func locationOf(providerID, region string) Location {
 // CanonicalOrderRegion validates the region an order names for its provider and
 // returns the one the order records. An empty result is the provider's own
 // default in the default location, which is how every order before the location
-// choice was recorded. A region this catalog knows from another provider or,
-// for Google Cloud, does not know at all is refused: the server would be
-// created somewhere the buyer did not choose. Any other region of the other
-// providers is one of their spellings of the default location.
+// choice was recorded. A region the provider does not build in is refused: the
+// server would be created somewhere the buyer did not choose. Customer
+// substrates and other providers without locations here are not judged.
 func CanonicalOrderRegion(providerID, region string) (string, error) {
 	region = regionSpelling(providerID, region)
 	if region == "" {
 		return "", nil
 	}
-	known := false
+	managed := false
 	for _, location := range locations {
-		if location.ProviderRegions[providerID] == region {
+		own, builds := location.ProviderRegions[providerID]
+		managed = managed || builds
+		if own == region {
 			if location.Default {
 				return "", nil
 			}
 			return region, nil
 		}
-		for _, other := range location.ProviderRegions {
-			known = known || (!location.Default && other == region)
-		}
 	}
-	if known || providerID == ProviderGCP {
-		return "", fmt.Errorf("monthlyruntime: provider %q creates no managed servers in region %q", providerID, region)
+	if !managed || slices.Contains(defaultLocationSpellings[providerID], region) {
+		return "", nil
 	}
-	return "", nil
+	return "", fmt.Errorf("monthlyruntime: provider %q creates no managed servers in region %q", providerID, region)
+}
+
+// SameLocation reports whether the region a provider read back is the place the
+// server was ordered for. A region the catalog does not know proves no place.
+func SameLocation(providerID, ordered, observed string) bool {
+	if strings.TrimSpace(observed) == "" {
+		return false
+	}
+	want, orderedErr := CanonicalOrderRegion(providerID, ordered)
+	got, observedErr := CanonicalOrderRegion(providerID, observed)
+	return orderedErr == nil && observedErr == nil && want == got
 }
 
 // RegionBesides returns the region an order moves to when another provider

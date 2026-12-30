@@ -142,7 +142,12 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 			}
 		}
 	}
-	response.ProStarters = EvaluateProStarters(starterReq, input.Inventory, starterLANReachable)
+	starters, starterErr := EvaluateProStarters(starterReq, input.Inventory, starterLANReachable)
+	if starterErr != nil {
+		response.Status = core.WizardRecommendationDegraded
+		response.StaleInputs = appendUniqueString(response.StaleInputs, "stackkit_catalog")
+	}
+	response.ProStarters = starters
 	response.Selection = GuideWizardSelection(req, input)
 	response.Capacity = AssessWizardCapacity(req)
 	var hybrid []core.NodeSpec

@@ -21,6 +21,10 @@ const (
 	AdoptionModeInPlace         = "adopt_in_place"
 	AdoptionModeStackIt         = "stack_it"
 	AdoptionModeConnectExisting = "connect_existing"
+	// AdoptionModeUnsupported marks an application StackKits installs itself
+	// while no profile takes over one that already runs. It stays as it is and
+	// is never rebuilt as an own application instead.
+	AdoptionModeUnsupported = "unsupported"
 )
 
 // FirstClassSpec describes the StackKits First-Class Use Case binding for a
@@ -62,7 +66,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"vaultwarden": {
 		AppID: "vaultwarden", DisplayName: "Vaultwarden", Category: "vault",
 		UseCaseSlug: "vault", FirstClassPackage: "vaultwarden",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Vaultwarden",
 		DocsURL:      "https://github.com/dani-garcia/vaultwarden/wiki",
 		HomepageURL:  "https://github.com/dani-garcia/vaultwarden",
@@ -71,7 +75,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"nextcloud": {
 		AppID: "nextcloud", DisplayName: "Nextcloud", Category: "files",
 		UseCaseSlug: "files", FirstClassPackage: "nextcloud",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Nextcloud",
 		DocsURL:      "https://docs.nextcloud.com/",
 		HomepageURL:  "https://nextcloud.com/",
@@ -80,7 +84,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"cloudreve": {
 		AppID: "cloudreve", DisplayName: "Cloudreve", Category: "files",
 		UseCaseSlug: "files", FirstClassPackage: "cloudreve",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Cloudreve",
 		DocsURL:      "https://docs.cloudreve.org/",
 		HomepageURL:  "https://cloudreve.org/",
@@ -89,7 +93,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"opencloud": {
 		AppID: "opencloud", DisplayName: "OpenCloud", Category: "files",
 		UseCaseSlug: "files", FirstClassPackage: "opencloud",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "OpenCloud",
 		DocsURL:      "https://docs.opencloud.eu/",
 		HomepageURL:  "https://opencloud.eu/",
@@ -98,7 +102,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"immich": {
 		AppID: "immich", DisplayName: "Immich", Category: "photos",
 		UseCaseSlug: "photos", FirstClassPackage: "immich",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Immich",
 		DocsURL:      "https://immich.app/docs/",
 		HomepageURL:  "https://immich.app/",
@@ -107,7 +111,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"ente-photos": {
 		AppID: "ente-photos", DisplayName: "Ente Photos", Category: "photos",
 		UseCaseSlug: "photos", FirstClassPackage: "ente-photos",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Ente",
 		DocsURL:      "https://help.ente.io/",
 		HomepageURL:  "https://ente.io/",
@@ -116,7 +120,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"paperless-ngx": {
 		AppID: "paperless-ngx", DisplayName: "Paperless-ngx", Category: "documents",
 		UseCaseSlug: "documents", FirstClassPackage: "paperless-ngx",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Paperless-ngx",
 		DocsURL:      "https://docs.paperless-ngx.com/",
 		HomepageURL:  "https://docs.paperless-ngx.com/",
@@ -125,7 +129,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"jellyfin": {
 		AppID: "jellyfin", DisplayName: "Jellyfin", Category: "media",
 		UseCaseSlug: "media", FirstClassPackage: "jellyfin",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Jellyfin",
 		DocsURL:      "https://jellyfin.org/docs/",
 		HomepageURL:  "https://jellyfin.org/",
@@ -134,7 +138,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"navidrome": {
 		AppID: "navidrome", DisplayName: "Navidrome", Category: "media",
 		UseCaseSlug: "media", FirstClassPackage: "navidrome",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Navidrome",
 		DocsURL:      "https://www.navidrome.org/docs/",
 		HomepageURL:  "https://www.navidrome.org/",
@@ -143,7 +147,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"audiobookshelf": {
 		AppID: "audiobookshelf", DisplayName: "Audiobookshelf", Category: "media",
 		UseCaseSlug: "media", FirstClassPackage: "audiobookshelf",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Audiobookshelf",
 		DocsURL:      "https://www.audiobookshelf.org/docs",
 		HomepageURL:  "https://www.audiobookshelf.org/",
@@ -152,7 +156,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"ollama": {
 		AppID: "ollama", DisplayName: "Ollama", Category: "ai",
 		UseCaseSlug: "ai", FirstClassPackage: "ollama",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Ollama",
 		DocsURL:      "https://github.com/ollama/ollama/tree/main/docs",
 		HomepageURL:  "https://ollama.com/",
@@ -161,7 +165,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"open-webui": {
 		AppID: "open-webui", DisplayName: "Open WebUI", Category: "ai",
 		UseCaseSlug: "ai", FirstClassPackage: "open-webui",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Open WebUI",
 		DocsURL:      "https://docs.openwebui.com/",
 		HomepageURL:  "https://openwebui.com/",
@@ -170,7 +174,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"hermes": {
 		AppID: "hermes", DisplayName: "Hermes", Category: "ai",
 		UseCaseSlug: "ai", FirstClassPackage: "hermes",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Nous Research",
 		DocsURL:      "https://github.com/NousResearch/hermes-agent",
 		HomepageURL:  "https://github.com/NousResearch/hermes-agent",
@@ -179,7 +183,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"librechat": {
 		AppID: "librechat", DisplayName: "LibreChat", Category: "ai",
 		UseCaseSlug: "ai", FirstClassPackage: "librechat",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "LibreChat",
 		DocsURL:      "https://www.librechat.ai/docs",
 		HomepageURL:  "https://www.librechat.ai/",
@@ -188,7 +192,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"gitea": {
 		AppID: "gitea", DisplayName: "Gitea", Category: "dev",
 		UseCaseSlug: "dev", FirstClassPackage: "gitea",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Gitea",
 		DocsURL:      "https://docs.gitea.com/",
 		HomepageURL:  "https://about.gitea.com/",
@@ -197,7 +201,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"forgejo": {
 		AppID: "forgejo", DisplayName: "Forgejo", Category: "dev",
 		UseCaseSlug: "dev", FirstClassPackage: "forgejo",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Codeberg / Forgejo",
 		DocsURL:      "https://forgejo.org/docs/latest/",
 		HomepageURL:  "https://forgejo.org/",
@@ -206,7 +210,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"code-server": {
 		AppID: "code-server", DisplayName: "code-server", Category: "dev",
 		UseCaseSlug: "dev", FirstClassPackage: "code-server",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Coder",
 		DocsURL:      "https://coder.com/docs/code-server",
 		HomepageURL:  "https://coder.com/",
@@ -215,7 +219,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"n8n": {
 		AppID: "n8n", DisplayName: "n8n", Category: "automation",
 		UseCaseSlug: "automation", FirstClassPackage: "n8n",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "n8n",
 		DocsURL:      "https://docs.n8n.io/",
 		HomepageURL:  "https://n8n.io/",
@@ -224,7 +228,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"pi-hole": {
 		AppID: "pi-hole", DisplayName: "Pi-hole", Category: "network",
 		UseCaseSlug: "network", FirstClassPackage: "pi-hole",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Pi-hole",
 		DocsURL:      "https://docs.pi-hole.net/",
 		HomepageURL:  "https://pi-hole.net/",
@@ -233,7 +237,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"adguard-home": {
 		AppID: "adguard-home", DisplayName: "AdGuard Home", Category: "network",
 		UseCaseSlug: "network", FirstClassPackage: "adguard-home",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "AdGuard",
 		DocsURL:      "https://github.com/AdguardTeam/AdGuardHome/wiki",
 		HomepageURL:  "https://adguard.com/adguard-home.html",
@@ -242,7 +246,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"wg-easy": {
 		AppID: "wg-easy", DisplayName: "wg-easy", Category: "network",
 		UseCaseSlug: "network", FirstClassPackage: "wg-easy",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "wg-easy",
 		DocsURL:      "https://github.com/wg-easy/wg-easy",
 		HomepageURL:  "https://github.com/wg-easy/wg-easy",
@@ -269,7 +273,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"crafty-controller": {
 		AppID: "crafty-controller", DisplayName: "Crafty Controller", Category: "game",
 		UseCaseSlug: "game", FirstClassPackage: "crafty-controller",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Crafty Controller",
 		DocsURL:      "https://docs.craftycontrol.com/",
 		HomepageURL:  "https://craftycontrol.com/",
@@ -278,7 +282,7 @@ var firstClassRegistry = map[string]FirstClassSpec{
 	"pterodactyl": {
 		AppID: "pterodactyl", DisplayName: "Pterodactyl", Category: "game",
 		UseCaseSlug: "game", FirstClassPackage: "pterodactyl",
-		AdoptionMode: AdoptionModeStackIt,
+		AdoptionMode: AdoptionModeUnsupported,
 		VendorName:   "Pterodactyl",
 		DocsURL:      "https://pterodactyl.io/panel/1.0/getting_started.html",
 		HomepageURL:  "https://pterodactyl.io/",
@@ -403,6 +407,9 @@ func attachSpectrum(entry *Entry) {
 
 	entry.SpectrumTier = SpectrumTierKnownCatalog
 	entry.AdoptionMode = AdoptionModeStackIt
+	if releasedApplication(id) {
+		entry.AdoptionMode = AdoptionModeUnsupported
+	}
 	if meta, ok := knownCatalogMeta[id]; ok {
 		if entry.VendorName == "" {
 			entry.VendorName = meta.VendorName

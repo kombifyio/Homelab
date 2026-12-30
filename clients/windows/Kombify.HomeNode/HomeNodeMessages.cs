@@ -32,6 +32,7 @@ public static class HomeNodeMessages
 
     public const string ErrorCommandFailed = "homelab.home_node.error.command_failed";
     public const string ErrorPairingTokenUnavailable = "homelab.home_node.error.pairing_token_unavailable";
+    public const string ErrorGuardPinsUnavailable = "homelab.home_node.error.guard_pins_unavailable";
     public const string ErrorSystemdUnavailable = "homelab.home_node.error.systemd_unavailable";
     public const string ErrorIsolationUnavailable = "homelab.home_node.error.isolation_unavailable";
     public const string ErrorKeepAliveUnavailable = "homelab.home_node.error.keep_alive_unavailable";

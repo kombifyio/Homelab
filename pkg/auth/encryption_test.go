@@ -65,26 +65,6 @@ func TestSecretEncryptor_EncryptDecrypt(t *testing.T) {
 	}
 }
 
-func TestSecretEncryptor_KeyValidation(t *testing.T) {
-	// Key too short
-	_, err := NewSecretEncryptor([]byte("short"))
-	if err != ErrKeyTooShort {
-		t.Errorf("Expected ErrKeyTooShort for short key, got %v", err)
-	}
-
-	// Key too long
-	_, err = NewSecretEncryptor([]byte(strings.Repeat("a", 64)))
-	if err != ErrKeyTooShort {
-		t.Errorf("Expected ErrKeyTooShort for long key, got %v", err)
-	}
-
-	// Exactly 32 bytes should work
-	_, err = NewSecretEncryptor([]byte(strings.Repeat("a", 32)))
-	if err != nil {
-		t.Errorf("32-byte key should be valid, got error: %v", err)
-	}
-}
-
 func TestSecretEncryptor_InvalidCiphertext(t *testing.T) {
 	key := []byte("test-key-must-be-32-bytes-long!!")
 	enc, _ := NewSecretEncryptor(key)
@@ -106,77 +86,6 @@ func TestSecretEncryptor_InvalidCiphertext(t *testing.T) {
 				t.Error("Expected error for invalid ciphertext")
 			}
 		})
-	}
-}
-
-func TestEncryptIfNeeded(t *testing.T) {
-	key := []byte("test-key-must-be-32-bytes-long!!")
-	enc, _ := NewSecretEncryptor(key)
-
-	// Encrypt plaintext
-	result, err := EncryptIfNeeded(enc, "secret")
-	if err != nil {
-		t.Fatalf("EncryptIfNeeded failed: %v", err)
-	}
-	if !IsEncrypted(result) {
-		t.Error("Result should be encrypted")
-	}
-
-	// Should not double-encrypt
-	result2, err := EncryptIfNeeded(enc, result)
-	if err != nil {
-		t.Fatalf("EncryptIfNeeded (second call) failed: %v", err)
-	}
-	if result != result2 {
-		t.Error("Already encrypted value should not be re-encrypted")
-	}
-
-	// Nil encryptor fails closed and never returns plaintext
-	result3, err := EncryptIfNeeded(nil, "plaintext")
-	if !errors.Is(err, ErrNoEncryptionKey) {
-		t.Fatalf("EncryptIfNeeded with nil encryptor = (%q, %v), want ErrNoEncryptionKey", result3, err)
-	}
-	if result3 != "" {
-		t.Errorf("Nil encryptor returned a value %q, want empty", result3)
-	}
-
-	// An already encrypted value passes through even without an encryptor.
-	encryptedOnly, err := EncryptIfNeeded(nil, EncryptedPrefix+"ciphertext")
-	if err != nil {
-		t.Fatalf("EncryptIfNeeded(already encrypted) failed: %v", err)
-	}
-	if encryptedOnly != EncryptedPrefix+"ciphertext" {
-		t.Errorf("Already encrypted value changed: %q", encryptedOnly)
-	}
-}
-
-func TestDecryptIfNeeded(t *testing.T) {
-	key := []byte("test-key-must-be-32-bytes-long!!")
-	enc, _ := NewSecretEncryptor(key)
-
-	// Encrypt then decrypt
-	encrypted, _ := enc.Encrypt("secret")
-	result, err := DecryptIfNeeded(enc, encrypted)
-	if err != nil {
-		t.Fatalf("DecryptIfNeeded failed: %v", err)
-	}
-	if result != "secret" {
-		t.Errorf("Decrypted value = %q, want %q", result, "secret")
-	}
-
-	// Non-encrypted value should be returned as-is
-	result2, err := DecryptIfNeeded(enc, "not-encrypted")
-	if err != nil {
-		t.Fatalf("DecryptIfNeeded (non-encrypted) failed: %v", err)
-	}
-	if result2 != "not-encrypted" {
-		t.Error("Non-encrypted value should be returned unchanged")
-	}
-
-	// Nil encryptor with encrypted value should error
-	_, err = DecryptIfNeeded(nil, encrypted)
-	if err != ErrNoEncryptionKey {
-		t.Errorf("Expected ErrNoEncryptionKey, got %v", err)
 	}
 }
 

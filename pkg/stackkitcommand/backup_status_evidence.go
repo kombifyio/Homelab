@@ -16,17 +16,26 @@ const PrivilegedRouteOwnerDecision = "privileged_route_owner_decision_required"
 // its last finished Apply, because a later one did not end.
 const BackupApplyUnfinished = "backup_apply_unfinished"
 
+// BackupOwnApplicationUnsettled is the warning of a backup without an own
+// application, because the last change of that application did not finish.
+const BackupOwnApplicationUnsettled = "backup_own_application_unsettled"
+
+// BackupLeavesApplicationsOut reports a warning about applications the backup
+// does not hold.
+func BackupLeavesApplicationsOut(reasonCode string) bool {
+	return reasonCode == BackupApplyUnfinished || reasonCode == BackupOwnApplicationUnsettled
+}
+
 // BackupConfigurationStale is the refusal of a repository that was set up for an
 // earlier Apply and did not follow the current one. The Guard also reports it
 // with a repository it can read when no backup runs by itself and setting that
 // up again failed.
 const BackupConfigurationStale = "backup_configuration_stale"
 
-// RetainedBackupWarning reports a reason code that accompanies a backup made
-// from the last finished Apply: the backup was read, the code names what it
-// leaves open.
+// RetainedBackupWarning reports a reason code that accompanies a backup: the
+// backup was read, the code names what it leaves open.
 func RetainedBackupWarning(reasonCode string) bool {
-	return reasonCode == PrivilegedRouteOwnerDecision || reasonCode == BackupApplyUnfinished
+	return reasonCode == PrivilegedRouteOwnerDecision || BackupLeavesApplicationsOut(reasonCode)
 }
 
 func IsRetainedBackupStatus(reasonCode, planHash string) bool {
@@ -104,6 +113,64 @@ func BackupScheduleMissing(status, schedule []byte, now time.Time) bool {
 		allowed = 8 * 24 * time.Hour
 	}
 	return now.Sub(repository.Data.History.Snapshot.RecordedAt) > allowed
+}
+
+// SignedBackupSchedule is what the owner's signed approval says about the backup
+// that runs by itself, as `stackkit backup schedule status` shows it.
+type SignedBackupSchedule struct {
+	// State is "enabled", "disabled" by the owner or "prepared": a setup began
+	// and did not finish.
+	State string
+	// Program and Binary are the command and its digest.
+	Program, Binary string
+	// UnitDigest covers the exact service and timer files.
+	UnitDigest string
+}
+
+// ReadSignedBackupSchedule is empty when there is no schedule to read.
+func ReadSignedBackupSchedule(schedule []byte) SignedBackupSchedule {
+	var read struct {
+		Status string `json:"status"`
+		Data   struct {
+			State         string `json:"state"`
+			Authorization struct {
+				Binding struct {
+					CLI struct {
+						Path   string `json:"path"`
+						Digest string `json:"digest"`
+					} `json:"cli"`
+					UnitDigest string `json:"unitDigest"`
+				} `json:"binding"`
+			} `json:"authorization"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(schedule, &read) != nil || read.Status != "success" {
+		return SignedBackupSchedule{}
+	}
+	binding := read.Data.Authorization.Binding
+	return SignedBackupSchedule{
+		State: read.Data.State, Program: binding.CLI.Path, Binary: binding.CLI.Digest, UnitDigest: binding.UnitDigest,
+	}
+}
+
+// homeBackupRepository is the repository only the core of a home server keeps.
+const homeBackupRepository = "kopia:local:basement"
+
+// HomeBackupReady reports the backup repository of a home server, not of a Cloud
+// server, that is ready for the last Apply and about which nothing is open.
+func HomeBackupReady(status []byte) bool {
+	var repository struct {
+		Status string `json:"status"`
+		Data   struct {
+			RepositoryID    string    `json:"repositoryId"`
+			Ready           bool      `json:"ready"`
+			Warning         *struct{} `json:"warning"`
+			AppliedPlanHash string    `json:"appliedPlanHash"`
+		} `json:"data"`
+	}
+	return json.Unmarshal(status, &repository) == nil && repository.Status == "success" &&
+		repository.Data.RepositoryID == homeBackupRepository && repository.Data.Ready &&
+		repository.Data.Warning == nil && repository.Data.AppliedPlanHash == ""
 }
 
 // BackupRunFailed says that the last backup a server started by itself never

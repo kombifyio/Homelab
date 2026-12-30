@@ -55,7 +55,8 @@ func parseRetryAfter(value string, now time.Time) time.Duration {
 		if seconds <= 0 {
 			return 0
 		}
-		return min(time.Duration(seconds)*time.Second, maxRetryAfter)
+		// Cap before converting to nanoseconds, which can overflow int64.
+		return time.Duration(min(seconds, int64(maxRetryAfter/time.Second))) * time.Second
 	}
 	if date, err := http.ParseTime(value); err == nil {
 		return max(0, min(date.Sub(now), maxRetryAfter))

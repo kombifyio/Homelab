@@ -177,7 +177,7 @@
                   : `wizard.access.${mode}.body`,
             )}</span
           >
-          {#if managedCloud && mode === "home"}
+          {#if managedCloud && mode === "home" && !accessField.invalid}
             <span class="choice-reason"
               >{tr("wizard.access.home.managedReason")}</span
             >
@@ -193,6 +193,8 @@
   {#if accessField.invalid}
     <p
       id={accessField.errorId}
+      role="alert"
+      tabindex="-1"
       class="field-error"
       data-testid="access-mode-error"
     >

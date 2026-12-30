@@ -18,6 +18,13 @@ const (
 	// HomeAddressCapability marks a Guard that runs as root and can register
 	// and open a kombify.me address with its pinned StackKits release.
 	HomeAddressCapability = "stackkit.home-address.v1"
+	// HomeAddressAppHostsCapability marks a Guard that can prove the sign-in of
+	// a home whose phone apps have server addresses of their own. An earlier
+	// Guard takes such a home for unsafe and closes it, so a home of
+	// MinHomeAddressAppHostsRelease or newer is opened only by this one.
+	HomeAddressAppHostsCapability = "stackkit.home-address.app-hosts.v1"
+	// MinHomeAddressAppHostsRelease is the first release with such addresses.
+	MinHomeAddressAppHostsRelease = "v0.70.19"
 	// HomeAddressSchema names the document of every answer.
 	HomeAddressSchema = "homelab.home-address/v1"
 

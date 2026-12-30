@@ -8,7 +8,10 @@
    */
   import { onMount } from "svelte";
   import { EntityActionMenu } from "@kombiverselabs/ui/entity";
-  import { UseCaseCardCompact, useCaseLabels } from "@kombiverselabs/ui/usecase";
+  import {
+    UseCaseCardCompact,
+    useCaseLabels,
+  } from "@kombiverselabs/ui/usecase";
   import { EmptyState } from "@kombiverselabs/ui/states";
   import { Button as LinkButton } from "@kombiverselabs/ui/primitives";
   import { Plus, SlidersHorizontal, Trash2 } from "@lucide/svelte";
@@ -25,6 +28,7 @@
   } from "#lib/server-links.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import { localUseCaseArt } from "#lib/components/wizard/use-case-art.js";
   import { getLocale, tr } from "#lib/i18n.svelte.js";
 
   type InstalledUseCase = {
@@ -169,10 +173,16 @@
       class="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(19rem,1fr))]"
     >
       {#each useCases as entry (`${entry.stackId}:${entry.useCase.id}`)}
+        {@const localArt = localUseCaseArt(
+          entry.useCase.id,
+          $resolvedAppearance === "dark",
+        )}
         <UseCaseCardCompact
           data-testid="installed-use-case-row"
           data-stack-id={entry.stackId}
           data-use-case-id={entry.useCase.id}
+          data-local-art={localArt ? "true" : undefined}
+          style={localArt ? `--local-art: ${localArt}` : undefined}
           name={entry.useCase.name}
           layout="row"
           labels={useCaseLabels(getLocale())}
@@ -195,3 +205,12 @@
     </div>
   {/if}
 </section>
+
+<style>
+  section :global([data-local-art] .kf-uc-art) {
+    background: var(--local-art) center 35% / cover no-repeat;
+  }
+  section :global([data-local-art] .kf-uc-art > svg) {
+    visibility: hidden;
+  }
+</style>

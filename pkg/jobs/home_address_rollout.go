@@ -404,7 +404,7 @@ func ensurePendingHomeAddressResolved(ctx context.Context, cfg *ProvisionConfig,
 	if err != nil || release == nil {
 		return pendingHomeAddressWait(job, q, serverID, state.OwnerEmail, "waiting_server", err)
 	}
-	dispatcher := homeAddressDispatcherFor(cfg.StackKitCommander, *release)
+	dispatcher := homeAddressDispatcherFor(cfg.StackKitCommander, *release, job.ID)
 	target := HostOperationTarget{TenantID: request.TenantID, AgentID: strings.TrimSpace(state.AgentID)}
 	stepCtx, cancel := context.WithTimeout(ctx, HomeAddressCommandTimeout)
 	answer, statusErr := dispatcher.Status(stepCtx, target)
@@ -550,14 +550,16 @@ func homeAddressResult(answer stackkitcommand.HomeAddress, err error) map[string
 }
 
 // homeAddressDispatcherFor sends the steps under the release this job works with.
-func homeAddressDispatcherFor(sender StackKitCommandSender, release stackkitrelease.Release) *HomeAddressDispatcher {
-	return &HomeAddressDispatcher{sender: sender, releaseResolver: func() (*stackkitrelease.Release, error) { return &release, nil }}
+func homeAddressDispatcherFor(sender StackKitCommandSender, release stackkitrelease.Release, jobID string) *HomeAddressDispatcher {
+	return &HomeAddressDispatcher{sender: sender, jobID: jobID, releaseResolver: func() (*stackkitrelease.Release, error) { return &release, nil }}
 }
 
 // openHomeAddress makes a home that was set up with its own kombify.me address
 // reachable there, once everything in it is applied and verified. The server
 // refuses it until the sign-in in front of every app is proven, and closes a
-// home that was open before when that proof fails now. It never fails the setup: the home is
+// home that was open before when that proof fails now. A server whose Guard is
+// too old for that proof is not asked and stays as it is until its Guard has
+// updated itself. It never fails the setup: the home is
 // ready at home either way, the result says what is missing, and the owner can
 // try again from the page.
 func (r *deployRollout) openHomeAddress(ctx context.Context) {
@@ -577,7 +579,7 @@ func (r *deployRollout) openHomeAddress(ctx context.Context) {
 	}
 	r.q.UpdateProgress(r.job.ID, 94, "Opening the home's address...")
 	target := HostOperationTarget{TenantID: r.actionReq.TenantID, AgentID: strings.TrimSpace(r.actionReq.HomelabEnrollment.RuntimeAgentID)}
-	answer, err := homeAddressDispatcherFor(r.cfg.StackKitCommander, *release).Open(ctx, target)
+	answer, err := homeAddressDispatcherFor(r.cfg.StackKitCommander, *release, r.job.ID).Open(ctx, target)
 	if r.runtimeProof == nil {
 		r.runtimeProof = map[string]interface{}{}
 	}
@@ -601,7 +603,7 @@ func withdrawHomeAddresses(ctx context.Context, cfg *ProvisionConfig, job *Job, 
 	if !own && kombifyme.InstallZoneRegistrationAvailable() && job.Snapshot().Result[TakenOverHomeResultField] != true {
 		return nil
 	}
-	dispatcher := homeAddressDispatcherFor(cfg.StackKitCommander, release)
+	dispatcher := homeAddressDispatcherFor(cfg.StackKitCommander, release, job.ID)
 	for _, server := range servers {
 		stepCtx, cancel := context.WithTimeout(ctx, HomeAddressCommandTimeout+time.Minute)
 		answer, err := dispatcher.WithdrawForRemoval(stepCtx, HostOperationTarget{TenantID: tenantID, AgentID: server.AgentID})

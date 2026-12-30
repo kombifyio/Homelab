@@ -396,8 +396,8 @@ export async function selectUseCase(page: Page, feature: string) {
 
 /**
  * Leave wizard step 1. Its first stage is the choice; Next opens the
- * configuration of the chosen use cases (their list beside one large card),
- * and Next there accepts the recommendations and leaves the step. A process
+ * package summary, and Next there keeps the current draft and leaves
+ * the step without requiring a confirmation on each card. A process
  * that came for one use case starts on its configuration.
  */
 export async function leaveGoalsStep(page: Page) {

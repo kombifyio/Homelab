@@ -113,7 +113,7 @@ func inventoryReadScopeForAuthorization(authorization InventoryAuthorization) (c
 		// That admin branch is unreachable today, and deliberately so:
 		// inventoryFGARelationForAuthorization returns no relation for
 		// InventoryActionAdmin, so the action is denied before it can reach
-		// FGA (TestInventoryFGAPolicyRejectsRelationsMissingFromThePinnedModel).
+		// FGA.
 		// The relation is not in the pinned authorization model, and failing
 		// closed is the point. The branch stays as the shape this takes once
 		// the model carries it — it is not dead code to delete.

@@ -134,23 +134,41 @@ func (s *Service) projections(ctx context.Context, selection Selection, known ma
 	}
 }
 
+// ownedInventory is the shared boundary for an existing deployment and a
+// new one previewed on an owner's unassigned server.
+func (s *Service) ownedInventory(ctx context.Context, scope Scope) (homelab, []controlplane.ServerRuntime, error) {
+	servers, err := s.Servers.ListServerRuntimesByTenant(ctx, scope.TenantID, "")
+	if err != nil {
+		return homelab{}, nil, fmt.Errorf("layoutadvice: list servers: %w", err)
+	}
+	workers, err := s.Workers(ctx, scope.TenantID, scope.OwnerID)
+	if err != nil {
+		return homelab{}, nil, fmt.Errorf("layoutadvice: read worker inventory: %w", err)
+	}
+	out := homelab{workers: map[string]core.Worker{}}
+	for _, worker := range workers {
+		out.workers[worker.ID] = worker
+	}
+	var owned []controlplane.ServerRuntime
+	for _, server := range servers {
+		if server.TenantID == scope.TenantID && server.OwnerSubjectID == scope.OwnerID &&
+			server.DesiredState != "decommissioned" && server.DecommissionedAt == nil {
+			owned = append(owned, server)
+		}
+	}
+	return out, owned, nil
+}
+
 // loadHomelab reads the owner's servers and deployments of one tenant. Every
 // read is tenant-scoped and every row is checked against the tenant and the
 // owner again, so the planner never sees another tenant's or owner's server.
 // An add-server change stays inside its deployment (wide is false).
 func (s *Service) loadHomelab(ctx context.Context, scope Scope, origin *controlplane.Stack, originSpec map[string]any, wide bool) (homelab, error) {
-	servers, err := s.Servers.ListServerRuntimesByTenant(ctx, scope.TenantID, "")
+	out, servers, err := s.ownedInventory(ctx, scope)
 	if err != nil {
-		return homelab{}, fmt.Errorf("layoutadvice: list servers: %w", err)
+		return homelab{}, err
 	}
-	workers, err := s.Workers(ctx, scope.TenantID, scope.OwnerID)
-	if err != nil {
-		return homelab{}, fmt.Errorf("layoutadvice: read worker inventory: %w", err)
-	}
-	out := homelab{deployments: []*deployment{{stack: origin, spec: originSpec}}, workers: map[string]core.Worker{}}
-	for _, worker := range workers {
-		out.workers[worker.ID] = worker
-	}
+	out.deployments = []*deployment{{stack: origin, spec: originSpec}}
 	if wide {
 		stacks, err := s.Stacks.ListStacksByTenant(ctx, scope.TenantID)
 		if err != nil {
@@ -172,10 +190,6 @@ func (s *Service) loadHomelab(ctx context.Context, scope Scope, origin *controlp
 		out.deployments = append(out.deployments, others...)
 	}
 	for _, server := range servers {
-		if server.TenantID != scope.TenantID || server.OwnerSubjectID != scope.OwnerID ||
-			server.DesiredState == "decommissioned" || server.DecommissionedAt != nil {
-			continue
-		}
 		stackID := strings.TrimSpace(server.StackID)
 		if d := out.deployment(stackID); d != nil {
 			d.servers = append(d.servers, server)

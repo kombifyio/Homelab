@@ -36,6 +36,9 @@ func loadPrincipalPolicy(ctx context.Context, q PrivilegeQuerier, principal Appl
 		if err == nil && principal.IssuerKeyCustody {
 			p, err = appendIssuerKeyCustody(ctx, q, p, required)
 		}
+		if err == nil && !principal.hosted() {
+			p, err = appendHomeAssistantJournal(ctx, q, p, required)
+		}
 		if err != nil || principal.Role != RuntimeSystemRole {
 			return p, err
 		}

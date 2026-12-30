@@ -51,16 +51,16 @@ func ListHeldManagedApps(ctx context.Context, database *sql.DB, identity Managed
 	return held, rows.Err()
 }
 
-// RemoveForErasure decommissions one Fly Machine of an erased person. It returns
+// RemoveForDataSubject decommissions one Fly Machine on reset or erasure. It returns
 // nil only after Fly confirmed that the machine is gone and the custody recorded
 // it. Any other outcome leaves the app counted as live; the next call takes it up
 // again with a new command.
-func (c *FlyMachinesControl) RemoveForErasure(ctx context.Context, identity ManagedAppIdentity, app HeldManagedApp) error {
+func (c *FlyMachinesControl) RemoveForDataSubject(ctx context.Context, identity ManagedAppIdentity, app HeldManagedApp, accountEnds bool) error {
 	if err := erasureAuthority(ctx); err != nil {
 		return err
 	}
 	result, err := c.execute(ctx, identity, FlyMachinesRequest{
-		CommandID: erasureCommandID(), GenerationID: app.GenerationID, AppID: app.AppID, Action: FlyMachineActionDecommission,
+		CommandID: subjectCommandID(accountEnds), GenerationID: app.GenerationID, AppID: app.AppID, Action: FlyMachineActionDecommission,
 	}, erasureAdmission)
 	if err == nil && result.State != "absent" {
 		return managedAppRefuse("absence_unconfirmed", "retry until the provider confirms absence")
@@ -68,14 +68,14 @@ func (c *FlyMachinesControl) RemoveForErasure(ctx context.Context, identity Mana
 	return err
 }
 
-// RemoveForErasure decommissions one pool app of an erased person, under the
+// RemoveForDataSubject decommissions one pool app on reset or erasure, under the
 // same conditions as for a Fly Machine.
-func (c *IONOSSharedPoolControl) RemoveForErasure(ctx context.Context, identity ManagedAppIdentity, app HeldManagedApp) error {
+func (c *IONOSSharedPoolControl) RemoveForDataSubject(ctx context.Context, identity ManagedAppIdentity, app HeldManagedApp, accountEnds bool) error {
 	if err := erasureAuthority(ctx); err != nil {
 		return err
 	}
 	result, err := c.execute(ctx, identity, IONOSPoolRequest{
-		CommandID: erasureCommandID(), GenerationID: app.GenerationID, AppID: app.AppID, Action: IONOSPoolDecommission,
+		CommandID: subjectCommandID(accountEnds), GenerationID: app.GenerationID, AppID: app.AppID, Action: IONOSPoolDecommission,
 	}, func(ctx context.Context, id IONOSPoolIdentity, _ IONOSPoolRequest) (ManagedAppBudget, error) {
 		return erasureAdmission(ctx, id, FlyMachinesRequest{})
 	})
@@ -90,7 +90,7 @@ func (c *IONOSSharedPoolControl) RemoveForErasure(ctx context.Context, identity 
 // a decommission (migration 252).
 func erasureAuthority(ctx context.Context) error {
 	if !tenantcontext.IsSystem(ctx) {
-		return managedAppRefuse("authority_refused", "deliver the erasure as service work")
+		return managedAppRefuse("authority_refused", "deliver the reset or erasure as service work")
 	}
 	return nil
 }
@@ -101,7 +101,12 @@ func erasureAdmission(context.Context, ManagedAppIdentity, FlyMachinesRequest) (
 	return ManagedAppBudget{}, nil
 }
 
-func erasureCommandID() string { return "erasure-" + rand.Text() }
+func subjectCommandID(accountEnds bool) string {
+	if accountEnds {
+		return "erasure-" + rand.Text()
+	}
+	return "reset-" + rand.Text()
+}
 
 // requireIdentityLifetime refuses a person's command that could outlive the
 // signed database context: the receipt could then not be written. The lifetime

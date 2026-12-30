@@ -38,6 +38,10 @@ const AUDIENCE =
 let client: Auth0Client | null = null;
 let testClient: Auth0Client | null = null;
 let loginRedirectStarted = false;
+// A refused bearer invalidates only this tab's answers. A second tab may
+// already hold a newer, valid session in the shared Auth0 cache.
+let answerEpoch = 0;
+let freshAnswerRequired = false;
 // Concurrent callers share one silent acquisition and its outcome.
 let tokenInFlight: Promise<string> | null = null;
 // Set when Auth0 refused the refresh grant for a missing second factor
@@ -65,12 +69,8 @@ export function __setAuth0ClientForTest(c: Auth0Client | null): void {
   client = null;
   clientInFlight = null;
   clientEpoch++;
-  loginRedirectStarted = false;
-  tokenInFlight = null;
-  stepUpRefusal = null;
-  accountRenewal = null;
+  forgetTokenAnswers();
   shellMode = "unknown";
-  shellToken = null;
   shellModeInFlight = null;
 }
 
@@ -149,11 +149,24 @@ export async function clearGatewayAuth(): Promise<void> {
 
 /** What this page remembers about the tokens of the account it belonged to. */
 function forgetTokenAnswers(): void {
+  discardGatewayAnswer();
+  freshAnswerRequired = false;
   loginRedirectStarted = false;
-  tokenInFlight = null;
   stepUpRefusal = null;
+}
+
+/** A scope conflict proves this answer unusable, even for the same subject.
+ * Do not sign out another tab or clear a pending second-factor requirement. */
+export function discardGatewayAnswer(): void {
+  answerEpoch++;
+  freshAnswerRequired = true;
+  tokenInFlight = null;
   accountRenewal = null;
   shellToken = null;
+}
+
+function checkAnswerEpoch(epoch: number): void {
+  if (epoch !== answerEpoch) throw new Error("gateway_account_changed");
 }
 
 /**
@@ -329,10 +342,16 @@ export async function getGatewayToken(options?: {
   fresh?: boolean;
 }): Promise<string> {
   if (stepUpRefusal !== null) throw stepUpRefusal;
-  tokenInFlight ??= acquireGatewayToken(options?.fresh === true).finally(() => {
-    tokenInFlight = null;
+  if (tokenInFlight) return tokenInFlight;
+  const epoch = answerEpoch;
+  const attempt = acquireGatewayToken(
+    options?.fresh === true || freshAnswerRequired,
+    epoch,
+  ).finally(() => {
+    if (tokenInFlight === attempt) tokenInFlight = null;
   });
-  return tokenInFlight;
+  tokenInFlight = attempt;
+  return attempt;
 }
 
 /**
@@ -345,7 +364,10 @@ export async function getGatewayToken(options?: {
  */
 export function renewGatewayTokenForAccountChange(): Promise<boolean> {
   if (stepUpRefusal !== null) return Promise.resolve(false);
-  if (!accountRenewal || Date.now() - accountRenewal.at > ACCOUNT_RENEWAL_PAUSE_MS) {
+  if (
+    !accountRenewal ||
+    Date.now() - accountRenewal.at > ACCOUNT_RENEWAL_PAUSE_MS
+  ) {
     accountRenewal = {
       at: Date.now(),
       done: requestGatewayAccessToken(true).then(
@@ -357,19 +379,29 @@ export function renewGatewayTokenForAccountChange(): Promise<boolean> {
   return accountRenewal.done;
 }
 
-async function acquireGatewayToken(fresh: boolean): Promise<string> {
+async function acquireGatewayToken(
+  fresh: boolean,
+  epoch: number,
+): Promise<string> {
   try {
-    return await requestGatewayAccessToken(fresh);
+    const answer = await requestGatewayAccessToken(fresh);
+    checkAnswerEpoch(epoch);
+    freshAnswerRequired = false;
+    return answer;
   } catch (err) {
-    if (isStepUpRequiredFailure(err)) stepUpRefusal = err;
+    if (answerEpoch === epoch && isStepUpRequiredFailure(err))
+      stepUpRefusal = err;
     throw err;
   }
 }
 
 async function requestGatewayAccessToken(fresh: boolean): Promise<string> {
-  const fromShell = await shellGatewayToken(fresh);
+  const epoch = answerEpoch;
+  const fromShell = await shellGatewayToken(fresh, epoch);
+  checkAnswerEpoch(epoch);
   if (fromShell !== null) return fromShell;
   const c = await getClient();
+  checkAnswerEpoch(epoch);
   const token = await c.getTokenSilently({
     ...(fresh ? { cacheMode: "off" as const } : {}),
     authorizationParams: {
@@ -426,7 +458,10 @@ function whenVisible(): Promise<void> {
  * device sign-in of this account on this device, a refusal, a fault): the caller's renewal path takes
  * over, and no Auth0 navigation starts from inside the client.
  */
-async function shellGatewayToken(fresh: boolean): Promise<string | null> {
+async function shellGatewayToken(
+  fresh: boolean,
+  epoch: number,
+): Promise<string | null> {
   if (testClient || shellMode === "none" || !hasShellBridge()) return null;
   if (
     !fresh &&
@@ -438,7 +473,9 @@ async function shellGatewayToken(fresh: boolean): Promise<string | null> {
   // Every new token spends one exchange of the device's shared sign-in budget; a background call of a
   // hidden page waits until it is shown again instead (it continues with the token then).
   if (shellMode === "shell") await whenVisible();
+  checkAnswerEpoch(epoch);
   const answer = await readShellGatewayToken(fresh);
+  checkAnswerEpoch(epoch);
   if (answer === null) {
     if (shellMode === "unknown") {
       shellMode = "none";

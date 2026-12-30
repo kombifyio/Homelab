@@ -3,6 +3,7 @@
   import { tr } from "#lib/i18n.svelte.js";
   import OwnServerConnect from "#lib/components/OwnServerConnect.svelte";
   import GuardReadinessLadder from "#lib/components/guard/GuardReadinessLadder.svelte";
+  import FirstSetupWithdrawal from "./FirstSetupWithdrawal.svelte";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import WalletServerAccessPicker from "#lib/kombify-wallet/components/WalletServerAccessPicker.svelte";
   import HomelabReachHelp from "#lib/components/HomelabReachHelp.svelte";
@@ -11,6 +12,8 @@
   let rebindItemId = $state("");
   let newSshPassword = $state("");
 </script>
+
+<FirstSetupWithdrawal />
 
 <!-- Cards that need the user while the run waits: an overdue managed
      runtime, a remote SSH enrollment or a pairing command. Ordinary step

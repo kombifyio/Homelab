@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -84,8 +85,18 @@ type HomelabIdentityJoinRequest struct {
 	Joining       HomelabIdentityJoinNode   `json:"joining"`
 	Others        []HomelabIdentityJoinNode `json:"others,omitempty"`
 	AuthorityRoot string                    `json:"authority_root"`
-	Hostnames     []string                  `json:"hostnames,omitempty"`
-	OwnerApproved bool                      `json:"owner_approved"`
+	// AuthorityOrigin pins the expected Authority domain (for example lab.home)
+	// so a stale or drifted Authority pointer fails closed before B is touched.
+	AuthorityOrigin string `json:"authority_origin,omitempty"`
+	// ChildZone is the isolated local-only child zone (<label>.lab.home)
+	// selected for the joining server before its first apply.
+	ChildZone string `json:"child_zone,omitempty"`
+	// Recheck both the Authority server and the approved setup at execution.
+	AuthorityServerID string   `json:"authority_server_id,omitempty"`
+	JoiningSpecDigest string   `json:"joining_spec_digest,omitempty"`
+	JoiningOwnerEmail string   `json:"joining_owner_email,omitempty"`
+	Hostnames         []string `json:"hostnames,omitempty"`
+	OwnerApproved     bool     `json:"owner_approved"`
 	// Member is the Modern Homelab variant (brief S6a2): Authority and
 	// joining server are the Home and Cloud nodes of one stack, the Cloud is
 	// the certified member, and Home derives the hostnames and its key was
@@ -105,6 +116,9 @@ type HomelabIdentityJoinWallet interface {
 func NormalizeHomelabIdentityJoinRequest(req HomelabIdentityJoinRequest) (HomelabIdentityJoinRequest, error) {
 	req.TenantID, req.OwnerID, req.HomelabID = strings.TrimSpace(req.TenantID), strings.TrimSpace(req.OwnerID), strings.TrimSpace(req.HomelabID)
 	req.AuthorityRoot = strings.ToLower(strings.TrimSpace(req.AuthorityRoot))
+	req.AuthorityOrigin = specv2.NormalizeLocalOnlyName(req.AuthorityOrigin)
+	req.ChildZone = specv2.NormalizeLocalOnlyName(req.ChildZone)
+	req.JoiningOwnerEmail = strings.TrimSpace(req.JoiningOwnerEmail)
 	if !req.OwnerApproved {
 		return req, fmt.Errorf("joining a server to the homelab's Authority requires explicit Owner approval")
 	}
@@ -113,6 +127,29 @@ func NormalizeHomelabIdentityJoinRequest(req HomelabIdentityJoinRequest) (Homela
 	}
 	if req.Member {
 		return normalizeHomelabMemberJoinRequest(req)
+	}
+	if req.ChildZone != "" {
+		if req.AuthorityOrigin != specv2.LocalOnlyCanonicalDomain {
+			return req, fmt.Errorf("a local-only child zone requires a %s Authority, not %q", specv2.LocalOnlyCanonicalDomain, req.AuthorityOrigin)
+		}
+		if !specv2.IsLocalOnlyChildZone(req.ChildZone) {
+			return req, fmt.Errorf("invalid isolated local-only child zone %q", req.ChildZone)
+		}
+		if req.AuthorityServerID == "" || req.JoiningSpecDigest == "" || req.Joining.StackName == "" ||
+			req.Joining.StackKitInstanceID == "" || req.Joining.StackKitInstanceID == req.Authority.StackKitInstanceID ||
+			NormalizeStackKitRef(req.Joining.StackKit) != specv2.KitSlugBasement {
+			return req, errors.New("a local join needs the approved Authority server and a distinct Basement setup")
+		}
+		zone, normalized, err := specv2.ValidateLocalOnlyChildHostnames(req.AuthorityOrigin, req.Hostnames)
+		if err != nil {
+			return req, err
+		}
+		if zone != req.ChildZone {
+			return req, errors.New("join hostnames do not belong to the selected child zone")
+		}
+		req.Hostnames = normalized
+	} else if req.AuthorityOrigin == specv2.LocalOnlyCanonicalDomain || req.JoiningSpecDigest != "" {
+		return req, errors.New("a local Authority requires an isolated child zone")
 	}
 	if _, err := stackkitcommand.ParseIdentityJoinRequestInput(identityJoinInput(req.AuthorityRoot, normalizedJoinHostnames(req.Hostnames, "a.invalid"))); err != nil {
 		return req, err
@@ -291,20 +328,41 @@ func (r *identityJoinRun) resolveReleases() error {
 }
 
 type identityJoinSite struct {
-	Role      string   `json:"role"`
-	Domain    string   `json:"domain"`
-	Address   string   `json:"address"`
-	ServerRef string   `json:"serverRef,omitempty"`
-	Hostnames []string `json:"hostnames,omitempty"`
+	LocalChildZones bool     `json:"localChildZones"`
+	Role            string   `json:"role"`
+	Domain          string   `json:"domain"`
+	Address         string   `json:"address"`
+	ServerRef       string   `json:"serverRef,omitempty"`
+	Hostnames       []string `json:"hostnames,omitempty"`
+	AuthorityDomain string   `json:"authorityDomain,omitempty"`
 }
 
 func (r *identityJoinRun) site(role string, node HomelabIdentityJoinNode) (identityJoinSite, error) {
 	raw, err := r.step(role, node, stackkitcommand.HandoffIdentityZoneSite, nil)
 	if err != nil {
+		if r.req.ChildZone != "" && (role == "joining" || role == "authority-check") {
+			return identityJoinSite{}, fmt.Errorf("cannot verify the %s server's zone site, check its Guard and StackKits version before joining: %w", role, err)
+		}
 		return identityJoinSite{}, err
 	}
 	var site identityJoinSite
-	if json.Unmarshal(raw, &site) != nil || site.Domain == "" || site.Address == "" {
+	if json.Unmarshal(raw, &site) != nil {
+		return identityJoinSite{}, fmt.Errorf("invalid zone site from the %s server", role)
+	}
+	if r.req.ChildZone != "" && (role == "joining" || role == "authority-check" || role == "joining-prepared") {
+		if !site.LocalChildZones {
+			return identityJoinSite{}, fmt.Errorf("update StackKits on the %s server before joining a local child zone", role)
+		}
+		if role == "joining" && site.Role == "uninitialized" && site.Domain == "" && site.Address == "" &&
+			site.AuthorityDomain == "" && site.ServerRef == "" && len(site.Hostnames) == 0 {
+			return site, nil
+		}
+	}
+	if r.req.ChildZone != "" {
+		site.Domain = specv2.NormalizeLocalOnlyName(site.Domain)
+		site.AuthorityDomain = specv2.NormalizeLocalOnlyName(site.AuthorityDomain)
+	}
+	if site.Domain == "" || site.Address == "" || (site.Role != "authority" && site.Role != "joined") {
 		return identityJoinSite{}, fmt.Errorf("the %s server reported no zone site", role)
 	}
 	return site, nil
@@ -321,9 +379,50 @@ func runHomelabIdentityJoin(ctx context.Context, cfg StackKitLifecycleConfig, jo
 		return &aiProviderConfigError{fmt.Errorf("the homelab's Wallet host delivery is not configured")}
 	}
 
+	if req.ChildZone != "" {
+		job.setStep("identity_join_authority")
+		q.UpdateProgress(job.ID, 3, "Verifying the current homelab Authority")
+		authority, err := run.site("authority-check", req.Authority)
+		if err != nil {
+			return err
+		}
+		if authority.Role != "authority" || authority.Domain != req.AuthorityOrigin {
+			return errors.New("the local Authority no longer serves the approved homelab")
+		}
+		outcome["authority_domain"] = authority.Domain
+	}
+
 	job.setStep("identity_join_site")
 	q.UpdateProgress(job.ID, 5, "Reading the joining server's domain and LAN address")
 	joining, err := run.site("joining", req.Joining)
+	if err != nil {
+		return err
+	}
+	if req.ChildZone != "" {
+		uninitialized := joining.Role == "uninitialized"
+		if !uninitialized && (joining.Role != "authority" || joining.Domain != req.ChildZone) {
+			return errors.New("the joining server does not match the approved local child zone")
+		}
+		if cfg.BindLocalJoinSpec == nil {
+			return errors.New("local join setup admission is not configured")
+		}
+		candidate, bindErr := cfg.BindLocalJoinSpec(ctx, req)
+		if bindErr != nil {
+			return bindErr
+		}
+		if uninitialized {
+			job.setStep("identity_join_prepare")
+			q.UpdateProgress(job.ID, 8, "Initializing the joining server on its isolated local zone")
+			if err := run.prepareJoiningLocalChildZone(candidate); err != nil {
+				return err
+			}
+			joining, err = run.site("joining-prepared", req.Joining)
+		}
+		if err == nil && joining.Domain != req.ChildZone {
+			return errors.New("the joining server was not initialized on the approved child zone")
+		}
+		outcome["child_zone"] = req.ChildZone
+	}
 	if err != nil {
 		return err
 	}
@@ -339,13 +438,19 @@ func runHomelabIdentityJoin(ctx context.Context, cfg StackKitLifecycleConfig, jo
 	if err != nil {
 		return err
 	}
+	type joinServer struct {
+		OwnerRef  string   `json:"ownerRef"`
+		Hostnames []string `json:"hostnames"`
+	}
 	var requested struct {
-		Server struct {
-			OwnerRef string `json:"ownerRef"`
-		} `json:"server"`
+		AuthorityRoot string     `json:"authorityRoot"`
+		Server        joinServer `json:"server"`
 	}
 	if json.Unmarshal(request, &requested) != nil || requested.Server.OwnerRef == "" {
 		return errors.New("the joining server returned no join request")
+	}
+	if req.ChildZone != "" && (requested.AuthorityRoot != req.AuthorityRoot || !slices.Equal(requested.Server.Hostnames, hostnames)) {
+		return errors.New("the join request changed the approved Authority root or local hostnames")
 	}
 	outcome["server_ref"] = requested.Server.OwnerRef
 
@@ -356,13 +461,19 @@ func runHomelabIdentityJoin(ctx context.Context, cfg StackKitLifecycleConfig, jo
 		return err
 	}
 	var trust struct {
-		PocketID struct {
+		Server         joinServer `json:"server"`
+		IdentityDomain string     `json:"identityDomain"`
+		PocketID       struct {
 			Issuer string `json:"issuer"`
 		} `json:"pocketId"`
 		ExpiresAt time.Time `json:"expiresAt"`
 	}
 	if json.Unmarshal(bundle, &trust) != nil || trust.PocketID.Issuer == "" {
 		return errors.New("the Authority returned no trust bundle")
+	}
+	if req.ChildZone != "" && (trust.IdentityDomain != req.AuthorityOrigin || trust.Server.OwnerRef != requested.Server.OwnerRef ||
+		!slices.Equal(trust.Server.Hostnames, hostnames)) {
+		return errors.New("the trust bundle changed the approved local server, Authority or hostnames")
 	}
 	outcome["bundle_expires_at"] = trust.ExpiresAt
 
@@ -512,7 +623,7 @@ func (r *identityJoinRun) zone(joiningRef string) (map[string]interface{}, error
 	if err != nil {
 		return nil, err
 	}
-	if authority.Role != "authority" {
+	if authority.Role != "authority" || (r.req.ChildZone != "" && authority.Domain != r.req.AuthorityOrigin) {
 		return nil, errors.New("the homelab's Authority pointer names a server that is joined to another Authority")
 	}
 	members := append([]HomelabIdentityJoinNode{r.req.Joining}, r.req.Others...)
@@ -533,6 +644,10 @@ func (r *identityJoinRun) zone(joiningRef string) (map[string]interface{}, error
 				return nil, errors.New("the joining server does not report the joined role after install")
 			}
 			continue
+		}
+		if index == 0 && r.req.ChildZone != "" && (site.Domain != r.req.ChildZone || site.AuthorityDomain != r.req.AuthorityOrigin ||
+			!slices.Equal(site.Hostnames, r.req.Hostnames)) {
+			return nil, errors.New("the joined server does not report the approved Authority, child zone and hostnames")
 		}
 		if index == 0 && site.ServerRef != joiningRef {
 			return nil, errors.New("the joining server reports another server reference than its join request")
@@ -559,4 +674,57 @@ func (r *identityJoinRun) zone(joiningRef string) (map[string]interface{}, error
 		"domain": authority.Domain, "servers": len(servers), "installed_on": installed, "unreported": unreported,
 		"zone_sha256": "sha256:" + hex.EncodeToString(digest[:]),
 	}, nil
+}
+
+// prepareJoiningLocalChildZone initializes an uninitialized joining server
+// through the existing typed STACKKIT_OPERATION_INIT contract on its isolated
+// child zone (<label>.lab.home), leaving it strictly after init and before its
+// first apply.
+func (r *identityJoinRun) prepareJoiningLocalChildZone(approved []byte) error {
+	release, ok := r.release[r.req.Joining.StackID]
+	if !ok {
+		return errors.New("no admitted StackKits release for the joining server")
+	}
+	candidate, err := advancedGenerationCandidate(approved, release)
+	if err != nil {
+		return fmt.Errorf("prepare joining server's local-only child zone candidate: %w", err)
+	}
+	initReq := StackKitLifecycleRequest{
+		StackID:            r.req.Joining.StackID,
+		StackKitInstanceID: r.req.Joining.StackKitInstanceID,
+		TenantID:           r.req.TenantID,
+		OwnerID:            r.req.OwnerID,
+		OwnerEmail:         r.req.JoiningOwnerEmail,
+		AgentID:            r.req.Joining.AgentID,
+		NodeID:             r.req.Joining.NodeID,
+		NodeRef:            r.req.Joining.NodeRef,
+		StackKit:           r.req.Joining.StackKit,
+		StackName:          r.req.Joining.StackName,
+		Domain:             r.req.ChildZone,
+		WorkingDirectory:   r.req.Joining.WorkingDirectory,
+		SpecPath:           r.req.Joining.SpecPath,
+		Operation:          StackKitLifecycleInit,
+		CandidateSpecJSON:  candidate,
+		OwnerApproved:      true,
+	}
+	initReq, err = NormalizeStackKitLifecycleRequest(initReq)
+	if err != nil {
+		return err
+	}
+	result, _, err := dispatchTypedStackKitOperation(r.ctx, r.cfg.Sender, r.job.ID+"-joining-init", initReq, release, nil)
+	if err != nil {
+		return fmt.Errorf("initialize the joining server on %s before join: %w", r.req.ChildZone, err)
+	}
+	if r.cfg.CommitSpecCanonical != nil {
+		canonical, readErr := stackkitcommand.CommittedBaselineSpec(result)
+		if readErr != nil {
+			return fmt.Errorf("read the joining server's initialized child-zone spec: %w", readErr)
+		}
+		committed := initReq
+		committed.CandidateSpecJSON = approved
+		if commitErr := r.cfg.CommitSpecCanonical(r.ctx, committed, canonical); commitErr != nil {
+			return fmt.Errorf("save the joining server's initialized child-zone spec: %w", commitErr)
+		}
+	}
+	return nil
 }

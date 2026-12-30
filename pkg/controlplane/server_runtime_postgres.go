@@ -533,6 +533,18 @@ func scanServerTransition(row rowScanner) (*ServerStateTransition, error) {
 	return &transition, nil
 }
 
+// GetServerInventory implements ServerInventoryReader.
+func (s *PostgresStore) GetServerInventory(ctx context.Context, tenantID, serverID string, revision int64) (*ServerInventorySnapshot, error) {
+	return queryOneInventoryRow(ctx, s, tenantID, `
+		SELECT id, tenant_id, server_id, revision, source, observed_at,
+			inventory_json::text, created_at
+		FROM server_inventory_snapshots
+		WHERE tenant_id = $1 AND server_id = $2 AND revision = $3
+	`, scanServerInventory, serverID, revision)
+}
+
+var _ ServerInventoryReader = (*PostgresStore)(nil)
+
 func scanServerInventory(row rowScanner) (*ServerInventorySnapshot, error) {
 	var snapshot ServerInventorySnapshot
 	var inventoryJSON []byte

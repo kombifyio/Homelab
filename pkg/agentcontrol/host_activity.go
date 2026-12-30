@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -16,14 +17,27 @@ import (
 // observation (WithUnchangedSince) after another command changed the host.
 var ErrHostChangedSinceObservation = errors.New("another change reached the node since its plan was checked")
 
+// ErrObservationUnavailable refuses a reading since an observation that is not
+// a completed command of this host, or that is older than settled commands are
+// kept: a later change could be gone from the queue already.
+var ErrObservationUnavailable = errors.New("the observation does not show every later command of the node")
+
+// HostObservation is a completed command after which a host is read.
+type HostObservation struct {
+	CommandID string
+	// Ignore names later commands that do not count as a change although they
+	// can change the host. Nil ignores none.
+	Ignore func(*agentpb.StackKitCommand) bool
+}
+
 type unchangedSinceKey struct{}
 
-// WithUnchangedSince binds a durable send to the completed command
-// observationID: the command is queued only while nothing that can change the
-// host was queued, ran or settled since that observation was handed out. The
-// check and the insert are one decision under the worker's dispatch lock.
-func WithUnchangedSince(ctx context.Context, observationID string) context.Context {
-	return context.WithValue(ctx, unchangedSinceKey{}, observationID)
+// WithUnchangedSince binds a durable send to a completed command: the command is
+// queued only while nothing that can change the host was queued, ran or settled
+// since that observation was handed out. The check and the insert are one
+// decision under the worker's dispatch lock.
+func WithUnchangedSince(ctx context.Context, observation HostObservation) context.Context {
+	return context.WithValue(ctx, unchangedSinceKey{}, observation)
 }
 
 type authorityDeadlineKey struct{}
@@ -58,13 +72,13 @@ type HostActivity struct {
 }
 
 // HostActivitySinceForTenant reads the queue of the agent since the completed
-// command observationID; without one it reads only what is pending now. A
+// command of the observation; without one it reads only what is pending now. A
 // change nobody sent through this queue is not visible here.
 //
 // A command that only reads and whose answer never came is over when its
 // authority ends. A mutating one without a settled outcome holds the host, as
 // the hand-out does.
-func (h *Hub) HostActivitySinceForTenant(ctx context.Context, tenantID, agentID, observationID string) (HostActivity, error) {
+func (h *Hub) HostActivitySinceForTenant(ctx context.Context, tenantID, agentID string, observation HostObservation) (HostActivity, error) {
 	if h == nil || h.db == nil {
 		return HostActivity{}, fmt.Errorf("host activity requires the durable tenant Hub")
 	}
@@ -73,17 +87,23 @@ func (h *Hub) HostActivitySinceForTenant(ctx context.Context, tenantID, agentID,
 		return HostActivity{}, err
 	}
 	defer tx.Rollback()
-	return hostActivitySinceTx(ctx, tx, tenantID, agentID, observationID)
+	return hostActivitySinceTx(ctx, tx, tenantID, agentID, observation)
 }
 
-func hostActivitySinceTx(ctx context.Context, tx *sql.Tx, tenantID, agentID, observationID string) (HostActivity, error) {
+func hostActivitySinceTx(ctx context.Context, tx *sql.Tx, tenantID, agentID string, observation HostObservation) (HostActivity, error) {
 	var activity HostActivity
 	var observed sql.NullTime
-	if observationID != "" {
+	if observation.CommandID != "" {
+		// A later command expires after this one was handed out, so the clean-up
+		// of settled commands keeps it at least as long as this looks back.
 		err := tx.QueryRowContext(ctx, `
 			SELECT dispatched_at FROM typed_agent_commands
-			WHERE tenant_id = $1 AND agent_id = $2 AND command_id = $3 AND state = 'completed' AND dispatched_at IS NOT NULL
-		`, tenantID, agentID, observationID).Scan(&observed)
+			WHERE tenant_id = $1 AND agent_id = $2 AND command_id = $3 AND state = 'completed'
+			  AND dispatched_at > clock_timestamp() - make_interval(secs => $4)
+		`, tenantID, agentID, observation.CommandID, guardcompat.SettledCommandRetention.Seconds()).Scan(&observed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return activity, ErrObservationUnavailable
+		}
 		if err != nil {
 			return activity, fmt.Errorf("read the observation: %w", err)
 		}
@@ -94,7 +114,7 @@ func hostActivitySinceTx(ctx context.Context, tx *sql.Tx, tenantID, agentID, obs
 		  AND ((state = 'queued' AND expires_at > clock_timestamp())
 		    OR (state IN ('dispatched', 'outcome_unknown') AND (mutating OR authority_expires_at > clock_timestamp()))
 		    OR (state IN ('completed', 'failed') AND dispatched_at IS NOT NULL AND completed_at >= $4))
-	`, tenantID, agentID, observationID, observed)
+	`, tenantID, agentID, observation.CommandID, observed)
 	if err != nil {
 		return activity, err
 	}
@@ -110,7 +130,8 @@ func hostActivitySinceTx(ctx context.Context, tx *sql.Tx, tenantID, agentID, obs
 			return activity, fmt.Errorf("decode a typed command of this host: %w", err)
 		}
 		activity.Pending = activity.Pending || pending
-		activity.Changing = activity.Changing || stackkitcommand.IsMutatingCommand(command)
+		ignored := observation.Ignore != nil && observation.Ignore(command)
+		activity.Changing = activity.Changing || !ignored && stackkitcommand.IsMutatingCommand(command)
 	}
 	return activity, rows.Err()
 }

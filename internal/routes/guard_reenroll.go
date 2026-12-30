@@ -81,13 +81,18 @@ func serveGuardReenroll(w http.ResponseWriter, request *http.Request, cfg GuardR
 		http.Error(w, "enrollment issuer unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	binaryPins, err := VerifiedGuardBinaryPins(time.Now().UTC())
+	if err != nil {
+		http.Error(w, "signed guard release unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	// The installer run outlives a client that gives up: the node must not be
 	// left half-moved because a caller's connection dropped.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 20*time.Minute)
 	defer cancel()
 	record, err := cfg.Channel.ReenrollGuard(ctx, executionchannel.GuardReenrollRequest{
 		TenantID: body.TenantID, LeaseID: body.LeaseID, Actor: "service:" + caller.Service,
-		TargetVersion: cfg.Version, ControlPlaneURL: config.PublicOriginFromEnv(),
+		TargetVersion: cfg.Version, ControlPlaneURL: config.PublicOriginFromEnv(), BinaryPins: binaryPins,
 		Capability: func(ctx context.Context, server controlplane.ServerRuntime, attemptID string) (string, error) {
 			return issuer.IssueReenrollCapability(ctx, guardbootstrap.ReenrollRequest{
 				TenantID: server.TenantID, LeaseID: server.LeaseID, StackID: server.StackID, ServerID: server.ID, AttemptID: attemptID,

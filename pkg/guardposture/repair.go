@@ -92,6 +92,7 @@ const (
 	DenyAttemptsExhausted   = "repair_attempts_exhausted"
 	DenyCircuitOpen         = "repair_circuit_open"
 	DenyAutoRepairNotActive = "auto_repair_not_active"
+	DenyFirstSetupRequired  = "first_setup_required"
 )
 
 // RepairDenial is a structured refusal with guidance the caller can act on.
@@ -143,7 +144,11 @@ func (p Policy) AdmitRepair(posture *Posture, history []Repair, controls []strin
 		case control.State != StateDrifted:
 			return &RepairDenial{Code: DenyNotDrifted, Control: id, Message: "The control is compliant."}
 		case control.ReasonCode == "no_authorized_key":
-			return &RepairDenial{Code: DenyNeedsAuthorizedKey, Control: id, Message: "Disabling password logins would lock the owner out: no account holds an authorized SSH key.", Guidance: control.Remediation.Action}
+			return &RepairDenial{Code: DenyNeedsAuthorizedKey, Control: id, Message: "Disabling password logins could lock the owner out: no recent sign-in with the owner's own SSH key is proven on the server.", Guidance: control.Remediation.Action}
+		case control.ReasonCode == reasonOwnAccessNotKept:
+			return &RepairDenial{Code: DenyNeedsAuthorizedKey, Control: id, Message: "The first firewall could lock the owner out: their own confirmed login is no longer proven or would not get through.", Guidance: "Sign in to the server from the home network with your own SSH key and confirm the access again with the command shown for this setup."}
+		case id == ControlFirewall && firstFirewallNeedsIndependentAccess(evidence):
+			return &RepairDenial{Code: DenyNeedsAuthorizedKey, Control: id, Message: "Installing the first firewall could lock the owner out: no confirmed independent SSH login is proven on the server.", Guidance: "Complete first setup or confirm your own SSH key login on the server before installing the first firewall."}
 		case control.Remediation.Capability != RemediationAutomatic:
 			return &RepairDenial{Code: DenyNotRepairable, Control: id, Message: "This control is not restored automatically.", Guidance: control.Remediation.Action}
 		}
@@ -154,6 +159,34 @@ func (p Policy) AdmitRepair(posture *Posture, history []Repair, controls []strin
 		}
 	}
 	return p.checkBudget(history, controls, now)
+}
+
+func postureIdentityMatches(posture *Posture, identity Identity) bool {
+	if posture == nil {
+		return false
+	}
+	if identity.ServerID != "" && posture.ServerID != "" && posture.ServerID != identity.ServerID {
+		return false
+	}
+	if identity.OwnerSubjectID != "" && posture.OwnerSubjectID != "" && posture.OwnerSubjectID != identity.OwnerSubjectID {
+		return false
+	}
+	return true
+}
+
+func (p Policy) admitRepairFor(identity Identity, posture *Posture, history []Repair, controls []string, now time.Time) error {
+	if posture == nil || !postureIdentityMatches(posture, identity) {
+		return &RepairDenial{Code: DenyNoEvidence, Message: "No fresh host security evidence exists for this server.",
+			Guidance: "Verify the server, then request the repair for a control the fresh evidence reports as drifted."}
+	}
+	if !identity.ManagedVPS && posture.Security.Evidence != nil && posture.Security.Evidence.SiteKind == "unknown" {
+		return &RepairDenial{
+			Code:     DenyFirstSetupRequired,
+			Message:  "This server has no managed homelab setup yet, so host security repairs are not admitted.",
+			Guidance: "Complete the approved first setup or confirm an existing StackKits home on this server before repairing host security controls.",
+		}
+	}
+	return p.AdmitRepair(posture, history, controls, now)
 }
 
 // checkBudget applies the persisted bounds every admitted repair shares, online
@@ -276,6 +309,26 @@ func (p Policy) ValidateAutoRepair(controls []string, expiresAt, now time.Time) 
 	return nil
 }
 
+// reasonOwnAccessNotKept: StackKits installs no first firewall that would cut
+// the login the owner confirmed for this setup.
+const reasonOwnAccessNotKept = "own_access_not_kept"
+
+// firstFirewallNeedsIndependentAccess reports whether firewall.default_inbound
+// would install the first StackKits home firewall without proven independent
+// access (K22). Once a StackKits firewall policy has been recorded on the
+// host, ssh.port compares against that record (compliant or drifted, never
+// unknown); before that, an installed sshd reports ssh.port unknown.
+func firstFirewallNeedsIndependentAccess(evidence *Evidence) bool {
+	if evidence == nil || evidence.SiteKind != "home" {
+		return false
+	}
+	sshPort, ok := evidence.Control(ControlSSHPort)
+	if ok && sshPort.State != StateUnknown {
+		return false
+	}
+	return evidence.IndependentAccess == nil || !evidence.IndependentAccess.Proven
+}
+
 // AutoRepairCandidates are the controls an active approval may repair now: the
 // fresh evidence reports them drifted, automatically repairable, not blocked on
 // an authorized key and not under an exception.
@@ -286,9 +339,13 @@ func AutoRepairCandidates(policy *AutoRepairPolicy, posture *Posture, now time.T
 	var out []string
 	for _, id := range policy.Controls {
 		control, ok := posture.Security.Evidence.Control(id)
-		if ok && control.State == StateDrifted && control.Remediation.Capability == RemediationAutomatic && control.ReasonCode != "no_authorized_key" {
-			out = append(out, id)
+		if !ok || control.State != StateDrifted || control.Remediation.Capability != RemediationAutomatic || control.ReasonCode == "no_authorized_key" || control.ReasonCode == reasonOwnAccessNotKept {
+			continue
 		}
+		if id == ControlFirewall && firstFirewallNeedsIndependentAccess(posture.Security.Evidence) {
+			continue
+		}
+		out = append(out, id)
 	}
 	sort.Strings(out)
 	return out

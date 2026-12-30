@@ -321,7 +321,7 @@ func appliedWorkloadPlacements(value any, stackKit string) ([]localExecutionBind
 	return placements, nil
 }
 
-func removeLocalStackKitWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job, snapshot portinventory.TeardownSnapshot) error {
+func removeLocalStackKitWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job, q *Queue, snapshot portinventory.TeardownSnapshot) error {
 	if cfg == nil || cfg.StackKitCommander == nil {
 		return errors.New("typed StackKits dispatcher is not configured for local teardown")
 	}
@@ -335,10 +335,10 @@ func removeLocalStackKitWorkloads(ctx context.Context, cfg *ProvisionConfig, job
 	if release == nil {
 		return errors.New("pinned StackKits release is missing for local teardown")
 	}
-	return removeLocalStackKitWorkloadsWithRelease(ctx, cfg, job, snapshot, *release)
+	return removeLocalStackKitWorkloadsWithRelease(ctx, cfg, job, q, snapshot, *release)
 }
 
-func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *ProvisionConfig, job *Job, snapshot portinventory.TeardownSnapshot, release stackkitrelease.Release) error {
+func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *ProvisionConfig, job *Job, q *Queue, snapshot portinventory.TeardownSnapshot, release stackkitrelease.Release) error {
 	if cfg == nil || cfg.StackKitCommander == nil {
 		return errors.New("typed StackKits dispatcher is not configured for local teardown")
 	}
@@ -362,20 +362,40 @@ func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *Provision
 	if err := withdrawHomeAddresses(ctx, cfg, job, authority.Servers, snapshot.TenantID, release); err != nil {
 		return err
 	}
-	return removeTeardownWorkloads(ctx, cfg, job, authority, release, LocalStackKitRemovalEvidenceResultField, job.ID)
+	return removeTeardownWorkloads(ctx, cfg, job, q, authority, release, LocalStackKitRemovalEvidenceResultField, job.ID)
 }
 
 // removeTeardownWorkloads removes every workload of one Apply authority on its
-// nodes and records StackKits' removal evidence in evidenceField. A job that
-// already holds that evidence only validates it. Command ids are
+// nodes and records StackKits' removal evidence in evidenceField. Each server's
+// part of the authority is first bound to the Apply the server holds now
+// (currentTeardownAuthority). A job that already holds that evidence only
+// validates it. Command ids are <commandPrefix>-applied-<n> and
 // <commandPrefix>-remove-<n>.
-func removeTeardownWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job, authority LocalStackKitTeardownAuthority, release stackkitrelease.Release, evidenceField, commandPrefix string) error {
+func removeTeardownWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job, q *Queue, authority LocalStackKitTeardownAuthority, release stackkitrelease.Release, evidenceField, commandPrefix string) error {
 	if persisted, exists := job.Snapshot().Result[evidenceField]; exists {
-		return validatePersistedLocalRemovalEvidence(authority, persisted)
+		return validatePersistedLocalRemovalEvidence(job, authority, persisted)
+	}
+	current := make([]LocalStackKitTeardownAuthority, 0, len(authority.Servers))
+	for index, server := range authority.Servers {
+		bound, err := currentTeardownAuthority(ctx, cfg, job, authority.onServer(server), release, fmt.Sprintf("%s-applied-%d", commandPrefix, index+1))
+		if err != nil {
+			return err
+		}
+		current = append(current, bound)
+	}
+	// Stored before the first removal: a process that dies during the removals
+	// keeps the Apply their evidence is bound to.
+	if q != nil {
+		if syncer := q.executionSnapshotSyncer(); syncer != nil {
+			if err := syncer(ctx, job.Snapshot()); err != nil {
+				return fmt.Errorf("store the Apply the servers hold before their removal: %w", err)
+			}
+		}
 	}
 	evidenceSet := make([]interface{}, 0)
 	commandIndex := 0
-	for _, server := range authority.Servers {
+	for _, authority := range current {
+		server := authority.Servers[0]
 		for _, workload := range localTeardownRemovalOrder(server.Workloads) {
 			commandIndex++
 			request, err := NormalizeStackKitLifecycleRequest(StackKitLifecycleRequest{
@@ -426,7 +446,7 @@ func removeTeardownWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job
 	return nil
 }
 
-func validatePersistedLocalRemovalEvidence(authority LocalStackKitTeardownAuthority, value any) error {
+func validatePersistedLocalRemovalEvidence(job *Job, authority LocalStackKitTeardownAuthority, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode durable StackKits removal evidence: %w", err)
@@ -435,10 +455,20 @@ func validatePersistedLocalRemovalEvidence(authority LocalStackKitTeardownAuthor
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return fmt.Errorf("decode durable StackKits removal evidence: %w", err)
 	}
-	expected := make(map[string]LocalStackKitTeardownWorkloadAuthority)
+	type placement struct {
+		authority LocalStackKitTeardownAuthority
+		workload  LocalStackKitTeardownWorkloadAuthority
+	}
+	expected := make(map[string]placement)
 	for _, server := range authority.Servers {
-		for _, workload := range server.Workloads {
-			expected[localTeardownWorkloadKey(workload)] = workload
+		bound := authority.onServer(server)
+		if stored, ok, err := storedTeardownAuthority(job, bound); err != nil {
+			return err
+		} else if ok {
+			bound = stored
+		}
+		for _, workload := range bound.Servers[0].Workloads {
+			expected[localTeardownWorkloadKey(workload)] = placement{authority: bound, workload: workload}
 		}
 	}
 	if len(entries) != len(expected) {
@@ -450,8 +480,8 @@ func validatePersistedLocalRemovalEvidence(authority LocalStackKitTeardownAuthor
 			return fmt.Errorf("validate durable StackKits removal evidence: %w", err)
 		}
 		key := strings.Join([]string{evidence.Authority.WorkloadRef, evidence.Authority.RequirementID, evidence.Authority.InstanceRef, evidence.Authority.NodeRef}, "\x00")
-		workload, exists := expected[key]
-		if !exists || !localRemovalEvidenceMatches(authority, workload, evidence) {
+		removed, exists := expected[key]
+		if !exists || !localRemovalEvidenceMatches(removed.authority, removed.workload, evidence) {
 			return errors.New("durable StackKits removal evidence does not match the Apply authority")
 		}
 		delete(expected, key)

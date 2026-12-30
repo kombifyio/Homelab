@@ -38,11 +38,14 @@ const (
 	githubAPIBase               = "https://api.github.com"
 )
 
-// guardManifestVerifier authenticates a release manifest. The production
-// implementation is the same guardrelease.Verifier, with the same pinned signer
-// identity and trusted root, that every Guard applies.
+// guardManifestVerifier authenticates a release manifest and its platform
+// artifacts. The production implementation is the same guardrelease.Verifier,
+// with the same pinned signer identity and locked trusted root, that every
+// Guard applies.
 type guardManifestVerifier interface {
 	VerifyManifest(raw, bundleJSON []byte) (*guardrelease.Manifest, error)
+	VerifyArtifact(manifest *guardrelease.Manifest, goos, goarch, path string, bundleJSON []byte, installedVersion string) (guardrelease.Evidence, error)
+	VerifyArtifactDigest(manifest *guardrelease.Manifest, goos, goarch, digestHex string, size int64, bundleJSON []byte, installedVersion string) (guardrelease.Evidence, error)
 }
 
 var guardManifestVerifierFactory = func(now func() time.Time) (guardManifestVerifier, error) {
@@ -95,6 +98,9 @@ func readVerifiedGuardManifest(dir, manifestFile, bundleFile string) (_ *guardMa
 
 // currentGuardManifest chooses the newest authenticated policy for this image.
 func currentGuardManifest(dir string) (_ *guardManifestVersion, reason string, _ error) {
+	if strings.TrimSpace(dir) == "" {
+		return nil, "release_dir", errors.New("signed Guard release directory is unavailable")
+	}
 	initial, reason, err := readVerifiedGuardManifest(dir, guardReleaseManifestFile, guardReleaseManifestSig)
 	if err != nil {
 		return nil, reason, err
@@ -129,13 +135,13 @@ type guardReleaseRefresher struct {
 // Only the manifest is refreshed: the binaries of a published version never
 // change, and a new version goes live only with a new image.
 func StartGuardReleaseRefresher(ctx context.Context) {
-	dir := guardReleaseDir()
+	dir, signedRequired := configuredGuardReleaseDir()
 	log := logger.Get().WithComponent("guard-release-refresh")
 	// Authenticate the image policy and, for hosted delivery, its catalog seed
 	// synchronously before any artifact request can be admitted. A bad
 	// image remains available for unrelated routes, while artifact admission
 	// continues to fail closed on its own request path.
-	if dir != "" {
+	if signedRequired {
 		if err := guardReleaseCatalogAvailable(); err != nil {
 			log.Error("guard_release_boot_policy_unavailable", "error", err.Error())
 		} else if current, _, err := currentGuardManifest(dir); err != nil {
@@ -149,7 +155,7 @@ func StartGuardReleaseRefresher(ctx context.Context) {
 	if fulllocal.Active() {
 		return // the refresh would fetch from GitHub; the image seed is served
 	}
-	if dir == "" || strings.EqualFold(strings.TrimSpace(os.Getenv(guardReleaseRefreshEnv)), "off") {
+	if !signedRequired || dir == "" || strings.EqualFold(strings.TrimSpace(os.Getenv(guardReleaseRefreshEnv)), "off") {
 		return
 	}
 	verifier, err := guardrelease.NewConfiguredVerifier(nil)

@@ -73,16 +73,29 @@ func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
 	if selected == "" {
 		return httpx.Success(e, http.StatusOK, view)
 	}
+	// What is installed is known from the stored spec alone. The native read
+	// only adds the current spec hash a change must name, so when it is not
+	// available (a new home whose server has not reported yet, no connected
+	// runtime) the installed use cases are still answered, none of them open
+	// for a change, instead of the whole read answering 503.
 	if h.crud.orch == nil {
-		return configurationError(e, http.StatusServiceUnavailable, "configuration_native_inspection_unavailable", "The native configuration author is unavailable")
+		return httpx.Success(e, http.StatusOK, configurationView(catalog, stack.ID, spec, "configuration_native_inspection_unavailable"))
 	}
 	evidence, err := h.crud.orch.InspectUseCaseConfiguration(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID, selected, selectedModule)
 	if err != nil {
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
+		}
 		if errors.Is(err, jobs.ErrStackKitsUpgradeUnfinished) {
 			view = configurationView(catalog, stack.ID, spec, "configuration_busy")
 			return httpx.Success(e, http.StatusOK, view)
 		}
-		return nativeConfigurationFailure(e, stack.ID, selected, "inspect", err, "configuration_native_inspection_unavailable", "The installed native configuration could not be inspected")
+		logger.Default().Warn("configuration_native_inspect_failed", "stack_id", stack.ID, "workload", selected, "error", err)
+		reason := "configuration_native_inspection_unavailable"
+		if errors.Is(err, orchestrator.ErrStackKitLifecycleUnavailable) {
+			reason = "configuration_runtime_unavailable"
+		}
+		return httpx.Success(e, http.StatusOK, configurationView(catalog, stack.ID, spec, reason))
 	}
 	if !sameConfigurationRelease(catalog.Release.Version, evidence.ReleaseVersion) {
 		view = configurationView(catalog, stack.ID, evidence.PreviousSpec, "configuration_catalog_release_mismatch")
@@ -101,7 +114,7 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
-	configuration, err := readUseCaseConfigurationRequest(e)
+	configuration, ownerApproved, err := readUseCaseConfigurationRequest(e)
 	if err != nil {
 		return httpx.BadRequest(e, err.Error())
 	}
@@ -178,7 +191,15 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 		return httpx.BadRequest(e, "Select an installed native catalog workload")
 	}
 	if err := validateCatalogConfiguration(configuration, selection); err != nil {
+		var refusal configurationSettingRefusal
+		if errors.As(err, &refusal) {
+			return httpx.BadRequest(e, refusal.Error(), map[string]any{"reason_code": "configuration_setting_invalid", "setting": refusal.key})
+		}
 		return httpx.BadRequest(e, err.Error())
+	}
+	if field, opens := opensSetting(configuration, selection); opens && !ownerApproved {
+		return httpx.BadRequest(e, fmt.Sprintf("The setting %q opens %s beyond its safe default. Ask the owner, then send the change again with owner_approved.", field.Key, selection.Alternative),
+			map[string]any{"reason_code": "owner_approval_required", "setting": field.Key, "widens": field.Widens})
 	}
 	// Only the released catalog supplies this transport binding; it is not a
 	// client-editable field and does not change the original request digest.
@@ -256,7 +277,9 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 	return h.dispatchUseCaseChange(e, stack, spec, run, checkpoint)
 }
 
-func readUseCaseConfigurationRequest(e *httpx.Event) (stackkitcommand.UseCaseConfiguration, error) {
+// readUseCaseConfigurationRequest also returns whether the caller says that the
+// owner approved the change.
+func readUseCaseConfigurationRequest(e *httpx.Event) (stackkitcommand.UseCaseConfiguration, bool, error) {
 	var body struct {
 		ExpectedSpecHash   string                     `json:"expected_spec_hash"`
 		ComputeProfile     string                     `json:"compute_profile,omitempty"`
@@ -264,24 +287,25 @@ func readUseCaseConfigurationRequest(e *httpx.Event) (stackkitcommand.UseCaseCon
 		AcceleratorProfile string                     `json:"accelerator_profile,omitempty"`
 		Settings           map[string]json.RawMessage `json:"settings,omitempty"`
 		SecretRefs         map[string]string          `json:"secret_refs,omitempty"`
+		OwnerApproved      bool                       `json:"owner_approved,omitempty"`
 	}
 	raw, err := io.ReadAll(io.LimitReader(e.Request.Body, stackkitcommand.MaxUseCaseConfigurationBytes+1))
 	if err != nil || len(raw) > stackkitcommand.MaxUseCaseConfigurationBytes {
-		return stackkitcommand.UseCaseConfiguration{}, fmt.Errorf("configuration body is not bounded")
+		return stackkitcommand.UseCaseConfiguration{}, false, fmt.Errorf("configuration body is not bounded")
 	}
 	if err := decodeStrictJSONBody(bytes.NewReader(raw), &body); err != nil {
-		return stackkitcommand.UseCaseConfiguration{}, fmt.Errorf("invalid configuration body")
+		return stackkitcommand.UseCaseConfiguration{}, false, fmt.Errorf("invalid configuration body")
 	}
 	c := stackkitcommand.UseCaseConfiguration{WorkloadSlug: e.Request.PathValue("workload"), ExpectedSpecHash: body.ExpectedSpecHash, ComputeProfile: body.ComputeProfile, StorageProfile: body.StorageProfile, AcceleratorProfile: body.AcceleratorProfile, Settings: body.Settings, SecretRefs: body.SecretRefs}
 	encoded, _ := json.Marshal(c)
 	c, err = stackkitcommand.DecodeUseCaseConfiguration(encoded)
 	if err != nil {
-		return c, err
+		return c, false, err
 	}
 	if c.ExpectedSpecHash == "" || c.ReadOnly() {
-		return c, fmt.Errorf("configuration requires the native expected spec hash and a selected change")
+		return c, false, fmt.Errorf("configuration requires the native expected spec hash and a selected change")
 	}
-	return c, nil
+	return c, body.OwnerApproved, nil
 }
 func sameConfigurationRelease(catalog, pin string) bool {
 	return strings.TrimPrefix(catalog, "v") == strings.TrimPrefix(pin, "v")

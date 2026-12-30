@@ -412,6 +412,14 @@ func (r *Remote) BackupStatus(ctx context.Context, params BackupStatusParams) (O
 	return observation, err
 }
 
+// ConnectorStatus asks the executor for a read-only observation of the kombify
+// connector's service.
+func (r *Remote) ConnectorStatus(ctx context.Context) (Observation, error) {
+	var observation Observation
+	err := r.Client.CallInto(ctx, OpConnectorStatus, nil, &observation)
+	return observation, err
+}
+
 // HouseholdList asks the executor for a read-only observation of the household
 // identities of the node workspace.
 func (r *Remote) HouseholdList(ctx context.Context) (Observation, error) {

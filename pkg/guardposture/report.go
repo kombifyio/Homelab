@@ -57,6 +57,9 @@ type Report struct {
 	VerifyRequestID string          `json:"verify_request_id,omitempty"`
 	Security        *SecurityReport `json:"security,omitempty"`
 	Backup          *BackupReport   `json:"backup,omitempty"`
+	// Connector is the kombify connector's service, read together with Security.
+	// It is absent from a Guard that does not read it.
+	Connector *ConnectorReport `json:"connector,omitempty"`
 	// Power is the UPS-aware power protection snapshot. A power-only report
 	// changes no security or backup observation.
 	Power *guardpower.PowerReport `json:"power,omitempty"`
@@ -142,7 +145,7 @@ func (r *Report) Validate(now time.Time) error {
 		return invalidReport("the observation time is missing or in the future")
 	}
 	if r.CheckIn {
-		if r.Security != nil || r.Backup != nil || r.Power != nil || r.Abuse != nil {
+		if r.Security != nil || r.Backup != nil || r.Connector != nil || r.Power != nil || r.Abuse != nil {
 			return invalidReport("a check-in carries no observation")
 		}
 		return nil
@@ -162,6 +165,14 @@ func (r *Report) Validate(now time.Time) error {
 	}
 	if r.Security != nil {
 		if err := validateObservation(r.Security.Status, r.Security.ReasonCode, len(r.Security.Evidence) > 0); err != nil {
+			return err
+		}
+	}
+	if r.Connector != nil {
+		if r.Security == nil {
+			return invalidReport("a connector observation comes with the security observation")
+		}
+		if err := r.Connector.validate(); err != nil {
 			return err
 		}
 	}

@@ -31,8 +31,9 @@ import (
 // This file adds no backup engine: the read is the backup record the server's
 // Guard last reported (the same record the server detail and get_backup_status
 // show), and the operation is the governed run-backup card the managed service
-// action `backup` already runs. One other action asks for a restore point: an
-// OS update that an agent starts (agentUpdateRestorePoint).
+// action `backup` already runs. Two other actions ask for a restore point when an
+// agent starts them: an OS update and undoing the last change
+// (agentRestorePoint).
 
 // ServerRestorePointPosture reads the backup record one Guard last reported and
 // judges its age. *guardposture.Service implements it.
@@ -129,25 +130,25 @@ type serverMaintenanceImpactView struct {
 	AgentRestorePoint *agentRestorePointRequirement `json:"agent_restore_point,omitempty"`
 }
 
-// agentUpdateRestorePointMaxAge is how old the newest restore point may be when
-// an agent starts an OS update.
-const agentUpdateRestorePointMaxAge = 24 * time.Hour
+// agentRestorePointMaxAge is how old the newest restore point may be when an
+// agent starts an OS update or undoes the last change.
+const agentRestorePointMaxAge = 24 * time.Hour
 
-// agentRestorePointRequirement says whether an agent may start an OS update now
-// as far as the restore point goes. The impact shows it and the maintenance
-// action enforces it, so the two cannot drift apart.
+// agentRestorePointRequirement says whether an agent may start an OS update or
+// undo the last change now as far as the restore point goes. The read of each
+// shows it and the action enforces it, so the two cannot drift apart.
 type agentRestorePointRequirement struct {
 	Met           bool   `json:"met"`
 	MaxAgeSeconds int64  `json:"max_age_seconds"`
 	ReasonCode    string `json:"reason_code,omitempty"`
 }
 
-// agentUpdateRestorePoint judges the restore point an agent needs before it
-// starts an OS update. Everything but a restore point known to be recent enough
+// agentRestorePoint judges the restore point an agent needs before it starts an
+// OS update or undoes the last change. Everything but a restore point known to be recent enough
 // is a refusal, an unknown backup state included. A server that makes its own
 // nightly backup has its own reason, because no agent can make one there.
-func agentUpdateRestorePoint(point serverRestorePoint) agentRestorePointRequirement {
-	out := agentRestorePointRequirement{MaxAgeSeconds: int64(agentUpdateRestorePointMaxAge / time.Second)}
+func agentRestorePoint(point serverRestorePoint) agentRestorePointRequirement {
+	out := agentRestorePointRequirement{MaxAgeSeconds: int64(agentRestorePointMaxAge / time.Second)}
 	switch {
 	case point.State == restorePointAvailable && point.AgeSeconds != nil && *point.AgeSeconds <= out.MaxAgeSeconds:
 		out.Met = true
@@ -268,6 +269,9 @@ func (h serverRuntimeHandlers) restorePointCreateReason(server controlplane.Serv
 		cfg.ActionCards.Lifecycle == nil || cfg.ActionCards.Background == nil {
 		return restorePointReasonUnavailable
 	}
+	if cfg.ActionCards.ChannelUnsupported {
+		return reasonCommandChannelUnsupported
+	}
 	if cfg.ActionCards.OwnerDecides {
 		// A Homelab without a Gateway lets its owner decide a start, a stop and
 		// a restart, nothing else. A backup card would wait for a Decision that
@@ -295,6 +299,9 @@ func (h serverRuntimeHandlers) restorePointCreateReason(server controlplane.Serv
 		return hostOpsReasonNotConnected
 	case strings.TrimSpace(server.StackID) == "" || !slices.Contains(serverStackActions(server), serverStackActionBackupStatus):
 		return restorePointReasonNoStack
+	case server.InventoryRevision < 1:
+		// The governed backup requires a current inventory before admission.
+		return serviceActionReasonChanged
 	}
 	return ""
 }
@@ -360,6 +367,8 @@ func writeRestorePointRefusal(e *httpx.Event, reason string) error {
 	switch reason {
 	case restorePointReasonManagedCustody:
 		return managedBackupCustodyError(e)
+	case reasonCommandChannelUnsupported:
+		return refuseCommandChannel(e)
 	case restorePointReasonUnavailable:
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "This Homelab cannot make a restore point on request", map[string]any{inventoryReasonCodeField: reason})
 	case restorePointReasonNoGuard:
@@ -368,6 +377,8 @@ func writeRestorePointRefusal(e *httpx.Event, reason string) error {
 		return conflict("This server is not connected")
 	case restorePointReasonNoPlan:
 		return conflict("The stack of this server has no applied plan to back up")
+	case serviceActionReasonChanged:
+		return writeGovernedActionError(e, actions.ErrInventoryRevisionStale)
 	case restorePointReasonNotReady:
 		return conflict("The backup repository of this server is not ready")
 	default:
@@ -423,6 +434,9 @@ func (h serverRuntimeHandlers) restorePointCreate(e *httpx.Event) error {
 		if card.Template.EvidenceSinkRef != serviceActionEvidenceSink(digest) || card.Template.Primitive.ID != profile.ID || card.ServerID != server.ID {
 			return true, idempotencyKeyReused(e)
 		}
+		if card.Status == "denied" && card.ErrorCode == serviceActionReasonChanged {
+			return true, writeGovernedActionError(e, actions.ErrInventoryRevisionStale)
+		}
 		if card.Status == "awaiting_approval" {
 			return false, nil
 		}
@@ -472,10 +486,10 @@ func (h serverRuntimeHandlers) restorePointCreate(e *httpx.Event) error {
 	// managed service guard. An application update that runs as a job is
 	// not seen here, because jobs are looked up by service and a restore
 	// point names none.
-	if conflictID, conflictErr := cards.activeMutationCard(ctx, tenantID, stack.ID, "", identity.card); conflictErr != nil {
+	if conflict, conflictErr := cards.mutationConflict(ctx, tenantID, stack.ID, server.ID, "", identity.card); conflictErr != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
-	} else if conflictID != "" {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Another governed action of this server's stack is running", map[string]any{inventoryReasonCodeField: serviceActionReasonActive, "action_card_id": conflictID})
+	} else if conflict.CardID != "" {
+		return mutationConflictError(e, conflict, "Another governed action of this server's stack is running")
 	}
 	// No further backup right after one, whoever asks.
 	if held, heldErr := h.restorePointHeldBack(ctx, cards, *server, ownerID, point); heldErr != nil {
@@ -500,7 +514,10 @@ func (h serverRuntimeHandlers) restorePointCreate(e *httpx.Event) error {
 			"server_id", server.ID, "tenant_id", tenantID, "owner_subject_id", ownerID, "primitive", profile.ID)
 		card, err = cards.Authority.Create(ctx, actions.CreateGovernedCard{
 			ID: identity.card, TenantID: tenantID, OwnerSubjectID: ownerID, ServerID: server.ID,
-			Title: fmt.Sprintf("restore point of %s", firstNonEmpty(server.DisplayName, server.Name, server.ID)), Severity: "info",
+			// This bodyless request chooses the server's current inventory.
+			// If it changes before admission, only a new request can proceed.
+			ExpectedInventoryRevision: server.InventoryRevision,
+			Title:                     fmt.Sprintf("restore point of %s", firstNonEmpty(server.DisplayName, server.Name, server.ID)), Severity: "info",
 			Template: actions.ActionTemplate{
 				StackID: stack.ID, Primitive: rilaction.PrimitiveBinding{ID: profile.ID, OperationClass: profile.OperationClass},
 				ResolvedPlanHash: plan, Target: rilaction.TargetBinding{Scope: profile.TargetScope},

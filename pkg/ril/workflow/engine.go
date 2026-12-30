@@ -14,6 +14,11 @@ import (
 
 const signalContextKey = "__signal"
 
+// ErrCompensationFailed is returned by a Compensate step whose rollback is
+// proven to have failed for good. The run then ends as failed instead of
+// polling a rollback that must not be repeated.
+var ErrCompensationFailed = errors.New("workflow: compensation failed")
+
 // Engine executes registered WorkflowDefinitions over the durable Store. It is
 // the checkpoint-per-step driver: it advances a run one step at a time,
 // persisting state after each step so a restart resumes from current_step
@@ -184,6 +189,16 @@ func (e *Engine) GetRun(ctx context.Context, runID string) (*Run, error) {
 	return store.GetRun(runID)
 }
 
+// ListRunsForTarget reads the full history of one tenant's target in creation
+// order. Callers must check the owner before disclosing any run.
+func (e *Engine) ListRunsForTarget(ctx context.Context, kind RunType, target string) ([]*Run, error) {
+	store, err := e.tenantStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return store.ListRunsForTarget(kind, target)
+}
+
 // ListSteps returns the durable checkpoints for one run.
 func (e *Engine) ListSteps(ctx context.Context, runID string) ([]*Step, error) {
 	store, err := e.tenantStore(ctx)
@@ -237,6 +252,13 @@ func (e *Engine) Deliver(ctx context.Context, sig Signal) error {
 	}
 	release := e.lockRun(run.RunID)
 	defer release()
+	// Another delivery may have moved the run while this one waited.
+	if run, err = store.GetRun(run.RunID); err != nil {
+		return err
+	}
+	if run.Status != RunSuspended || run.AwaitingSignal != sig.Key {
+		return fmt.Errorf("%w: suspended run awaiting %s", ErrNotFound, sig.Key)
+	}
 
 	if run.Context == nil {
 		run.Context = map[string]any{}
@@ -274,7 +296,8 @@ func (e *Engine) advance(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	if IsTerminal(run.Status) {
+	// A suspended run moves only by its signal or timer, through Deliver.
+	if IsTerminal(run.Status) || run.Status == RunSuspended {
 		return nil
 	}
 	def, ok := e.defs[run.Type]
@@ -447,7 +470,8 @@ func (e *Engine) failWithCompensation(ctx context.Context, run *Run, stepDefs []
 }
 
 // resumeCompensation resumes only reverse rollback. Pending work and errors
-// retain the compensating phase; a completed rollback is never called again.
+// retain the compensating phase, except a proven ErrCompensationFailed, which
+// ends the run. A completed rollback is never called again.
 func (e *Engine) resumeCompensation(ctx context.Context, run *Run, stepDefs []StepDef) error {
 	store, err := e.tenantStore(ctx)
 	if err != nil {
@@ -471,6 +495,21 @@ func (e *Engine) resumeCompensation(ctx context.Context, run *Run, stepDefs []St
 		}
 		rc := &RunContext{Run: run, Activities: e.acts}
 		res, cerr := safeRunStep(ctx, comp, rc)
+		if res.CompensationFinalized && errors.Is(cerr, ErrCompensationFailed) {
+			persisted, gerr := store.GetRun(run.RunID)
+			if gerr != nil {
+				return gerr
+			}
+			if persisted.Status != RunFailed {
+				return ErrRollbackGapRevisionStale
+			}
+			from := run.Status
+			*run = *persisted
+			e.log.Error("ril_workflow_compensation_failed", "run_id", run.RunID, "step", st.Name, "error", cerr.Error())
+			e.observeRun(run, from)
+			e.log.Warn("ril_workflow_run_failed", "run_id", run.RunID, "error", run.Error)
+			return nil
+		}
 		// Persist adapter checkpoints before pending/error returns or step
 		// completion. External effects still use their stable activity key.
 		if err := store.UpdateRun(run); err != nil {
@@ -482,6 +521,11 @@ func (e *Engine) resumeCompensation(ctx context.Context, run *Run, stepDefs []St
 				return err
 			}
 			e.log.Error("ril_workflow_compensation_failed", "run_id", run.RunID, "step", st.Name, "error", cerr.Error())
+			if errors.Is(cerr, ErrCompensationFailed) {
+				// The step stays uncompensated and no earlier step is rolled
+				// back on top of a failed rollback.
+				break
+			}
 			return cerr
 		}
 		if res.Pending || res.Suspend != nil {

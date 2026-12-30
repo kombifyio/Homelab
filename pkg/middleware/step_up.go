@@ -82,7 +82,7 @@ func OwnerInPerson(ctx context.Context) bool {
 // or acr is the PAPE multi-factor policy) no older than maxAge at now, by a
 // principal signed as a human user.
 func (c StepUpClaims) FreshMultiFactor(now time.Time, maxAge time.Duration) bool {
-	if strings.TrimSpace(c.PrincipalType) != PrincipalTypeUser {
+	if strings.TrimSpace(c.PrincipalType) != PrincipalTypeUser || strings.TrimSpace(c.AgentID) != "" {
 		return false
 	}
 	multiFactor := strings.TrimSpace(c.ACR) == ACRMultiFactor

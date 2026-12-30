@@ -56,6 +56,9 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 			releaseIndexSHA256Field: result.Release.GetReleaseIndexSha256(),
 		},
 	}
+	if setup := applicationSetupReport(commandResult, time.Now()); setup != nil {
+		normalized[ApplicationSetupResultField] = setup
+	}
 	addLifecycleReceipts(normalized, req)
 	if err := addOperationResult(normalized, req, commandResult, result); err != nil {
 		return nil, err
@@ -109,6 +112,16 @@ func addOperationResult(normalized map[string]interface{}, req StackKitLifecycle
 	case StackKitLifecycleDriftDetect:
 		return addDriftReport(normalized, result)
 	case StackKitLifecycleServiceLogs:
+		if !result.Success {
+			// A refused collection has no page. Retain the service and server
+			// receipt, never the nested failure document or runtime output.
+			delete(normalized, "command_result")
+			delete(normalized, "stderr")
+			// The queue records the closed reason and its own retry decision.
+			delete(normalized, "events")
+			delete(normalized, resultStatusField)
+			return nil
+		}
 		return addCommandOutputDocument(normalized, "service_logs", commandResult, "decode StackKits service log page")
 	case StackKitLifecycleServicePilotLogSeed, StackKitLifecycleServicePilotLogClear:
 		return addCommandOutputDocument(normalized, "pilot_log", commandResult, "decode StackKits pilot log result")

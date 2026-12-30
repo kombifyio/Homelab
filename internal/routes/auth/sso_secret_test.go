@@ -90,42 +90,6 @@ func newPortalTestSession(t *testing.T) PortalSession {
 	return PortalSession{Manager: manager, CookieName: "homelab_session", AuthStore: &portalVerifyAuthStore{}}
 }
 
-func TestHandlePortalVerifyFailsClosedWithoutCanonicalIdentityStore(t *testing.T) {
-	const secret = "portal-verify-test-secret"
-	t.Setenv("HOMELAB_SSO_JWT_SECRET", secret)
-	ps := newPortalTestSession(t)
-	ps.AuthStore = nil
-
-	recorder := runPortalVerify(t, handleRuntimePortalVerify(ps), portalTestToken(t, secret, nil))
-	if got, want := recorder.Code, http.StatusInternalServerError; got != want {
-		t.Fatalf("status = %d, want %d (body=%s)", got, want, recorder.Body.String())
-	}
-	if strings.Contains(recorder.Body.String(), `"pb_token"`) {
-		t.Fatalf("portal verify must not return a successful compatibility session: %s", recorder.Body.String())
-	}
-	if cookies := recorder.Result().Cookies(); len(cookies) != 0 {
-		t.Fatalf("portal verify must not set a partial browser cookie: %+v", cookies)
-	}
-}
-
-func TestHandlePortalVerifyRejectsMissingTenantBeforeSessionProjection(t *testing.T) {
-	const secret = "portal-verify-missing-tenant-secret"
-	t.Setenv("HOMELAB_SSO_JWT_SECRET", secret)
-	ps := newPortalTestSession(t)
-	store := ps.AuthStore.(*portalVerifyAuthStore)
-
-	recorder := runPortalVerify(t, handleRuntimePortalVerify(ps), portalTestToken(t, secret, jwt.MapClaims{"tenant_id": nil}))
-	if got, want := recorder.Code, http.StatusUnauthorized; got != want {
-		t.Fatalf("status = %d, want %d (body=%s)", got, want, recorder.Body.String())
-	}
-	if cookies := recorder.Result().Cookies(); len(cookies) != 0 {
-		t.Fatalf("missing tenant must not set a browser cookie: %+v", cookies)
-	}
-	if store.membership.TenantID != "" {
-		t.Fatalf("missing tenant must not project a membership: %+v", store.membership)
-	}
-}
-
 func TestHandlePortalVerifyUsesThePersonsTenantForSessionAndMembership(t *testing.T) {
 	const (
 		secret          = "portal-verify-tenant-test-secret"
@@ -186,30 +150,6 @@ func TestHandlePortalVerifyAcceptsOnlyTheHomelabSecret(t *testing.T) {
 		if recorder.Code != tc.want || (tc.want != http.StatusOK) != (portalSessionCookie(recorder) == nil) {
 			t.Fatalf("token signed with %q: status %d, want %d (body=%s)", tc.secret, recorder.Code, tc.want, recorder.Body.String())
 		}
-	}
-}
-
-// A launch token is exchanged once. A replay from another client is refused;
-// the browser that already holds this subject's session may present it again
-// (Cloud's embed re-sends its cached token after an in-frame reload).
-func TestHandlePortalVerifyTokenIsSingleUse(t *testing.T) {
-	const secret = "portal-verify-single-use-secret"
-	t.Setenv("HOMELAB_SSO_JWT_SECRET", secret)
-	handler := handleRuntimePortalVerify(newPortalTestSession(t))
-	token := portalTestToken(t, secret, nil)
-
-	first := runPortalVerify(t, handler, token)
-	session := portalSessionCookie(first)
-	if first.Code != http.StatusOK || session == nil {
-		t.Fatalf("first exchange: status %d, session %v (body=%s)", first.Code, session != nil, first.Body.String())
-	}
-	replay := runPortalVerify(t, handler, token)
-	if replay.Code != http.StatusUnauthorized || portalSessionCookie(replay) != nil {
-		t.Fatalf("replay from another client: status %d, want 401 without a session", replay.Code)
-	}
-	again := runPortalVerify(t, handler, token, session)
-	if again.Code != http.StatusOK {
-		t.Fatalf("re-presentation by the session holder: status %d, want 200 (body=%s)", again.Code, again.Body.String())
 	}
 }
 

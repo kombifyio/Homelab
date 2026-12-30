@@ -37,11 +37,6 @@ func proposePrivateAISettings(intent WizardIntent, catalog stackkitrelease.UseCa
 		return
 	}
 	settings := map[string]any{}
-	if authoredSettings, ok := entry["settings"].(map[string]any); ok {
-		for key, value := range authoredSettings {
-			settings[key] = value
-		}
-	}
 	for _, setting := range useCase.Settings {
 		if setting.Realization != "install" || !slices.Contains(privateAIWorkloadSettings, setting.ID) {
 			continue
@@ -54,13 +49,5 @@ func proposePrivateAISettings(intent WizardIntent, catalog stackkitrelease.UseCa
 			settings[setting.ID] = value
 		}
 	}
-	if len(settings) == 0 {
-		return
-	}
-	proposed := make(map[string]any, len(entry)+1)
-	for key, value := range entry {
-		proposed[key] = value
-	}
-	proposed["settings"] = settings
-	authored.Workloads[privateAIUseCase] = proposed
+	addWorkloadSettings(authored, privateAIUseCase, settings)
 }

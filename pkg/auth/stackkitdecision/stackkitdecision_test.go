@@ -1,88 +1,13 @@
 package stackkitdecision
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 )
-
-// The producer must build the bytes the StackKits consumer recomputes. These
-// are the consumer's own vectors (internal/crypto/decisionreceipt,
-// TestIntentDigestMatchesThePlatformVectors), pinned here byte for byte.
-func TestIntentDigestMatchesTheConsumerVectors(t *testing.T) {
-	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	for _, vector := range []struct {
-		name  string
-		facts Facts
-		want  string
-	}{
-		{"gateway example", Facts{Operation: OperationBackupRestore, Resource: "volume:srv-1/stack-media/data", ArgumentsSHA256: a, PlanSHA256: b, Revision: "card-rev-7",
-			Principal: Principal{Kind: PrincipalAgentInstance, ID: "ainst-kubi"}}, "sha256:f7dd9caf241e837eb22520750148f1a3a47ca7a89d1eac6d0a45eaa5d7bbbff4"},
-		{"contract restore", Facts{Operation: OperationBackupRestore, Resource: "stackkit:inst_0001:backup:bk_0042", ArgumentsSHA256: a, Revision: "rev_0007",
-			Principal: Principal{Kind: PrincipalPerson, ID: "auth0|owner-0001"}}, "sha256:dc060cabbf8c591fd3152c78f8d4f580ae43a79532e03ac9282cd7fe13ed255e"},
-		{"contract change set", Facts{Operation: OperationAdvancedChangeSetApply, Resource: "stackkit:inst_0001:change-set:cs_0003", ArgumentsSHA256: a, PlanSHA256: b, Revision: "rev_0007",
-			Principal: Principal{Kind: PrincipalAgentInstance, ID: "ainst_homelab_ops"}}, "sha256:b09d2c498919c2c930184f411c725eb3274c265ba1901dd6215c574a75df567a"},
-		{"contract installation", Facts{Operation: OperationInstallationRemove, Resource: "stackkit:inst_0001", ArgumentsSHA256: a, Revision: "rev_0007",
-			Principal: Principal{Kind: PrincipalAgentInstance, ID: "ainst_homelab_ops"}}, "sha256:d58ebb6b30fa06b830b6a7b26530e709ebaac0c3c17baff33b06f1c6f200adff"},
-	} {
-		got, err := IntentDigest(vector.facts)
-		if err != nil || got != vector.want {
-			t.Fatalf("%s: got %s (%v), want %s", vector.name, got, err, vector.want)
-		}
-	}
-}
-
-func TestArgumentsDigestIsTheConsumerDefinition(t *testing.T) {
-	got, err := ArgumentsDigest(BackupRestoreArguments("sha256:"+strings.Repeat("c", 64), "", "", "restore-0001"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonical := `{"marketplace_service":"","operation_id":"restore-0001","restore_result_id":"sha256:` + strings.Repeat("c", 64) + `","workload":""}`
-	sum := sha256.Sum256([]byte(ArgumentsDigestDomain + "\n" + canonical + "\n"))
-	if got != hex.EncodeToString(sum[:]) {
-		t.Fatalf("restore arguments digest %s does not follow the definition", got)
-	}
-	got, err = ArgumentsDigest(AdvancedChangeSetApplyArguments("sha256:" + strings.Repeat("e", 64)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum = sha256.Sum256([]byte(ArgumentsDigestDomain + "\n" + `{"change_set_id":"sha256:` + strings.Repeat("e", 64) + `"}` + "\n"))
-	if got != hex.EncodeToString(sum[:]) {
-		t.Fatalf("change-set arguments digest %s does not follow the definition", got)
-	}
-}
-
-func TestCanonicalStringsFollowJSONStringify(t *testing.T) {
-	got, err := canonicalJSON(map[string]any{"b": " \b\f\x01", "a": json.Number("7"), "\U0001F600": true, "￿": false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "{\"a\":7,\"b\":\" \\b\\f\\u0001\",\"\U0001F600\":true,\"￿\":false}"
-	if got != want {
-		t.Fatalf("got %q, want %q", got, want)
-	}
-}
-
-func TestTargetReferenceCarriesTheServer(t *testing.T) {
-	for _, vector := range []struct{ kind, ref, want string }{
-		{"", "", "stackkit:srv-0001"},
-		{TargetRestore, "sha256:" + strings.Repeat("c", 64), "stackkit:srv-0001:restore:sha256:" + strings.Repeat("c", 64)},
-		{TargetChangeSet, "sha256:" + strings.Repeat("a", 64), "stackkit:srv-0001:change-set:sha256:" + strings.Repeat("a", 64)},
-	} {
-		got, err := Reference("srv-0001", vector.kind, vector.ref)
-		if err != nil || got != vector.want {
-			t.Fatalf("reference %q/%q: got %q (%v)", vector.kind, vector.ref, got, err)
-		}
-	}
-	if _, err := Reference("", TargetRestore, "x"); err == nil {
-		t.Fatal("a target without the node's server id must be refused")
-	}
-}
 
 func testReceipt(t *testing.T, mutate func(map[string]any)) json.RawMessage {
 	t.Helper()

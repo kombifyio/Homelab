@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="NoInternetTitle" xml:space="preserve"><value>أنت غير متصل بالإنترنت</value></data>
+  <data name="NoInternetText" xml:space="preserve"><value>يحتاج Homelab Runtime إلى الإنترنت. تحقّق من شبكة Wi‑Fi أو من كابل الشبكة. سيتابع العمل تلقائيًا فور عودة الاتصال.</value></data>
+  <data name="NoAnswerTitle" xml:space="preserve"><value>خدمة kombify لا تستجيب الآن</value></data>
+  <data name="NoAnswerText" xml:space="preserve"><value>يواصل Homelab Runtime المحاولة، وسيتابع العمل تلقائيًا فور استجابة kombify.</value></data>
+  <data name="ServerNoAnswerTitle" xml:space="preserve"><value>خادمك لا يستجيب الآن</value></data>
+  <data name="ServerNoAnswerText" xml:space="preserve"><value>تحقّق من أن خادمك يعمل ومن أن هذا الكمبيوتر متصل بالشبكة. سيتابع البرنامج العمل تلقائيًا فور استجابة الخادم.</value></data>
+  <data name="LocalNoAnswerTitle" xml:space="preserve"><value>لا يستجيب Homelab Runtime على هذا الكمبيوتر</value></data>
+  <data name="LocalNoAnswerText" xml:space="preserve"><value>اختر «إعادة المحاولة» لتشغيله من جديد.</value></data>
+  <data name="TryAgain" xml:space="preserve"><value>إعادة المحاولة</value></data>
+  <data name="Trying" xml:space="preserve"><value>جارٍ المحاولة…</value></data>
+  <data name="WhatHappened" xml:space="preserve"><value>ما الذي حدث</value></data>
+  <data name="MaybeSignIn" xml:space="preserve"><value>تطلب بعض الشبكات، في الفنادق مثلًا، تسجيل الدخول في المتصفح أولًا.</value></data>
+  <data name="NetworkSignInTitle" xml:space="preserve"><value>قد تطلب هذه الشبكة تسجيل الدخول</value></data>
+  <data name="NetworkSignInText" xml:space="preserve"><value>افتح المتصفح وسجّل الدخول إلى الشبكة هناك. بعد ذلك سيتابع البرنامج العمل هنا تلقائيًا.</value></data>
+  <data name="NotSecureTitle" xml:space="preserve"><value>الاتصال بخدمة kombify غير آمن</value></data>
+  <data name="NotSecureText" xml:space="preserve"><value>قد يكون هناك من يعترض الاتصال، ولذلك يتوقف Homelab Runtime هنا. تحقّق من التاريخ والوقت على هذا الكمبيوتر. في الفندق أو المقهى، سجّل الدخول إلى الشبكة في المتصفح أولًا.</value></data>
+  <data name="ServerNotSecureTitle" xml:space="preserve"><value>الاتصال بخادمك غير آمن</value></data>
+  <data name="ServerNotSecureText" xml:space="preserve"><value>قد يكون هناك من يعترض الاتصال، أو أن شهادة خادمك غير صالحة، ولذلك يتوقف Homelab Runtime هنا. تحقّق من التاريخ والوقت على هذا الكمبيوتر وعلى خادمك.</value></data>
+  <data name="OpenBrowser" xml:space="preserve"><value>فتح المتصفح</value></data>
+  <data name="GetHelp" xml:space="preserve"><value>الحصول على مساعدة</value></data>
+  <data name="ReasonDisconnected" xml:space="preserve"><value>هذا الكمبيوتر غير متصل بأي شبكة.</value></data>
+  <data name="ReasonNoInternet" xml:space="preserve"><value>يفيد Windows بعدم وجود اتصال بالإنترنت.</value></data>
+  <data name="ReasonPortal" xml:space="preserve"><value>يفيد Windows بأن الوصول إلى الإنترنت محدود. للشبكة صفحة تسجيل دخول خاصة بها.</value></data>
+  <data name="ReasonProxy" xml:space="preserve"><value>تطلب الشبكة تسجيل الدخول قبل السماح بالاتصال (وكيل Proxy).</value></data>
+  <data name="ReasonRedirect" xml:space="preserve"><value>قادت الاستجابة إلى عنوان آخر بدلًا من Homelab Runtime.</value></data>
+  <data name="ReasonName" xml:space="preserve"><value>تعذّر العثور على اسم الخادم (DNS).</value></data>
+  <data name="ReasonNoReply" xml:space="preserve"><value>لم يستجب الخادم في الوقت المناسب.</value></data>
+  <data name="ReasonBroken" xml:space="preserve"><value>فشل الاتصال بالخادم أو انقطع.</value></data>
+  <data name="ReasonHttp" xml:space="preserve"><value>تفيد الخدمة الموجودة أمام الخادم بأن الخادم غير متاح.</value></data>
+  <data name="ReasonCertName" xml:space="preserve"><value>تعود الشهادة إلى عنوان آخر.</value></data>
+  <data name="ReasonCertDate" xml:space="preserve"><value>انتهت صلاحية الشهادة أو لم تبدأ بعد. قد تكون ساعة هذا الكمبيوتر هي السبب.</value></data>
+  <data name="ReasonCertRevoked" xml:space="preserve"><value>أُلغيت الشهادة.</value></data>
+  <data name="ReasonCertInvalid" xml:space="preserve"><value>الشهادة غير موثوق بها.</value></data>
+</root>

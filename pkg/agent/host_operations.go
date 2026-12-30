@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -98,6 +99,8 @@ func executeHostOperation(ctx context.Context, command *agentpb.StackKitCommand,
 		data, err = readContainerPackages(runCtx, command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 		data, err = readUnitJournal(runCtx, command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE:
+		data, err = prepareContainerRuntime(runCtx, command)
 	default:
 		err = fmt.Errorf("unsupported Guard host operation %s", command.Operation.String())
 	}
@@ -129,7 +132,7 @@ func finishHostOperationResult(result *agentpb.StackKitResult, command *agentpb.
 		if errors.As(err, &failure) {
 			code = failure.code
 		}
-		envelope.Data = hostOperationProblem{SchemaVersion: stackkitcommand.HostOperationsSchema, Failure: &hostOperationCode{Code: code, Message: secrets.Redact(err.Error())}}
+		envelope.Data = hostOperationProblem{SchemaVersion: stackkitcommand.HostOperationsSchema, Failure: &hostOperationCode{Code: code, Message: secrets.Redact(err.Error())}, ContainerRuntime: data.ContainerRuntime}
 		result.Stderr = secrets.Redact(err.Error())
 	}
 	encoded, encodeErr := json.Marshal(envelope)
@@ -151,6 +154,8 @@ type hostOperationProblem struct {
 	SchemaVersion string             `json:"schema_version"`
 	Refusal       *hostOperationCode `json:"refusal,omitempty"`
 	Failure       *hostOperationCode `json:"failure,omitempty"`
+	// ContainerRuntime is the receipt of a preparation that failed part-way.
+	ContainerRuntime *containerruntime.Receipt `json:"container_runtime,omitempty"`
 }
 
 // hostOperationFailure is a failure after the Guard started work.
@@ -174,6 +179,11 @@ func runHostToolNotices(ctx context.Context, name string, args ...string) ([]byt
 	path, err := exec.LookPath(name)
 	if err != nil {
 		return nil, "", &hostOperationFailure{code: hostCodeEngineUnavailable, err: fmt.Errorf("%s is not available on this node", name)}
+	}
+	if name == "docker" {
+		if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+			return nil, "", &hostOperationFailure{code: hostCodeEngineUnavailable, err: err}
+		}
 	}
 	process := exec.CommandContext(ctx, path, args...) // #nosec G204 -- fixed executable names and validated, flag-free arguments.
 	process.Env = []string{"LC_ALL=C", "LANG=C", "PATH=" + os.Getenv("PATH")}

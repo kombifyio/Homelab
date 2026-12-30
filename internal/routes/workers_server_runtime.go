@@ -273,7 +273,7 @@ func (h workerRouteHandlers) projectServerInventory(ctx context.Context, worker 
 		"stackkit_manifest_observed":  req.ManifestObserved,
 		"service_discovery_observed":  req.DiscoveryObserved,
 		"observed_host_state":         observedHostState,
-		"host":                        inventoryHostMap(req.Host),
+		"host":                        runtimeHostMap(req.Host),
 		"endpoints":                   inventoryEndpoints(req.Endpoints),
 		measuredAfterCommandsKey:      req.MeasuredAfterCommands,
 	}

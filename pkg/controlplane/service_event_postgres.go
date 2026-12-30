@@ -110,6 +110,35 @@ func applyServiceEventTx(
 	return res, err
 }
 
+// ReadServiceForDecisionTx reads one service and its server so that neither can
+// change before tx ends. It takes the rows in the order of an inventory
+// projection, server first. The transaction already carries the tenant.
+func ReadServiceForDecisionTx(ctx context.Context, tx *sql.Tx, tenantID, serverID, serviceID string) (*ServerRuntime, *ServiceRuntime, error) {
+	server, err := scanServerRuntime(tx.QueryRowContext(ctx, `
+		SELECT `+serverRuntimeColumns+` FROM servers
+		WHERE tenant_id = $1 AND id = $2
+		FOR SHARE
+	`, tenantID, serverID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	head, err := scanServiceAggregateHead(tx.QueryRowContext(ctx, `
+		SELECT `+serviceAggregateColumns+` FROM services
+		WHERE tenant_id = $1 AND id = $2
+		FOR SHARE
+	`, tenantID, serviceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return server, &head.Runtime, nil
+}
+
 // loadServiceAggregateHeadsForUpdateTx locks and reads a batch of service
 // aggregate heads in deterministic ID order in a single round-trip, avoiding
 // N+1 SELECT ... FOR UPDATE queries during Guard inventory projection.
@@ -176,6 +205,11 @@ func applyServiceEventWithHeadTx(
 	persisted, persistErr := persistServiceEventHead(ctx, tx, current, prepared.head)
 	if persistErr != nil {
 		return nil, current, persistErr
+	}
+	if current != nil && current.Runtime.Metadata[ServiceApplicationConsentKey] != nil && persisted.Runtime.Metadata[ServiceApplicationConsentKey] == nil {
+		if err := EndHomeAssistantLocalReadTx(ctx, tx, persisted.Runtime.TenantID, persisted.Runtime.ID); err != nil {
+			return nil, persisted, err
+		}
 	}
 	transitions := make([]ServiceStateTransition, 0, len(prepared.transitions))
 	for _, transition := range prepared.transitions {

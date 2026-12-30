@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // The folder the media applications of a homelab read from is
@@ -18,6 +19,19 @@ const (
 	MediaFolderApplying = "applying"
 	MediaFolderFailed   = "failed"
 )
+
+// FollowMediaFolder brings the keys beside the StackSpec in line with a media
+// folder that changes from current to target. The last dispatched change says
+// nothing about the new folder; the caller records its own.
+func FollowMediaFolder(config map[string]any, current, target string) {
+	delete(config, MediaFolderChangeConfigKey)
+	switch {
+	case !stackkitcommand.ValidDriveMediaFolder(target):
+		delete(config, MediaFolderPreviousConfigKey)
+	case !stackkitcommand.ValidDriveMediaFolder(current):
+		config[MediaFolderPreviousConfigKey] = current
+	}
+}
 
 // MediaFolderJobs reads the jobs of a media folder change.
 type MediaFolderJobs interface {

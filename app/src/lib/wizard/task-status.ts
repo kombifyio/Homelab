@@ -745,7 +745,7 @@ export interface GroupStatus {
  * (e.g. RUNTIME_TASKS on a non-cloud flow) are dropped. The counter always
  * counts the listed sub-steps, so "2 / 4" matches the four lines the user sees.
  */
-export function computeGroupStatus(
+function computeGroupStatus(
   tasks: Task[],
   group: TaskGroup,
 ): GroupStatus {
@@ -859,27 +859,4 @@ export function createAddServerTaskList(
     ...t,
     status: "pending" as const,
   }));
-}
-
-/**
- * Map backend job status to task status
- */
-export function mapJobStatusToTaskStatus(jobStatus: string): Task["status"] {
-  switch (jobStatus) {
-    case "pending":
-    case "queued":
-      return "pending";
-    case "running":
-    case "in_progress":
-    case "waiting":
-      return "running";
-    case "completed":
-    case "success":
-      return "completed";
-    case "failed":
-    case "error":
-      return "failed";
-    default:
-      return "pending";
-  }
 }

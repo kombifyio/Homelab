@@ -9,13 +9,9 @@ import "strings"
 // digest, or "library/") to canonical application IDs.
 var imageSynonyms = map[string]string{
 	// Home Assistant
-	"linuxserver/homeassistant":                   "home-assistant",
-	"home-assistant/home-assistant":               "home-assistant",
-	"homeassistant/home-assistant":                "home-assistant",
-	"homeassistant/qemux86-64-homeassistant":      "home-assistant",
-	"homeassistant/raspberrypi4-homeassistant":    "home-assistant",
-	"homeassistant/raspberrypi4-64-homeassistant": "home-assistant",
-	"homeassistant/aarch64-homeassistant":         "home-assistant",
+	"linuxserver/homeassistant":     "home-assistant",
+	"home-assistant/home-assistant": "home-assistant",
+	"homeassistant/home-assistant":  "home-assistant",
 
 	// Vaultwarden
 	"vaultwarden/server": "vaultwarden",
@@ -116,6 +112,35 @@ var imageSynonyms = map[string]string{
 	"registry.gitlab.com/crafty-controller/crafty-4": "crafty-controller",
 	"crafty-controller/crafty-4":                     "crafty-controller",
 	"pterodactyl/panel":                              "pterodactyl",
+	"pterodactyl/wings":                              "pterodactyl",
+
+	// Further applications the StackKits catalog installs, by the image its
+	// modules run
+	"koenkk/zigbee2mqtt":                    "zigbee2mqtt",
+	"openhab/openhab":                       "openhab",
+	"calagopus/panel":                       "calagopus",
+	"calagopus/wings":                       "calagopus",
+	"saladtechnologies/comfyui-api":         "comfyui",
+	"dockur/windows":                        "dockur-windows",
+	"dockurr/windows":                       "dockur-windows",
+	"dokuwiki/dokuwiki":                     "dokuwiki",
+	"linuxserver/dokuwiki":                  "dokuwiki",
+	"ente/web":                              "ente-photos",
+	"euro-office/documentserver":            "euro-office",
+	"forgejo/runner":                        "forgejo-runner",
+	"damongolding/immich-kiosk":             "immich-kiosk",
+	"immich-power-tools/immich-power-tools": "immich-power-tools",
+	"alangrainger/immich-public-proxy":      "immich-public-proxy",
+	"openhands/agent-canvas":                "openhands",
+	"papra-hq/papra":                        "papra",
+	"redroid/redroid":                       "redroid",
+	"djmaze/snappymail":                     "snappymail",
+	"kombifyio/speechkit-server":            "speechkit",
+	"apache/tika":                           "tika",
+	"woodpeckerci/woodpecker-server":        "woodpecker",
+	"woodpeckerci/woodpecker-agent":         "woodpecker",
+	"coollabsio/coolify":                    "coolify",
+	"docling-project/docling-serve":         "docling",
 }
 
 // nameSynonyms maps exact normalized container names, abbreviations, and
@@ -325,6 +350,15 @@ func synonymByImage(repo string) *Entry {
 	}
 	if canonical, ok := imageSynonyms[normalized]; ok {
 		return resolveCanonicalEntry(canonical)
+	}
+	// kombify's own wiki image, whichever registry path serves it.
+	if strings.HasSuffix(normalized, "/kombify-knowledge-node") {
+		return resolveCanonicalEntry("wiki")
+	}
+	// The Supervisor pulls one Home Assistant image per machine type.
+	if owner, name, ok := strings.Cut(normalized, "/"); ok &&
+		(owner == "home-assistant" || owner == "homeassistant") && strings.HasSuffix(name, "-homeassistant") {
+		return resolveCanonicalEntry("home-assistant")
 	}
 	return nil
 }

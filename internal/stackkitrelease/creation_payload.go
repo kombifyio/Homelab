@@ -93,6 +93,11 @@ func CreationCatalogPayload(
 		"platform_workloads":   platformWorkloads,
 		"use_cases":            useCases,
 	}
+	// The multi-goal profiles the release declares. The field is absent when
+	// the pinned release has none, and the Wizard then offers no profile.
+	if len(catalog.BlueprintProfiles) > 0 {
+		payload["blueprint_profiles"] = catalog.BlueprintProfiles
+	}
 	// What each application is, whether or not a homelab runs it: our guide,
 	// its official clients and its upstream project, from the SDK registry
 	// snapshot of this same release and keyed by the components' application
@@ -104,4 +109,31 @@ func CreationCatalogPayload(
 		payload["applications"] = metadata.Applications
 	}
 	return payload
+}
+
+// UseCaseSummaryPayload names every offered use case with the applications it
+// brings, without settings, tiers and modules. A component the release only
+// records, and one it does not run as an application, is left out.
+func UseCaseSummaryPayload(catalog UseCaseCatalog, deliverable map[string]string, deliverabilityKnown bool) map[string]any {
+	useCases := make([]map[string]any, 0, len(catalog.UseCases))
+	for _, useCase := range catalog.UseCases {
+		applications := make([]map[string]any, 0, len(useCase.Components))
+		for _, component := range useCase.Components {
+			if component.Kind != "application" || component.Realization == "recorded" {
+				continue
+			}
+			applications = append(applications, map[string]any{
+				"id": component.ID, "name": component.Name, "recommended": component.Role == "primary",
+			})
+		}
+		entry := map[string]any{
+			"id": useCase.ID, "title": useCase.Title, "description": useCase.Description, "applications": applications,
+		}
+		if deliverabilityKnown {
+			_, ok := deliverable[useCase.ID]
+			entry["deliverable"] = ok
+		}
+		useCases = append(useCases, entry)
+	}
+	return map[string]any{"release": catalog.Release, "use_cases": useCases}
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/guardbootstrap"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -82,7 +83,11 @@ type GuardReenrollRequest struct {
 	Actor           string
 	TargetVersion   string
 	ControlPlaneURL string
-	Capability      GuardReenrollCapabilityIssuer
+	// BinaryPins carries the verified HOMELAB_BINARY_SHA256 pin string
+	// ("amd64=<sha256>,arm64=<sha256>") so install.sh refuses any unpinned
+	// Guard binary on the managed node.
+	BinaryPins string
+	Capability GuardReenrollCapabilityIssuer
 }
 
 // GuardReenrollment is the recorded result per node. It carries versions,
@@ -186,8 +191,9 @@ type guardIdentityReader interface {
 func (c *Channel) ReenrollGuard(ctx context.Context, req GuardReenrollRequest) (GuardReenrollment, error) {
 	target := strings.TrimSpace(req.TargetVersion)
 	origin, originErr := reenrollOrigin(req.ControlPlaneURL)
-	if !guardVersionPattern.MatchString(target) || originErr != nil || req.Capability == nil || strings.TrimSpace(req.Actor) == "" {
-		return GuardReenrollment{}, fmt.Errorf("%w: target version, control-plane origin, capability issuer and actor are required", ErrGuardReenrollRefused)
+	binaryPins, pinErr := guardbootstrap.ValidateBinaryPins(req.BinaryPins)
+	if !guardVersionPattern.MatchString(target) || originErr != nil || pinErr != nil || req.Capability == nil || strings.TrimSpace(req.Actor) == "" {
+		return GuardReenrollment{}, fmt.Errorf("%w: target version, control-plane origin, valid binary pins, capability issuer and actor are required", ErrGuardReenrollRefused)
 	}
 	identities, ok := c.serversAs()
 	if !ok {
@@ -256,7 +262,7 @@ func (c *Channel) ReenrollGuard(ctx context.Context, req GuardReenrollRequest) (
 		record.State, record.Reason = GuardReenrollStateFailed, "capability_unavailable"
 		return c.finishReenrollment(ctx, *server, record, fmt.Errorf("%w: re-enrollment capability unavailable", ErrGuardReenrollRefused))
 	}
-	output, err = c.runLongCommand(ctx, host, fingerprint, "sudo -n bash -c "+shellQuote(guardReenrollScript(origin)), capability+"\n")
+	output, err = c.runLongCommand(ctx, host, fingerprint, "sudo -n bash -c "+shellQuote(guardReenrollScript(origin, binaryPins)), capability+"\n")
 	after := parseFields(output)
 	record.AfterVersion, record.Archive = after["guard_version"], after["archive"]
 	if err != nil || after["state"] != "installed" {
@@ -559,7 +565,11 @@ const guardProbeScript = "set -u\n" + guardProbeFields +
 // stays in the archive because the control plane relays no installer output.
 // It reports state=installed with the probe fields; whether the Guard works is
 // decided by the control plane from its first accepted heartbeat.
-func guardReenrollScript(origin string) string {
+func guardReenrollScript(origin, binaryPins string) string {
+	pinEnv := ""
+	if binaryPins != "" {
+		pinEnv = " HOMELAB_BINARY_SHA256=" + shellQuote(binaryPins)
+	}
 	return `set -eu
 umask 077
 IFS= read -r KOMBI_TOKEN || { echo "state=failed reason=capability_missing"; exit 64; }
@@ -602,7 +612,7 @@ for path in \
   fi
 done
 systemctl daemon-reload 2>/dev/null || true
-if ! KOMBI_SERVER="$origin" bash "$archive/install.sh" --service >"$archive/install.log" 2>&1; then
+if ! KOMBI_SERVER="$origin"` + pinEnv + ` bash "$archive/install.sh" --service >"$archive/install.log" 2>&1; then
   echo "state=failed reason=installer_failed archive=$archive"; exit 66
 fi
 unset KOMBI_TOKEN

@@ -83,7 +83,7 @@ func runHomeTakeoverJob(ctx context.Context, cfg StackKitLifecycleConfig, job *J
 	summary[StackKitModeField] = StackKitModeAdvanced
 	summary[metadataKeyStackKitCatalogRef] = base.StackKit
 	summary["status"] = applied["status"]
-	for _, key := range []string{AppliedReleaseResultField, appliedCommandResultField, DegradedComponentsResultField} {
+	for _, key := range []string{AppliedReleaseResultField, appliedCommandResultField, DegradedComponentsResultField, ApplicationSetupResultField} {
 		if value, exists := applied[key]; exists {
 			summary[key] = value
 		}

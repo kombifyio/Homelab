@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
@@ -29,6 +30,11 @@ func (c *ContainerCollector) Name() string            { return "containers" }
 func (c *ContainerCollector) Interval() time.Duration { return c.interval }
 
 func (c *ContainerCollector) Collect(ctx context.Context) ([]Sample, error) {
+	// A question to a stopped engine would start it. No sample is no statement
+	// about its containers.
+	if containerruntime.EngineMayBeAsked(ctx) != nil {
+		return nil, nil
+	}
 	now := time.Now()
 	var samples []Sample
 

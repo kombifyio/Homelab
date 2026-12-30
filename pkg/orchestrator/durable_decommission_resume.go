@@ -295,6 +295,34 @@ func (o *Orchestrator) rehydrateDueProviderDecommissionJob(
 		}
 		result[jobs.PortTeardownSnapshotResultField] = portSnapshot
 	}
+	// Preserve only a validated, scope-bound advance copies warning from the
+	// durable job payload so rehydration neither fabricates nor erases an
+	// owner's admitted warning record.
+	var preservedWarning *jobs.CopiesWarning
+	fullJob, fullErr := o.jobWithPayload(ctx, tenantID, persisted.ID)
+	if fullErr != nil && !errors.Is(fullErr, controlplane.ErrNotFound) {
+		return fmt.Errorf("rehydrate provider-decommission job %s: load durable payload: %w", persisted.ID, fullErr)
+	}
+	if fullJob != nil &&
+		fullJob.ID == persisted.ID &&
+		strings.TrimSpace(fullJob.TenantID) == tenantID &&
+		strings.TrimSpace(fullJob.StackID) == stack.id &&
+		strings.EqualFold(strings.TrimSpace(fullJob.Type), string(jobs.JobTypeDestroy)) &&
+		strings.TrimSpace(stringFromAny(fullJob.Payload[stackOwnerIDField])) == strings.TrimSpace(stack.ownerID) &&
+		strings.TrimSpace(stringFromAny(fullJob.Payload[stackTenantIDField])) == tenantID {
+		if warning, ok := jobs.CopiesWarningFromPayload(fullJob.Payload); ok {
+			preservedWarning = &warning
+		}
+	}
+	rehydratedPayload := map[string]any{
+		stackOwnerIDField:  stack.ownerID,
+		stackTenantIDField: tenantID,
+		jobs.ManagedRuntimeDecommissionRequiredField: true,
+	}
+	if preservedWarning != nil {
+		rehydratedPayload[jobs.CopiesWarningVersionPayloadField] = preservedWarning.Version
+		rehydratedPayload[jobs.CopiesWarnedAtPayloadField] = preservedWarning.WarnedAt.UTC().Format(time.RFC3339Nano)
+	}
 	rehydrated := &jobs.Job{
 		ID:          persisted.ID,
 		Type:        jobs.JobTypeDestroy,
@@ -303,12 +331,12 @@ func (o *Orchestrator) rehydrateDueProviderDecommissionJob(
 		TargetName:  stack.name,
 		Priority:    persisted.Priority,
 		MaxAttempts: 3,
-		Payload: map[string]any{
-			stackOwnerIDField:  stack.ownerID,
-			stackTenantIDField: tenantID,
-			jobs.ManagedRuntimeDecommissionRequiredField: true,
-		},
-		Result: result,
+		Payload:     rehydratedPayload,
+		Result:      result,
+		StartedAt:   persisted.StartedAt,
+		// The row waited after a run, also where a reclaim cleared its start.
+		Interrupted: true,
+		Recorded:    persisted.CreatedAt,
 	}
 	if err := rehydrated.BindTenantID(tenantID); err != nil {
 		return fmt.Errorf("rehydrate provider-decommission job %s: bind tenant: %w", persisted.ID, err)
@@ -352,7 +380,7 @@ func (o *Orchestrator) startRehydratedJobProgressSync(jobID, tenantID string, gu
 			if snapshot.PersistenceSuppressed {
 				return
 			}
-			if snapshot.State == jobs.JobStatePending && snapshot.StartedAt == nil {
+			if snapshot.State == jobs.JobStatePending {
 				continue
 			}
 			o.syncJobProgress(job, tenantID, guard)

@@ -2,6 +2,7 @@ package guardposture
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sort"
 	"time"
@@ -22,7 +23,26 @@ func (s *Service) LocalRepairGrant(ctx context.Context, identity Identity, gener
 	if s.localRelease == nil || generation < 0 {
 		return nil, nil
 	}
+	if s.admitHost != nil {
+		if err := s.admitHost(ctx, identity); err != nil {
+			return nil, nil
+		}
+	}
 	now := s.now()
+	if !identity.ManagedVPS {
+		posture, getErr := s.store.Get(ctx, identity.TenantID, identity.WorkerID)
+		if getErr != nil && !errors.Is(getErr, ErrNotFound) {
+			return nil, getErr
+		}
+		if posture != nil {
+			if !postureIdentityMatches(posture, identity) {
+				return nil, nil
+			}
+			if posture.Security.Evidence != nil && now.Before(posture.Security.Evidence.ExpiresAt) && posture.Security.Evidence.SiteKind == "unknown" {
+				return nil, nil
+			}
+		}
+	}
 	policy, err := s.store.GetAutoRepair(ctx, identity.TenantID, identity.WorkerID)
 	if err != nil || !policy.Active(now) || policy.PolicyID == "" || policy.Version < 1 {
 		return nil, err

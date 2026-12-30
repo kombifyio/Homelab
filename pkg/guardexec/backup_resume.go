@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -555,6 +556,9 @@ func dockerRun(ctx context.Context, timeout time.Duration, args ...string) (stri
 	path, err := exec.LookPath("docker")
 	if err != nil {
 		return "", fmt.Errorf("docker is unavailable: %w", err)
+	}
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

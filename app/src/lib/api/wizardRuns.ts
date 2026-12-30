@@ -9,6 +9,7 @@
 import { fetchApi, ApiRequestError } from "./client";
 import { withConfirmedAddress, type AddressEnrollment } from "./homelabAddress";
 import type { LayoutRecommendationAcceptance } from "./layout";
+import type { CreationTemplateId } from "#lib/wizard/creationTemplates.js";
 
 import { tr } from "#lib/i18n.svelte.js";
 /** Wire schema literal the backend's closed intent contract requires. */
@@ -21,7 +22,10 @@ export interface WizardIntent {
   domain_base?: string;
   goals?: string[];
   /** Saved wishes; these never install workloads or order a server. */
-  profile_expansions?: { profile: "infinity" | "self-employed" | "family" | "documents-media"; deferred_goals: string[] }[];
+  profile_expansions?: {
+    profile: CreationTemplateId;
+    deferred_goals: string[];
+  }[];
   server: {
     /** Existing enrolled canonical server; the backend revalidates ownership and readiness. */
     existing_server_id?: string;
@@ -72,6 +76,10 @@ export interface WizardIntent {
    * kombify Cloud; omitted keeps the recorded choice (older clients).
    */
   dashboard_surface?: "tool-native" | "self-hosted-homepage" | "kombify-native";
+  /** The home's language with its country (de-AT); fills only a home that has none yet. */
+  language?: string;
+  /** IANA name (Europe/Vienna); fills only a home that has none yet. */
+  time_zone?: string;
   /**
    * Setup depth per selected use case. A use case without an entry inherits
    * the stack's level; a bare install clamps every override to clean.

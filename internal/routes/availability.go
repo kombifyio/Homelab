@@ -121,31 +121,32 @@ func (h availabilityHandlers) report(e *httpx.Event) error {
 		byServer[transition.ServerID] = append(byServer[transition.ServerID], transition)
 	}
 
-	inputs := make([]availability.Input, 0, len(servers))
-	qualifiers := make([]string, 0, len(servers))
-	for i := range servers {
-		server := servers[i]
-		if !serverRuntimeOwnedBy(server, ownerID) && !isInstanceOwner {
-			continue
+	readable := make([]controlplane.ServerRuntime, 0, len(servers))
+	for _, server := range servers {
+		if isInstanceOwner || serverRuntimeOwnedBy(server, ownerID) {
+			readable = append(readable, server)
 		}
+	}
+	names := serverNames(readable, func(server controlplane.ServerRuntime) bool {
+		return serverRuntimeOwnedBy(server, ownerID) && isCurrentServer(server)
+	})
+	inputs := make([]availability.Input, 0, len(readable))
+	for _, server := range readable {
 		if serverFilter != "" && server.ID != serverFilter {
 			continue
 		}
 		if serverFilter == "" && controlplane.ServerHiddenFromCurrentInventory(server) {
 			continue
 		}
-		target := serverregistry.NormalizeRuntimeTarget(server.RuntimeTarget)
 		inputs = append(inputs, availability.Input{
 			ServerID:     server.ID,
-			Name:         serverRuntimeDisplayName(server, target),
+			Name:         names[server.ID],
 			EnrolledAt:   server.CreatedAt,
 			CurrentState: server.ConnectionState,
 			Transitions:  byServer[server.ID],
 			Maintenance:  maintenanceIntervals(server),
 		})
-		qualifiers = append(qualifiers, serverregistry.DisplayQualifier(target.ProviderID, string(target.Offering), server.ID))
 	}
-	qualifyAvailabilityInputNames(inputs, qualifiers)
 	if serverFilter != "" && len(inputs) == 0 {
 		return httpx.NotFound(e, "Server not found")
 	}
@@ -176,16 +177,6 @@ func (h availabilityHandlers) report(e *httpx.Event) error {
 			},
 		},
 	})
-}
-
-func qualifyAvailabilityInputNames(inputs []availability.Input, qualifiers []string) {
-	names := make([]string, len(inputs))
-	for i := range inputs {
-		names[i] = inputs[i].Name
-	}
-	for i, name := range qualifyCollidingServerNames(names, qualifiers) {
-		inputs[i].Name = name
-	}
 }
 
 type availabilityServiceAccounting struct {

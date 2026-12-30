@@ -20,8 +20,7 @@ import {
   type CloudLinkStatus,
 } from "#lib/api/cloudlink.js";
 import type { OwnerConfig, StackConfig } from "./types";
-import { t } from "#lib/i18n.js";
-import { getLocale } from "#lib/i18n.svelte.js";
+import type { CreationFacts } from "#lib/creation/core/validation.js";
 import {
   seedLocalOwnerFromSignedInAccount as applySignedInOwnerDefaults,
   type SignedInOwnerAccount,
@@ -69,6 +68,11 @@ export class OwnerStepState {
   readonly recoveryPassphraseLongEnough = $derived(
     this.recoveryPassphrase.length >= MIN_RECOVERY_PASSPHRASE_LENGTH,
   );
+  /** Optional until started. A partial entry cannot pass the final hash step. */
+  readonly recoveryInputComplete = $derived(
+    (!this.recoveryPassphrase && !this.recoveryPassphraseConfirm) ||
+      (this.recoveryPassphraseLongEnough && this.recoveryPassphrasesMatch),
+  );
   readonly hasRecoveryHash = $derived(
     this.config.owner.recoveryPassphraseHash.length > 0,
   );
@@ -86,15 +90,14 @@ export class OwnerStepState {
   );
 
   /**
-   * Step-5 gate for navigation/create. Mirrors the historical adminIsValid:
-   * auto and none bootstraps are always valid; custom bootstraps need a
-   * usable owner identity plus consistent login-method inputs.
+   * Show incomplete inputs before a later address or connection prompt.
+   * The final submission still verifies the recovery hash independently.
    */
   adminIsValid(): boolean {
     const config = this.config;
     if (config.owner.bootstrapMode === "none") return true;
     if (config.owner.bootstrapMode === "auto") return this.signedInProfileReady;
-    if (!config.owner.source) return false;
+    if (!config.owner.source || !this.recoveryInputComplete) return false;
     // The legacy custom "cloud" source has no implementation; it only occurs
     // in stale configs and must not pass validation.
     if (config.owner.source === "cloud") return false;
@@ -114,47 +117,56 @@ export class OwnerStepState {
     return true;
   }
 
-  /** Human-readable step-5 validation errors (shown after interaction). */
-  ownerValidationErrors(): string[] {
-    const config = this.config;
-    const errors: string[] = [];
-    if (config.owner.bootstrapMode === "auto" && !this.signedInProfileReady) {
-      return [t("wizard.login.profile.unverified", getLocale())];
+  /** Stable targets keep validation in the right place across locale changes. */
+  ownerValidationErrors(): CreationFacts["ownerIssues"] {
+    const { owner } = this.config;
+    const issues: Array<CreationFacts["ownerIssues"][number]> = [];
+    if (owner.bootstrapMode === "auto" && !this.signedInProfileReady) {
+      return [
+        { field: "owner-profile", text: tr("wizard.login.profile.unverified") },
+      ];
     }
-    if (config.owner.bootstrapMode !== "custom") return errors;
+    if (owner.bootstrapMode !== "custom") return issues;
 
-    if (config.owner.source === "cloud") {
-      errors.push(tr("ui.ownerState.theSelectedOwnerSourceIs"));
-    }
-    if (config.owner.source === "cloud-linked" && !this.cloudLinkReady) {
-      errors.push(tr("ui.ownerState.connectYourKombifyCloudProfile"));
-    }
-    if (config.owner.source === "local" && !this.localOwnerEmailReady()) {
-      errors.push(t("wizard.login.profile.emailRequired", getLocale()));
+    if (!owner.source || owner.source === "cloud") {
+      issues.push({
+        field: "owner-profile",
+        text: tr("ui.ownerState.theSelectedOwnerSourceIs"),
+      });
+    } else if (owner.source === "cloud-linked" && !this.cloudLinkReady) {
+      issues.push({
+        field: "owner-profile",
+        text: tr("ui.ownerState.connectYourKombifyCloudProfile"),
+      });
+    } else if (owner.source === "local" && !this.localOwnerEmailReady()) {
+      issues.push({
+        field: "owner-email",
+        text: tr("wizard.login.profile.emailRequired"),
+      });
     }
     if (this.recoveryPassphrase || this.recoveryPassphraseConfirm) {
       if (!this.recoveryPassphraseLongEnough) {
-        errors.push(
-          tr("ui.ownerState.recoveryPassphraseMustBeAt", {
+        issues.push({
+          field: "owner-recovery",
+          text: tr("ui.ownerState.recoveryPassphraseMustBeAt", {
             MIN_RECOVERY_PASSPHRASE_LENGTH,
           }),
-        );
+        });
+      } else if (!this.recoveryPassphrasesMatch) {
+        issues.push({
+          field: "owner-confirm",
+          text: this.recoveryPassphraseConfirm
+            ? tr("ui.ownerState.recoveryPassphrasesDoNotMatch")
+            : tr("wizard.validation.confirmRecovery"),
+        });
+      } else if (this.recoveryHashError) {
+        issues.push({
+          field: "owner-recovery",
+          text: tr("ui.ownerState.couldNotHashTheRecovery"),
+        });
       }
-      if (this.recoveryPassphraseConfirm && !this.recoveryPassphrasesMatch) {
-        errors.push(tr("ui.ownerState.recoveryPassphrasesDoNotMatch"));
-      }
     }
-    if (this.recoveryHashError) {
-      errors.push(this.recoveryHashError);
-    }
-    if (
-      config.auth.allowPasswordless &&
-      config.owner.source === "local" &&
-      !this.localOwnerEmailReady()
-    ) {
-      errors.push(tr("ui.ownerState.emailIsRequiredForPasswordless"));
-    }
-    return errors;
+    return issues;
   }
 
   // -- owner source actions --------------------------------------------------
@@ -204,6 +216,12 @@ export class OwnerStepState {
   useCustomOwnerBootstrap() {
     this.selectOwnerSource("local");
   }
+
+  // A cleared field is an edit too. Only seed an untouched form.
+  editLocalOwner = (field: "email" | "displayName", value: string) => {
+    if (field === "email") this.#customChoiceMade = true;
+    this.config.owner[field] = value;
+  };
 
   private rememberCustomOwner() {
     if (
@@ -262,11 +280,7 @@ export class OwnerStepState {
       this.resetRecoveryHash();
       return true;
     }
-    if (!this.recoveryPassphrase || !this.recoveryPassphraseConfirm) {
-      this.resetRecoveryHash();
-      return false;
-    }
-    if (!this.recoveryPassphraseLongEnough || !this.recoveryPassphrasesMatch) {
+    if (!this.recoveryInputComplete) {
       this.resetRecoveryHash();
       return false;
     }

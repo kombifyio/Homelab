@@ -3,7 +3,7 @@ import { unauthenticatedEntryPath } from "#lib/auth/login-experience.js";
 import { hasWindowsLocalClientContext } from "#lib/client/windows-onboarding.js";
 import { hostNavigationRequested } from "#lib/embedded-navigation.js";
 
-export function resolveUnauthenticatedEntry(): string {
+export function resolveUnauthenticatedEntry(asked?: URL): string {
   let windowsLocal = false;
   let windowsClient = false;
   try {
@@ -23,5 +23,6 @@ export function resolveUnauthenticatedEntry(): string {
       hostNavigationRequested(new URL(window.location.href)),
     windowsClient,
     windowsLocal,
+    returnTo: asked ? `${asked.pathname}${asked.search}` : null,
   });
 }

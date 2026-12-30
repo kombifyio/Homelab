@@ -63,7 +63,28 @@ export interface PlatformService {
   default: PlatformOption;
   alternatives: PlatformOption[];
 }
+/**
+ * A set of use cases one person starts together. The StackKits release owns
+ * every list and its order; Homelab adds only presentation and hardware advice.
+ */
+export interface BlueprintProfile {
+  id: string;
+  /** Empty exactly when `allGoals` selects every use case the release offers. */
+  goals: string[];
+  allGoals?: boolean;
+  /** The small start, and what it leaves for later. */
+  standardGoals: string[];
+  expansion: string[];
+  /** Every goal a person may leave for later in this profile. */
+  allowedExpansion: string[];
+  /** What a blueprint of this profile installs, and its optional add-ons. */
+  blueprintGoals: string[];
+  optionalWorkloads?: string[];
+}
 type CreationCatalogResponse = UseCaseCatalogResponse & {
+  catalog_sha256?: string;
+  /** Absent when the release declares no profiles: then none is offered. */
+  blueprint_profiles?: BlueprintProfile[];
   platform_catalog?: {
     apiVersion: string;
     entries: Record<string, PlatformService>;
@@ -99,6 +120,7 @@ const PREVIEW_CATALOG_TAG = /^(latest|v\d+\.\d+\.\d+)$/;
 export async function loadPreviewUseCaseCatalog(tag = "latest"): Promise<{
   views: Map<string, UseCaseCatalogView>;
   platform?: PlatformService[];
+  profiles?: BlueprintProfile[];
   release?: { tag: string; version: string };
 }> {
   if (!PREVIEW_CATALOG_TAG.test(tag)) return { views: new Map() };
@@ -109,6 +131,7 @@ export async function loadPreviewUseCaseCatalog(tag = "latest"): Promise<{
     return {
       views: attachOnboarding(catalogViewsFromResponse(data), data),
       platform: platformServices(data),
+      profiles: data.blueprint_profiles ?? [],
       release: data.release,
     };
   } catch {
@@ -138,10 +161,22 @@ export async function loadCreationCatalog() {
     "/api/v1/stackkits/use-cases",
   );
   if (res.data?.configured === false)
-    return { views: new Map<string, UseCaseCatalogView>(), platform: [] };
+    return {
+      views: new Map<string, UseCaseCatalogView>(),
+      identity: undefined,
+      platform: [],
+      profiles: [],
+    };
   const views = attachOnboarding(catalogViewsFromResponse(res.data), res.data);
   if (views.size === 0) {
     throw new Error("The StackKits release catalog lists no use cases.");
   }
-  return { views, platform: platformServices(res.data) };
+  return {
+    views,
+    identity: res.data?.release?.tag && res.data.catalog_sha256
+      ? { release: res.data.release.tag, digest: res.data.catalog_sha256 }
+      : undefined,
+    platform: platformServices(res.data),
+    profiles: res.data?.blueprint_profiles ?? [],
+  };
 }

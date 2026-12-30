@@ -170,13 +170,12 @@ func (h serverRuntimeHandlers) restoreDrillRun(e *httpx.Event) error {
 		return maintenanceErr
 	}
 	if cards := h.restoreDrills.ActionCards; server.StackID != "" && cards != nil && cards.Authority != nil {
-		conflictID, conflictErr := cards.activeMutationCard(ctx, tenantID, server.StackID, "", "")
+		conflict, conflictErr := cards.mutationConflict(ctx, tenantID, server.StackID, server.ID, "", "")
 		if conflictErr != nil {
 			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
 		}
-		if conflictID != "" {
-			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Another governed action of this server's stack is running",
-				map[string]any{inventoryReasonCodeField: serviceActionReasonActive, actionCardIDField: conflictID})
+		if conflict.CardID != "" {
+			return mutationConflictError(e, conflict, "Another governed action of this server's stack is running")
 		}
 	}
 	request := backupjobs.RestoreCheckRequest{TenantID: tenantID, OwnerID: ownerID, StackID: server.StackID, ServerID: server.ID,

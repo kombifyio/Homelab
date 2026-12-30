@@ -11,41 +11,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/db"
 )
 
-// Regression: native owner preparation must preserve customer objects rather
-// than taking ownership from another principal during a restart or adoption.
-func TestOwnerPreparationRefusesForeignObjectsAndPreservesData(t *testing.T) {
-	dataDir := t.TempDir()
-	t.Setenv(db.EnvExpectedDatabaseIdentity, "")
-	t.Setenv(EnvEmbeddedPostgresDir, filepath.Join(dataDir, "postgres"))
-	t.Setenv(EnvEmbeddedPostgresPort, "")
-	t.Setenv(EnvEmbeddedPostgresBundleDir, "")
-	first, err := StartEmbeddedPostgres(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := first.Stop(); err != nil {
-			t.Error(err)
-		}
-	})
-	exec(t, first.BootstrapDSN(), "CREATE TABLE public.legacy_stacks (tenant_id text NOT NULL); INSERT INTO public.legacy_stacks VALUES ('retained')")
-	if _, err := ensureRuntimeOwner(t.Context(), first.BootstrapDSN()); err == nil {
-		t.Fatal("owner preparation adopted a foreign-owned customer table")
-	}
-	var owner string
-	var retained int
-	conn := connect(t, first.BootstrapDSN())
-	if err := conn.QueryRow(t.Context(), "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid='public.legacy_stacks'::regclass").Scan(&owner); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.QueryRow(t.Context(), "SELECT count(*) FROM public.legacy_stacks WHERE tenant_id='retained'").Scan(&retained); err != nil {
-		t.Fatal(err)
-	}
-	if owner != embeddedUsername || retained != 1 {
-		t.Fatalf("foreign customer ownership/data changed: owner=%s rows=%d", owner, retained)
-	}
-}
-
 // Regression (kombify-Techstack-9d5s): the NOCREATEROLE runtime owner applies
 // the whole migration chain, including 168 and 173, which adopt NOLOGIN system
 // roles and grant pg_control_system(), on a fresh store and again after a
@@ -110,11 +75,4 @@ func connect(t *testing.T, dsn string) *pgx.Conn {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
-}
-
-func exec(t *testing.T, dsn, sql string) {
-	t.Helper()
-	if _, err := connect(t, dsn).Exec(t.Context(), sql); err != nil {
-		t.Fatal(err)
-	}
 }

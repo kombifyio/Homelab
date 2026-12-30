@@ -46,6 +46,8 @@ func (o *Orchestrator) nodeStackKitRelease(ctx context.Context, tenantID, agentI
 	node.Unfinished = controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed)
 	node.RestartQualified = advertisesStackKitCapabilities(worker, stackkitcommand.InstalledReleaseRestartCapability)
 	node.LongAdvancedChange = advertisesStackKitCapabilities(worker, stackkitcommand.LongAdvancedChangeCapability)
+	node.HomeGraphAreaRemoval = advertisesStackKitCapabilities(worker, stackkitcommand.HomeGraphAreaRemovalCapability)
+	node.HomeGraphInstallation = advertisesStackKitCapabilities(worker, stackkitcommand.HomeGraphInstallationCapability)
 	return node, nil
 }
 
@@ -158,6 +160,59 @@ func (o *Orchestrator) admitFirstRolloutStackKitsRelease(ctx context.Context, re
 		return fmt.Errorf("admit the first rollout's StackKits release: record the node's target: %w", err)
 	}
 	return nil
+}
+
+// admitRefusedHomeStackKitsRelease atomically records
+// StackKitsTargetSourceRefusedHome when a node's older withheld StackKits CLI
+// directly refused its own stored StackSpec on INIT or a service command.
+// Withholding protects a plan the older CLI can still execute; when the older
+// CLI refuses the stored description, serving the published CLI lets
+// retained-Apply service control and retired setting settlement run without
+// altering the home or starting an upgrade. The check and write execute under
+// the worker row lock so a concurrent cli_first upgrade target can never be
+// overwritten.
+func (o *Orchestrator) admitRefusedHomeStackKitsRelease(ctx context.Context, request jobs.RefusedHomeStackKitsRequest) (bool, error) {
+	recorder, ok := o.workerStore.(controlplane.WorkerStackKitsTargetCASRecorder)
+	if o.workerStore == nil || !ok ||
+		strings.TrimSpace(request.TenantID) == "" || strings.TrimSpace(request.StackID) == "" ||
+		strings.TrimSpace(request.AgentID) == "" || strings.TrimSpace(request.ExecutedVersion) == "" ||
+		strings.TrimSpace(request.Published) == "" {
+		return false, nil
+	}
+	executed := stackKitsReleaseTag(request.ExecutedVersion)
+	published := stackKitsReleaseTag(request.Published)
+	if !jobs.StackKitsRefusesHome(executed, published, request.Reason) {
+		return false, nil
+	}
+	recorded, err := recorder.RecordWorkerStackKitsTargetIf(ctx, request.TenantID, request.AgentID, controlplane.WorkerStackKitsTarget{
+		Version: published, Outcome: controlplane.StackKitsTargetApproved,
+		Source: controlplane.StackKitsTargetSourceRefusedHome, Previous: executed,
+		ApprovedBy: request.OwnerID, JobID: request.JobID,
+	}, func(worker *controlplane.Worker) bool {
+		if worker == nil || worker.TenantID != request.TenantID || strings.TrimSpace(worker.StackID) != request.StackID {
+			return false
+		}
+		installed, _ := jobs.ReportedStackKitsReleases(worker)
+		if installed == "" || stackKitsReleaseTag(installed) != executed {
+			return false
+		}
+		if controlplane.WorkerStackKitsTargetServes(worker, published) ||
+			controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed) != "" {
+			return false
+		}
+		return jobs.StackKitsRefusesHome(installed, published, request.Reason)
+	})
+	if errors.Is(err, controlplane.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("admit refused-home StackKits release: record the node's target: %w", err)
+	}
+	if recorded && o.log != nil {
+		o.log.Info("stackkits_runtime_served_for_refused_home", "worker_id", request.AgentID, "installed", executed,
+			"published", published, "reason", request.Reason, "job_id", request.JobID)
+	}
+	return recorded, nil
 }
 
 const (

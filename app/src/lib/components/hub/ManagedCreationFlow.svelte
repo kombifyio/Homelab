@@ -18,6 +18,7 @@
     creationScreenHref,
     creationScreenHrefForConflict,
     forgetCreationAttempt,
+    SetupReviewOpened,
     submitCreationRun,
   } from "#lib/creation/submit.js";
   import SubstrateEnrollment from "./SubstrateEnrollment.svelte";
@@ -161,7 +162,6 @@
         );
       } catch {
         offeringReadbackFailed = true;
-        error = tr("wizard.server.managed.specsUnavailable");
       }
     }
   });
@@ -225,6 +225,38 @@
     );
   }
 
+  // An automatic suggestion cannot confirm a missing historical provider.
+  // Show the same prerequisite at the selector and check it again on submit.
+  function managedSelectionIssue(wizardConfig: StackConfig) {
+    if (wizardConfig.serverProvisioning.mode !== "kombify-cloud") return;
+    if (offeringReadbackFailed) return "offering" as const;
+    if (requiresProviderReselection && !wizardConfig.providerChosen)
+      return "provider" as const;
+  }
+
+  // Reload only the inherited size. A response for another home, another
+  // provider or a step the person has left cannot change this draft.
+  async function retryOffering(wizardConfig: StackConfig, signal: AbortSignal) {
+    const home = deployment;
+    if (!home || home.id !== stackId || !offeringReadbackFailed) return;
+    try {
+      const current = kitDeploymentToRegistryDeployment(await getKitDeployment(home.id));
+      if (
+        signal.aborted ||
+        home !== deployment ||
+        stackId !== home.id ||
+        current.id !== home.id ||
+        current.provider_id !== home.provider_id ||
+        !isManagedRuntimeDeployment(current) ||
+        managedSelectionIssue(wizardConfig) !== "offering"
+      ) return;
+      wizardConfig.runtimeOfferingId = readRuntimeOfferingID(current.runtime_offering_id);
+      offeringReadbackFailed = false;
+    } catch {
+      // An unavailable or unrecognised size stays blocked at the same field.
+    }
+  }
+
   async function prepareRegistration(
     wizardConfig: StackConfig = config,
     extras?: { layoutRecommendation?: LayoutRecommendationAcceptance },
@@ -243,16 +275,11 @@
     refused = null;
     layoutNotice = null;
     try {
-      if (wizardConfig.serverProvisioning.mode === "kombify-cloud") {
-        if (offeringReadbackFailed) {
-          throw new Error(tr("wizard.server.managed.specsUnavailable"));
-        }
-        if (requiresProviderReselection) {
-          throw new Error(
-            tr("ui.managedCreationFlow.selectProviderExplicitly"),
-          );
-        }
-      }
+      const issue = managedSelectionIssue(wizardConfig);
+      if (issue === "offering")
+        throw new Error(tr("wizard.validation.inheritedOffering"));
+      if (issue === "provider")
+        throw new Error(tr("ui.managedCreationFlow.selectProviderExplicitly"));
       const { run } = await submitCreationRun(process, wizardConfig, target);
       if (!run.job_id && !run.pairing_job_id) {
         throw new Error(
@@ -267,6 +294,7 @@
         ),
       );
     } catch (err) {
+      if (err instanceof SetupReviewOpened) return;
       // The server already knows this attempt: its run is followed, not repeated.
       if (isWizardIdempotencyConflict(err)) {
         forgetCreationAttempt(process, target);
@@ -327,14 +355,6 @@
       </a>
     {/if}
   {:else}
-    {#if error}
-      <div
-        class="mb-4 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-destructive"
-      >
-        {error}
-      </div>
-    {/if}
-
     {#if additionMode === "join" && homeRuns}
       <HomeChangeNote class="mb-6" />
     {/if}
@@ -356,9 +376,10 @@
       nodeAlternative={additionMode === "substrate"
         ? substrateContent
         : undefined}
+      {managedSelectionIssue}
+      onretryoffering={retryOffering}
       onmanagedproviderselect={(providerId) => {
         config.providerId = providerId;
-        requiresProviderReselection = false;
       }}
     >
       {#snippet footerNotice()}
@@ -402,16 +423,6 @@
           {/each}
         </fieldset>
         </div>
-        {#if additionMode !== "substrate" && requiresProviderReselection && wizardConfig.serverProvisioning.mode === "kombify-cloud"}
-          <div
-            class="mb-4 rounded-lg border border-warning/30 bg-warning/10 p-4"
-            data-testid="managed-provider-reselection-required"
-          >
-            <p class="text-sm text-foreground">
-              {tr("ui.managed.selectProvider")}
-            </p>
-          </div>
-        {/if}
       {/snippet}
     </CreationPageFrame>
   {/if}

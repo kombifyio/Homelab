@@ -318,6 +318,30 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   (`ShellMessages.*.resx`), "Try again", "Get help" (kombify.io/support, no
   account) and the technical reason with the runtime log behind "What
   happened". It follows the Windows light or dark app theme.
+- When the product cannot be loaded, the window shows its own page instead of the browser's
+  error page (`ClientWindow.Connection.cs`, `ConnectionProblem.cs`, `ConnectionPageMessages.*.resx`
+  in all seven languages): what is wrong, "Try again", "Get help" and the reason behind "What
+  happened" (with the product's address, never the page's). It tells apart no internet, no
+  answer of kombify, of the person's own server or of the local runtime, a network that may
+  want a sign-in, and a refused certificate. A refused certificate has no way past it. For a
+  network sign-in the page opens a fixed plain address in the system browser; where Windows
+  cannot tell (`GetNetworkConnectivityHint`, Windows 10 version 2004 or newer), the page names
+  the sign-in as a possibility.
+  It appears only when the top-level navigation brought the browser's error page
+  (`ContentLoading.IsErrorPage`) with one of these reasons, when a gateway answered 502, 503,
+  504 or 520 to 530 in the product's place, or when a redirect away from the product was
+  refused and the window has nothing to show. A cancelled navigation, a frame, a download,
+  the product's own error pages and a browser error page with another reason stay as they are.
+  For as long as the page is shown, one watch asks the product's origin whether it answers,
+  with the shell's own HTTP client, which holds none of the window's cookies: after about 2 s,
+  then with growing waits up to about 60 s, and about a second after the network changed (at
+  most every 30 s). Any HTTP answer except those of a gateway or a network sign-in opens the
+  page the person wanted; after a form, a sign-out or a step of a sign-in it is the first page.
+  On "Try again" a stopped local runtime is started again first.
+  `scripts/preview-windows-client.mjs` shows the pages.
+- After a sign-in in the browser was accepted, the window comes back in front
+  (`WindowForeground` of `Kombify.Client.Shell`) as far as Windows allows it; otherwise its
+  taskbar button asks for attention. The device's own sign-in and token renewals never do.
 - `client.json` sets `updateManifestUrl` (default: the public
   `kombifyio/Homelab` latest release asset
   `kombify-homelab-windows-update.json`), `updateChannel` (`stable`) and
@@ -493,7 +517,7 @@ installer carries one.
 
 ## Home Node (WSL2)
 
-"Set up Home Node…" in the window's system menu (Alt+Space) provisions the isolated Linux node a Home PC runs Homelab in. It imports a dedicated `kombify-home-node` WSL2 Ubuntu distribution below the client state directory (never the person's own Ubuntu), merges `[boot] systemd=true`, `[interop] enabled=false`, `appendWindowsPath=false` and `[automount] enabled=false`, `mountFsTab=false` into its `/etc/wsl.conf` without dropping other settings, and runs the embedded bootstrap: native Docker Engine (`docker.io` and `docker-compose-v2`; a Docker Desktop CLI or context is refused), then the Guard through the product's own `install.sh` with the pairing token on standard input only. The token is never written to disk, logged or put on a command line.
+"Set up Home Node…" in the window's system menu (Alt+Space) provisions the isolated Linux node a Home PC runs Homelab in. It imports a dedicated `kombify-home-node` WSL2 Ubuntu distribution below the client state directory (never the person's own Ubuntu), merges `[boot] systemd=true`, `[interop] enabled=false`, `appendWindowsPath=false` and `[automount] enabled=false`, `mountFsTab=false` into its `/etc/wsl.conf` without dropping other settings, and runs the embedded bootstrap: native Docker Engine (`docker.io` and `docker-compose-v2`; a Docker Desktop CLI or context is refused), then the Guard through the `install.sh` carried in the signed client. The pairing token and the installer reach the node on standard input only; the installer is never fetched from the server, and the node checks its SHA-256 before running it, so a newer installer on the server does not stop an installed client. The token is never written to disk, logged or put on a command line.
 
 Only enabling the WSL2 feature changes Windows, and only when it is missing: `wsl --install --no-distribution` asks for permission once and needs a restart. The Ubuntu WSL root filesystem is staged as `home-node\ubuntu-base-amd64.tar.gz` (with its generated `home-node-rootfs-carry.json`) when the packager receives `-HomeNodeRootfs`; a build without it (the public export, a development build) asks for an installation repair instead of importing. Isolation is proven, not assumed: after the node restarts, a check fails the setup (before the pairing token is sent) unless no Windows drive is mounted in the node (`/proc/self/mounts` shows no `drvfs`, `virtiofs` or 9p `aname=drvfs` outside WSL's own `/usr/lib/wsl`, `/init`, `/mnt/wsl` and `/mnt/wslg` shares) and `WSL_INTEROP` is unset in its login shell, so code in the node can neither read `/mnt/c` nor run Windows programs.
 

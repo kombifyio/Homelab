@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/v2/auth/session"
@@ -227,12 +228,13 @@ func (s *Server) Routes() http.Handler {
 
 // WhoAmIResponse is the JSON body returned by /api/v2/whoami.
 type WhoAmIResponse struct {
-	Subject  string `json:"subject"`
-	TenantID string `json:"tenantId"`
-	OrgID    string `json:"orgId,omitempty"`
-	Email    string `json:"email,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Role     string `json:"role,omitempty"`
+	CreationScope string `json:"creationScope,omitempty"`
+	Subject       string `json:"subject"`
+	TenantID      string `json:"tenantId"`
+	OrgID         string `json:"orgId,omitempty"`
+	Email         string `json:"email,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Role          string `json:"role,omitempty"`
 	// DeviceID is the device record this session is signed against
 	// (desktop-device-sign-in.v2.md §3 and §6.2), absent for a session that names
 	// none: a browser session, a local Owner session, or one minted before the
@@ -254,6 +256,11 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request, c *authses
 		Provider: c.Provider,
 		Role:     c.Role,
 		DeviceID: sessionpolicy.VerifiedDeviceID(token),
+	}
+	// Use the same projected home as the data handlers, after membership
+	// recovery. The session itself still has to name this exact person.
+	if id := identity.FromContext(r.Context()); id != nil && id.IsAuthenticated() && id.UserID == c.Subject {
+		resp.CreationScope = sessionpolicy.CreationScope(id.OrgID, id.UserID)
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

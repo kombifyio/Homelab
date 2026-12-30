@@ -36,13 +36,39 @@ The engine:
    `Timer` resumes it. A delivery failure leaves the timer due and retryable;
    only a successful delivery or an already-resolved signal marks it fired.
 5. On unrecoverable step failure, the engine runs each completed step's
-   `Compensate` in reverse order (saga). Pending or unsuccessful compensation
-   remains `compensating` and is polled by the existing worker, including after
-   a restart. The run context checkpoints the recovery job before returning;
-   stable activity keys and canonical durable job reservations close the gap
-   before that checkpoint. Only confirmed recovery marks the step compensated;
-   after all rollbacks finish, the original run becomes `failed` with its
-   original cause. This process-local engine does not claim fleet fencing.
+   `Compensate` in reverse order (saga). Pending compensation, or one whose
+   outcome is unclear, remains `compensating` and is polled by the existing
+   worker, including after a restart. The run context checkpoints the recovery
+   job before returning; stable activity keys and canonical durable job
+   reservations close the gap before that checkpoint. Only confirmed recovery
+   marks the step compensated. An unclear rollback ends, as failed, once its
+   exact command is settled: by the owner's decision on the unknown outcome, by
+   a late answer of the server, or because no server ever ran it. It is never
+   sent again. Its command is queued only under the running job's execution
+   fence, so none can appear after the job ended. Homelab keeps a settled command
+   for a day. When a record may have been removed (`command_record_beyond_retention`),
+   or an earlier one is missing before a later one (`earlier_command_record_missing`),
+   the gap is named on the compensating run, stays blocked across timeouts,
+   restarts and late replies, and no longer ends by itself. The current
+   authenticated owner can list it through the worker's existing unresolved
+   outcomes route and record an independently verified outcome through the
+   personal `verify-rollback` action
+   (`verified_applied` or `verified_not_applied`, never `accept_unknown`) under
+   the existing owner, tenant, expected-revision and fresh multi-factor rules;
+   that resolution is tied to the exact run, card, execution, job and missing
+   command, issues no new command or grant, never infers success, and ends the
+   compensation and original operation as `failed`. These rules hold only among
+   processes that follow them. A process of an earlier release can start a job
+   from an outdated copy, sends under the first ID it does not find, although
+   the record of that ID may have been removed, and queues a rollback without
+   the fence. So while one still runs, and for a rollback it queued, a proof
+   that no server ran it is not reliable. A release is only safe here once every
+   earlier process has ended. Nothing in the code enforces that. A recovery card whose
+   approval ends before it began is closed as `dismissed`. A rollback proven to have failed
+   (`ErrCompensationFailed`) is not repeated: its step keeps the error and no
+   earlier step is rolled back. In both cases the original run then becomes
+   `failed` with its original cause. This process-local engine does not claim
+   fleet fencing.
 
 ## Reused existing infrastructure (do NOT duplicate)
 

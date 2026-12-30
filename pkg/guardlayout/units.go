@@ -250,7 +250,9 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=read-only
 ProtectSystem=strict
-ReadWritePaths=/etc/homelab /var/lib/homelab-guard-executor /run
+StateDirectory=homelab-guard-executor
+StateDirectoryMode=0700
+ReadWritePaths=/etc/homelab /run
 `, p.BinaryPath), "\n")
 }
 func RILKeysTimerText() string {

@@ -352,11 +352,3 @@ func (s *MemoryStore) ListOperations(_ context.Context, tenantID string, leaseID
 	}
 	return out, nil
 }
-
-func (s *MemoryStore) OperationJournal() []OperationEvent {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]OperationEvent, len(s.journal))
-	copy(out, s.journal)
-	return out
-}

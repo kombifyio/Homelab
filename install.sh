@@ -32,6 +32,8 @@ MIN_SUPPORTED_VERSION="${MIN_SUPPORTED_VERSION:-0.6.10}"
 NO_INSTALL="${HOMELAB_NO_INSTALL:-0}"
 STAGE_ONLY="${HOMELAB_STAGE_ONLY:-0}"
 REINSTALL_GUARD="0"
+CLEAN_START="0"
+ERASE_DISK=""
 AS_SERVICE="${HOMELAB_AS_SERVICE:-}"
 if [ "${HOMELAB_REGISTRATION_ONLY:-0}" = "1" ]; then
     AS_SERVICE="0"
@@ -170,6 +172,9 @@ usage() {
     echo "  --stage-only      Stage the verified server runtime only; no enrollment or service changes"
     echo "  --reinstall-guard Reinstall the Guard of this enrolled server in place (root; keeps its enrollment)"
     echo "                    HOMELAB_GUARD_RELEASE_SIGNER=<certificate identity> also requires its cosign signature"
+    echo "  --clean-start     Replace the system of this machine with a clean Ubuntu before connecting it."
+    echo "                    Shows the disk and asks before it erases it; nothing changes until then."
+    echo "  --erase-disk <d>  Confirm that erase without a prompt; must name the disk the system lies on"
     echo ""
     echo "A KOMBI_SERVER/KOMBI_TOKEN worker one-liner installs the persistent Guard by default."
     echo "For an already enrolled worker, also set KOMBI_RUNTIME_AGENT_ID and KOMBI_TENANT_ID."
@@ -187,6 +192,15 @@ parse_args() {
                 STAGE_ONLY="1"; shift 1 ;;
             --reinstall-guard)
                 REINSTALL_GUARD="1"; shift 1 ;;
+            --clean-start)
+                CLEAN_START="1"; shift 1 ;;
+            --erase-disk)
+                ERASE_DISK="${2:-}"
+                if [ -z "$ERASE_DISK" ]; then
+                    echo "${RED}--erase-disk needs the name of a disk.${NC}" >&2
+                    exit 1
+                fi
+                shift 2 ;;
             -h|--help)
                 usage; exit 0 ;;
             *)
@@ -196,6 +210,14 @@ parse_args() {
                 ;;
         esac
     done
+    if [ -n "$ERASE_DISK" ] && [ "$CLEAN_START" != 1 ]; then
+        echo "${RED}--erase-disk belongs to --clean-start; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    if [ "$CLEAN_START" = 1 ] && { [ "$REINSTALL_GUARD" = 1 ] || [ "$STAGE_ONLY" = 1 ] || [ "$NO_INSTALL" = 1 ] || [ "$AS_SERVICE" != 1 ]; }; then
+        echo "${RED}--clean-start needs the connect command from Homelab and no other option; nothing was changed.${NC}" >&2
+        exit 1
+    fi
 }
 
 prepare_existing_runtime_enrollment() {
@@ -614,6 +636,28 @@ guard_enrollment_resumable() {
        [ -z "${KOMBI_SERVER:-}" ] || [ -z "${KOMBI_TOKEN:-}" ] || [ "$EXISTING_RUNTIME_ENROLLMENT" = "1" ]; then
         return 1
     fi
+    if [ -n "${HOMELAB_BINARY_SHA256:-}" ]; then
+        _resume_pinned=$(pinned_binary_sha256 "$ARCH")
+        if [ "${#_resume_pinned}" -ne 64 ]; then
+            echo "${RED}HOMELAB_BINARY_SHA256 has no valid SHA-256 for ${OS}/${ARCH}.${NC}" >&2
+            exit 1
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+            _resume_actual=$(sha256sum "$GUARD_BINARY" 2>/dev/null | awk '{print tolower($1)}')
+        elif command -v shasum >/dev/null 2>&1; then
+            _resume_actual=$(shasum -a 256 "$GUARD_BINARY" 2>/dev/null | awk '{print tolower($1)}')
+        else
+            return 1
+        fi
+        if [ "$_resume_actual" != "$_resume_pinned" ]; then
+            return 1
+        fi
+    fi
+    if [ -n "${HOMELAB_GUARD_RELEASE_SIGNER:-}" ]; then
+        if ! SERVER="${KOMBI_SERVER%/}" verify_guard_signature "$GUARD_BINARY"; then
+            return 1
+        fi
+    fi
     if ! "$GUARD_BINARY" agent enroll --check >/dev/null 2>&1; then
         return 1
     fi
@@ -641,28 +685,91 @@ canonical_arch() {
     esac
 }
 
+# guard_already_connected succeeds when the Guard on this host holds a confirmed
+# enrollment. It refuses every further pairing, so a repeated install command must
+# stop before it replaces the binaries of the running Guard. A revoked or detached
+# Guard is not bound and pairs again through the normal path.
+guard_already_connected() {
+    if [ "${AS_SERVICE:-}" != "1" ] || [ "${OS:-}" != "linux" ] || [ "$EXISTING_RUNTIME_ENROLLMENT" = "1" ] ||
+       [ -z "${KOMBI_SERVER:-}" ] || [ -z "${KOMBI_TOKEN:-}" ]; then
+        return 1
+    fi
+    sudo grep -Eqs '"state"[[:space:]]*:[[:space:]]*"bound"' "$GUARD_STATE_DIR/enrollment-state.json" || return 1
+    sudo test -s "$GUARD_ENROLLMENT_FILE" || sudo test -s "$GUARD_STATE_DIR/agent-enrollment.json"
+}
+
+# ensure_host_dirs creates missing directories. One that is already there belongs
+# to the host and keeps its owner and mode.
+ensure_host_dirs() {
+    for _host_dir in "$@"; do
+        sudo test -d "$_host_dir" || sudo install -d -m 0755 "$_host_dir"
+    done
+}
+
 # pinned_binary_sha256 prints the HOMELAB_BINARY_SHA256 pin for one
-# architecture. The pin is one bare digest or the dashboard's per-architecture
-# list "amd64=<sha256>,arm64=<sha256>"; a list without an entry for this
-# architecture prints nothing, so the caller fails closed.
+# architecture. The pin is either one bare 64-hex digest or a strict
+# comma-separated per-architecture list ("amd64=<sha256>,arm64=<sha256>").
+# Any malformed entry, duplicate architecture, stray whitespace/glob character,
+# or list without an entry for this architecture prints nothing so the caller
+# fails closed.
 pinned_binary_sha256() {
     _pin_arch=$(canonical_arch "$1")
-    _pins=$(printf '%s' "${HOMELAB_BINARY_SHA256:-}" | tr 'A-F,' 'a-f ')
-    _pin=""
-    case "$_pins" in
+    _raw=$(printf '%s' "${HOMELAB_BINARY_SHA256:-}" | tr 'A-F' 'a-f')
+    case "$_raw" in
+        ''|*[!0-9a-z,=]*) return 0 ;;
+    esac
+    case "$_raw" in
         *=*)
-            for _entry in $_pins; do
-                case "$_entry" in
-                    "${_pin_arch}="*) _pin=${_entry#*=} ;;
+            _pin=""
+            _seen=""
+            _rest=$_raw
+            while :; do
+                case "$_rest" in
+                    *,*)
+                        _entry=${_rest%%,*}
+                        _rest=${_rest#*,}
+                        _more=1
+                        ;;
+                    *)
+                        _entry=$_rest
+                        _more=0
+                        ;;
                 esac
+                case "$_entry" in
+                    *=*=*|*=|=*|'') return 0 ;;
+                    *=*)
+                        _k=${_entry%%=*}
+                        _v=${_entry#*=}
+                        ;;
+                    *) return 0 ;;
+                esac
+                case "$_k" in
+                    ''|*[!a-z0-9]*) return 0 ;;
+                esac
+                case "$_v" in
+                    ''|*[!0-9a-f]*) return 0 ;;
+                esac
+                [ "${#_v}" -eq 64 ] || return 0
+                _k_canon=$(canonical_arch "$_k")
+                case " $_seen " in
+                    *" $_k_canon "*) return 0 ;;
+                esac
+                _seen="$_seen $_k_canon"
+                if [ "$_k_canon" = "$_pin_arch" ]; then
+                    _pin=$_v
+                fi
+                [ "$_more" = 1 ] || break
             done
+            printf '%s' "$_pin"
             ;;
-        *) _pin=$(printf '%s' "$_pins" | tr -d ' ') ;;
+        *)
+            case "$_raw" in
+                *[!0-9a-f]*) return 0 ;;
+            esac
+            [ "${#_raw}" -eq 64 ] || return 0
+            printf '%s' "$_raw"
+            ;;
     esac
-    case "$_pin" in
-        *[!0-9a-f]*) _pin="" ;;
-    esac
-    printf '%s' "$_pin"
 }
 
 # Prefer the exact Linux executable currently serving KOMBI_SERVER. This keeps
@@ -694,6 +801,15 @@ install_binary_from_control_plane() {
     if [ "$DOWNLOAD_TIMEOUT" -le 0 ]; then
         echo "${RED}HOMELAB_BINARY_DOWNLOAD_TIMEOUT must be greater than zero.${NC}" >&2
         exit 1
+    fi
+
+    PINNED_SHA256=""
+    if [ -n "${HOMELAB_BINARY_SHA256:-}" ]; then
+        PINNED_SHA256=$(pinned_binary_sha256 "$ARCH")
+        if [ "${#PINNED_SHA256}" -ne 64 ]; then
+            echo "${RED}HOMELAB_BINARY_SHA256 has no valid SHA-256 for ${OS}/${ARCH}.${NC}" >&2
+            exit 1
+        fi
     fi
 
     CONTROL_PLANE_BINARY_URL="${SERVER}/api/v1/agent/binary/${OS}/$(canonical_arch "$ARCH")"
@@ -800,20 +916,11 @@ install_binary_from_control_plane() {
             ;;
     esac
 
-    if [ -n "${HOMELAB_BINARY_SHA256:-}" ]; then
-        PINNED_SHA256=$(pinned_binary_sha256 "$ARCH")
-        if [ "${#PINNED_SHA256}" -ne 64 ]; then
-            echo "${RED}HOMELAB_BINARY_SHA256 has no valid SHA-256 for ${OS}/${ARCH}.${NC}" >&2
-            cleanup_control_plane_download
-            trap - 0 1 2 15
-            exit 1
-        fi
-        if [ "$PINNED_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "${RED}The control plane served a Guard binary other than the pinned release (HOMELAB_BINARY_SHA256).${NC}" >&2
-            cleanup_control_plane_download
-            trap - 0 1 2 15
-            exit 1
-        fi
+    if [ -n "$PINNED_SHA256" ] && [ "$PINNED_SHA256" != "$EXPECTED_SHA256" ]; then
+        echo "${RED}The control plane served a Guard binary other than the pinned release (HOMELAB_BINARY_SHA256).${NC}" >&2
+        cleanup_control_plane_download
+        trap - 0 1 2 15
+        exit 1
     fi
 
     ACTUAL_SHA256=$(sha256sum "$BINARY_TMP" | awk '{print tolower($1)}')
@@ -1031,280 +1138,27 @@ install_stackkit_operations_process() {
     echo "${GREEN}✓ Installed the digest-identical StackKits operations process.${NC}"
 }
 
-# A server the owner enrolls with the install command has no cloud-init host
-# preparation, so nothing else installs the container runtime the StackKits
-# host preflight requires. This runs after the Guard service is active, so the
-# first heartbeat never waits for a package manager, and it never fails the
-# enrollment: a failure is reported with the exact packages to install.
-ensure_stackkit_container_runtime() {
+# Connecting a server changes nothing about its container engine: the first setup
+# asks its owner first and the Guard then prepares it. This only says what is
+# there, and asks the service manager alone, because a question to a stopped
+# engine would start it.
+report_container_runtime() {
     if [ "$OS" != "linux" ] || [ "$WORKER_REGISTERED" != "1" ] || [ "$AS_SERVICE" != "1" ] || [ "$SUBSTRATE_HOST" = 1 ]; then
         return 0
     fi
-    # Managed first boot (cloud-init) is bounded to one minute and its host-prep
-    # service and rollout bootstrap own Docker; never install it from here.
+    # Managed first boot (cloud-init): its host-prep service owns Docker.
     if [ -e /usr/local/lib/kombify/guard-bootstrap ] || [ -e /etc/systemd/system/kombify-host-prep-v2.service ]; then
         return 0
     fi
-    if command -v docker >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1 && sudo docker compose version --short >/dev/null 2>&1; then
-        echo "${GREEN}✓ StackKits container runtime is ready.${NC}"
-        return 0
-    fi
-    BOOTSTRAP_PHASE="stackkits-host"
-    if ! command -v apt-get >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
-        echo "${YELLOW}The server is connected, but no container runtime is installed and this installer only prepares apt-based hosts.${NC}" >&2
-        echo "${YELLOW}Install Docker Engine with the Compose plugin (https://docs.docker.com/engine/install/) before the first rollout.${NC}" >&2
-        bootstrap_log warn "Guard is connected, but Docker is not installed on this non-apt server. Install Docker Engine with the Compose plugin before the first rollout."
-        return 0
-    fi
-
-    echo "${CYAN}Preparing Docker Engine and the Compose plugin for StackKits...${NC}"
-    bootstrap_log info "Guard is connected; preparing Docker Engine and Compose for StackKits rollouts."
-    (
-        # The Guard already runs. While this lock is held it answers that the
-        # server is busy, so a setup started now waits instead of planning
-        # around a server without Docker. The file stays in /run: removing it
-        # would let a second installer lock a new one beside the first. Only
-        # root and the Guard may open it.
-        # BEGIN GENERATED runtime-compose
-        timeout 1980 sudo sh -c ': >>"$0" && chmod 0640 "$0" && { chgrp kombify-guard "$0" 2>/dev/null || :; } && exec flock "$0" sh -s' /run/homelab-host-preparation.lock <<'KOMBIFY_RUNTIME_COMPOSE' || exit 1
-#!/bin/sh
-# Canonical apt host preparation. Run as root; safe to repeat on an existing host.
-# Embedded by runtime_bootstrap.go; sync-runtime-compose.py projects the same
-# bytes into the single-file installer and guest lifecycle entry points.
-# Callers may reuse their apt update and retain their IPv4 policy. A newly added
-# repository still needs its own index refresh.
-set -eu
-key=
-runtime_exit() {
-    code=$?
-    trap - EXIT
-    if [ -n "$key" ]; then rm -f "$key"; fi
-    if [ "$code" -ne 0 ]; then
-        echo 'Docker Engine or Compose preparation failed; runtime is not ready. See https://docs.docker.com/engine/install/.' >&2
-    fi
-    exit "$code"
-}
-trap runtime_exit EXIT
-trap 'exit 1' HUP INT TERM
-
-# The wrapper timeout is 1980 s (guest-lifecycle, runtime_bootstrap, installer).
-# This internal budget stays clearly below it so the clamp fires first. The
-# worst path includes initial apt_update_retry (990), apt_install
-# ca-certificates curl (recover 1500 + download 210 + install 300 = 2010), an
-# optional compose install (2010), then the fallback recover (1500), curl GPG
-# (120), apt_update_retry (990) and engine install (2010) -- far above the
-# wrapper, so this clamp, not the sum, is the guarantee. A clamped kill can
-# still interrupt dpkg; the next apt run runs recover_dpkg before continuing.
-RUNTIME_COMPOSE_BUDGET_SECONDS=1800
-_runtime_compose_started=$(date +%s)
-
-remaining_budget() {
-    _left=$((RUNTIME_COMPOSE_BUDGET_SECONDS - ($(date +%s) - _runtime_compose_started)))
-    if [ "$_left" -le 0 ]; then
-        echo 'runtime compose preparation exceeded its 1800 s budget.' >&2
-        return 1
-    fi
-    printf '%s\n' "$_left"
-}
-
-bounded_timeout() {
-    _wanted=$1
-    shift
-    _left=$(remaining_budget) || return 1
-    if [ "$_left" -lt "$_wanted" ]; then
-        _wanted=$_left
-    fi
-    timeout "$_wanted" "$@"
-}
-
-bounded_sleep() {
-    _seconds=$1
-    _left=$(remaining_budget) || return 1
-    if [ "$_left" -lt "$_seconds" ]; then
-        _seconds=$_left
-    fi
-    sleep "$_seconds"
-}
-
-apt_bounded() {
-    _seconds=$1
-    shift
-    if [ "${KOMBIFY_RUNTIME_APT_FORCE_IPV4:-0}" = 1 ]; then
-        set -- -o Acquire::ForceIPv4=true "$@"
-    fi
-    bounded_timeout "$_seconds" env DEBIAN_FRONTEND=noninteractive apt-get \
-        -o DPkg::Lock::Timeout=120 \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
-        -o Acquire::By-Hash=yes -o Acquire::Retries=5 \
-        -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 \
-        --no-remove "$@"
-}
-apt_runtime() {
-    apt_bounded 240 "$@"
-}
-apt_update_retry() {
-    _attempt=1
-    while [ "$_attempt" -le 4 ]; do
-        if apt_runtime update; then
-            return 0
-        fi
-        if [ "$_attempt" -ge 4 ]; then
-            return 1
-        fi
-        for _entry in /var/lib/apt/lists/* /var/lib/apt/lists/partial/*; do
-            case "$_entry" in
-                */lock|*/partial|*'/*') continue ;;
-            esac
-            rm -rf -- "$_entry"
-        done
-        bounded_sleep $((_attempt * 5)) || return 1
-        _attempt=$((_attempt + 1))
-    done
-}
-# A fresh cloud image can leave dpkg interrupted when its first-boot upgrade
-# stops part-way; apt-get then refuses every install. Finish the pending
-# configuration once the other package run has released the dpkg lock.
-dpkg_interrupted() {
-    [ -n "$(ls -A /var/lib/dpkg/updates 2>/dev/null)" ] || [ -n "$(dpkg --audit 2>/dev/null)" ]
-}
-recover_dpkg() {
-    _attempt=1
-    while dpkg_interrupted; do
-        if [ "$_attempt" -gt 4 ]; then
-            echo 'dpkg stays interrupted after four recovery attempts.' >&2
-            return 1
-        fi
-        echo "dpkg_recovery=configure_pending attempt=$_attempt"
-        bounded_timeout 180 env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a || true
-        # A package cut off mid-unpack is half-installed: configure cannot finish
-        # it, only apt can unpack it again. Waiting for dpkg alone never ends.
-        if dpkg_interrupted; then
-            echo "dpkg_recovery=fix_broken attempt=$_attempt"
-            apt_bounded 180 -f install -y || bounded_sleep 15 || true
-        fi
-        _attempt=$((_attempt + 1))
-    done
-}
-# The slow, killable network part runs first, so a slow mirror hitting its
-# bound leaves no half-unpacked package. The install then reads the local cache.
-apt_install_with_budget() {
-    _dl_seconds=$1
-    _install_seconds=$2
-    shift 2
-    if ! recover_dpkg; then
-        echo "apt_install_failed stage=recover_dpkg packages=$*" >&2
-        return 1
-    fi
-    _code=0
-    apt_bounded "$_dl_seconds" install -y --download-only "$@" || _code=$?
-    if [ "$_code" -ne 0 ]; then
-        echo "apt_install_failed stage=download code=$_code packages=$*" >&2
-        return 1
-    fi
-    _code=0
-    apt_bounded "$_install_seconds" install -y --no-download "$@" || _code=$?
-    if [ "$_code" -ne 0 ]; then
-        echo "apt_install_failed stage=install code=$_code packages=$*" >&2
-        return 1
-    fi
-}
-apt_install() {
-    apt_install_with_budget 210 300 "$@"
-}
-compose_ready() {
-    docker compose version --short >/dev/null 2>&1
-}
-candidate_version() {
-    apt-cache policy "$1" | awk '/Candidate:/ && $2 != "(none)" {print $2; exit}'
-}
-
-if command -v docker >/dev/null 2>&1 && compose_ready; then
-    echo 'compose_prerequisite=already_ready'
-    exit 0
-fi
-if [ "${KOMBIFY_RUNTIME_APT_UPDATED:-0}" != 1 ]; then apt_update_retry; fi
-apt_install ca-certificates curl
-# Choose Compose before installing an Engine. Debian 12's Python v1 package
-# cannot supply the CLI plugin; a fresh host needs the Docker repository pair.
-compose_package=
-for package in docker-compose-v2 docker-compose; do
-    version=$(candidate_version "$package")
-    [ -n "$version" ] || continue
-    # Debian uses the same name for Python Compose v1 and the CLI plugin v2.
-    if [ "$package" = docker-compose ] && ! dpkg --compare-versions "$version" ge 2; then
-        continue
-    fi
-    compose_package=$package
-    break
-done
-if [ -n "$compose_package" ]; then
-    echo "compose_package=$compose_package compose_source=configured_apt"
-    # A distro plugin can depend on docker.io. Refuse to replace an existing
-    # Engine; if that dependency conflicts, install Docker's independent plugin.
-    if command -v docker >/dev/null 2>&1; then
-        if apt_install_with_budget 210 300 "$compose_package" && compose_ready; then exit 0; fi
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "${CYAN}Docker is not installed on this server and was not installed now. kombify asks you before the first setup installs it.${NC}"
+        bootstrap_log info "Guard is connected; no container engine is installed and none was added."
+    elif ! systemctl is-active --quiet docker.service 2>/dev/null; then
+        echo "${CYAN}Docker is installed on this server but not running. It was left as it is; kombify asks you before a setup starts it.${NC}"
+        bootstrap_log info "Guard is connected; the installed container engine is not running and was left as it is."
     else
-        if apt_install_with_budget 210 300 docker.io "$compose_package" && compose_ready; then exit 0; fi
+        echo "${GREEN}✓ Docker is running and was left as it is.${NC}"
     fi
-fi
-
-# Existing CLI/Engine: request only the plugin. Fresh host without distribution
-# Compose v2: install both Engine and plugin from Docker's supported repository.
-recover_dpkg
-engine_packages=
-if ! command -v docker >/dev/null 2>&1; then
-    engine_packages='docker-ce docker-ce-cli containerd.io'
-fi
-# shellcheck disable=SC1091
-. /etc/os-release
-case "$ID" in
-    debian|ubuntu) ;;
-    *) echo "Docker Compose is missing: no Docker apt repository configured for $ID." >&2; exit 1 ;;
-esac
-: "${VERSION_CODENAME:?Docker Compose is missing: /etc/os-release needs VERSION_CODENAME}"
-install -d -m 0755 /etc/apt/keyrings
-key=$(mktemp)
-_curl_max=$(remaining_budget) || exit 1
-if [ "$_curl_max" -gt 120 ]; then _curl_max=120; fi
-curl --connect-timeout 10 --max-time "$_curl_max" -fsSL "https://download.docker.com/linux/$ID/gpg" -o "$key"
-install -m 0644 "$key" /etc/apt/keyrings/kombify-docker.asc
-printf 'deb [arch=%s signed-by=/etc/apt/keyrings/kombify-docker.asc] https://download.docker.com/linux/%s %s stable\n' \
-    "$(dpkg --print-architecture)" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/kombify-docker-compose.list
-# Admit Engine candidates only for a fresh Docker install. On an existing
-# distribution Engine, the repository may supply only the missing plugin.
-cat > /etc/apt/preferences.d/kombify-docker-compose <<PREFERENCES
-Package: docker-compose-plugin $engine_packages
-Pin: origin download.docker.com
-Pin-Priority: 500
-
-Package: *
-Pin: origin download.docker.com
-Pin-Priority: -1
-PREFERENCES
-apt_update_retry
-echo "compose_package=docker-compose-plugin compose_source=docker_repository engine_packages=${engine_packages:-unchanged}"
-# Intentional word splitting of this fixed package list; never add an Engine
-# package when the host already has its Docker CLI.
-# shellcheck disable=SC2086
-apt_install $engine_packages docker-compose-plugin
-if ! compose_ready; then
-    echo 'Docker Compose is still missing after package installation; runtime is not ready. See https://docs.docker.com/compose/install/linux/.' >&2
-    exit 1
-fi
-docker compose version --short
-KOMBIFY_RUNTIME_COMPOSE
-        # END GENERATED runtime-compose
-        sudo systemctl enable --now docker >/dev/null &&
-            sudo docker info >/dev/null &&
-            sudo docker compose version --short >/dev/null
-    ) || {
-        echo "${YELLOW}The server is connected, but Docker Engine and Compose are not ready.${NC}" >&2
-        echo "${YELLOW}Install the missing Engine or Compose plugin (https://docs.docker.com/engine/install/) before the first rollout.${NC}" >&2
-        bootstrap_log warn "Guard is connected, but Docker Engine or Compose preparation failed; runtime is not ready. See https://docs.docker.com/engine/install/ and ${BOOTSTRAP_LOG_PATH:-/var/log/kombify-bootstrap.log}."
-        return 0
-    }
-    echo "${GREEN}✓ StackKits container runtime installed and ready.${NC}"
-    bootstrap_log info "The container runtime is installed and ready."
 }
 
 # Install SystemD service (Linux only)
@@ -1482,7 +1336,7 @@ install_systemd_agent_service() {
         printf '%s\n' "$ENROLLMENT_RESPONSE" > "$ENROLLMENT_TMP"
     fi
     sudo install -d -m 0750 /etc/homelab
-    sudo install -d -m 0755 /app /opt/stackkit /root/.docker
+    ensure_host_dirs /app /opt/stackkit /root/.docker
     if [ "${GUARD_ENROLLED:-0}" != "1" ]; then
         sudo install -m 0600 "$ENROLLMENT_TMP" /etc/homelab/agent-enrollment.json
     fi
@@ -1509,7 +1363,7 @@ install_existing_runtime_agent_service() {
     TOKEN_ESC=$(printf '%s' "$KOMBI_TOKEN" | sed 's/\\/\\\\/g; s/"/\\"/g')
     printf '%s\n' "{\"data\":{\"runtime_agent_id\":\"${KOMBI_RUNTIME_AGENT_ID}\",\"server_id\":\"${KOMBI_SERVER_ID}\",\"tenant_id\":\"${KOMBI_TENANT_ID}\",\"owner_id\":\"${KOMBI_OWNER_ID}\",\"stack_id\":\"${KOMBI_STACK_ID}\",\"lease_id\":\"${KOMBI_LEASE_ID}\",\"agent_token\":\"${TOKEN_ESC}\",\"heartbeat_url\":\"${HEARTBEAT_URL}\",\"inventory_url\":\"${INVENTORY_URL}\"}}" > "$ENROLLMENT_TMP"
     sudo install -d -m 0750 /etc/homelab
-    sudo install -d -m 0755 /app /opt/stackkit /root/.docker
+    ensure_host_dirs /app /opt/stackkit /root/.docker
     sudo install -m 0600 "$ENROLLMENT_TMP" /etc/homelab/agent-enrollment.json
     rm -f "$ENROLLMENT_TMP"
     trap - 0 1 2 15
@@ -1533,7 +1387,8 @@ install_existing_runtime_agent_service() {
 GUARD_SIGNER_MOVE_VERSION="0.45.17"
 GUARD_RELEASE_ISSUER="https://token.actions.githubusercontent.com"
 GUARD_ENROLLMENT_FILE="/etc/homelab/agent-enrollment.json"
-GUARD_IDENTITY_KEY="/var/lib/homelab/guard/identity.key"
+GUARD_STATE_DIR="/var/lib/homelab/guard"
+GUARD_IDENTITY_KEY="$GUARD_STATE_DIR/identity.key"
 GUARD_SERVICE="homelab-agent.service"
 GUARD_REINSTALL_DROPIN="/run/systemd/system/homelab-agent.service.d/zz-kombify-reinstall.conf"
 
@@ -1548,10 +1403,11 @@ url_origin() {
 }
 
 # verify_guard_signature checks the staged Guard against its release's Sigstore
-# bundle when HOMELAB_GUARD_RELEASE_SIGNER names the release workflow identity
-# (the certificate SAN). The SHA-256 the control plane names is always checked;
-# this also proves the release workflow signed exactly these bytes, and once a
-# signer is named it fails closed.
+# manifest and artifact bundles when HOMELAB_GUARD_RELEASE_SIGNER names the
+# release workflow identity (the certificate SAN). The SHA-256 the control plane
+# names is always checked; this also proves the release workflow signed both the
+# fresh, unrevoked manifest for this target OS/arch and these exact bytes, and
+# once a signer is named it fails closed.
 verify_guard_signature() {
     _binary=$1
     if [ -z "${HOMELAB_GUARD_RELEASE_SIGNER:-}" ]; then
@@ -1562,17 +1418,54 @@ verify_guard_signature() {
         echo "${RED}Checking the release signer needs cosign and python3 on this server; nothing was changed.${NC}" >&2
         return 1
     fi
+    _sig_server=${SERVER:-${KOMBI_SERVER%/}}
+    if [ -z "$_sig_server" ] || ! validate_control_plane_url "$_sig_server" >/dev/null 2>&1; then
+        echo "${RED}No valid control plane URL is available to verify the release signature; nothing was changed.${NC}" >&2
+        return 1
+    fi
+    _sig_arch=$(canonical_arch "$ARCH")
     _sig_dir=$(mktemp -d)
     printf 'Authorization: Bearer %s\n' "$KOMBI_TOKEN" > "$_sig_dir/authorization"
+    if [ "$EXISTING_RUNTIME_ENROLLMENT" = "1" ]; then
+        printf 'X-Kombify-Runtime-Agent-ID: %s\n' "$KOMBI_RUNTIME_AGENT_ID" >> "$_sig_dir/authorization"
+        printf 'X-Kombify-Tenant-ID: %s\n' "$KOMBI_TENANT_ID" >> "$_sig_dir/authorization"
+    fi
     chmod 0600 "$_sig_dir/authorization"
     _sig_code=$(server_curl -sS --request POST --connect-timeout 5 --max-time 60 \
         -H "@$_sig_dir/authorization" -o "$_sig_dir/evidence.json" -w '%{http_code}' \
-        "${SERVER}/api/v1/agent/release-evidence/${OS}/$(canonical_arch "$ARCH")" 2>/dev/null) || _sig_code=000
+        "${_sig_server}/api/v1/agent/release-evidence/${OS}/${_sig_arch}" 2>/dev/null) || _sig_code=000
     rm -f "$_sig_dir/authorization"
-    if [ "$_sig_code" != 200 ] || ! python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d = d.get("data", d); json.dump(d["artifact_bundle"], open(sys.argv[2], "w"))' \
-        "$_sig_dir/evidence.json" "$_sig_dir/bundle.json" 2>/dev/null; then
+    if [ "$_sig_code" != 200 ] || ! python3 -I -c '
+import base64, json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    d = json.load(fh)
+d = d.get("data", d)
+if not isinstance(d, dict):
+    sys.exit(1)
+manifest_b64 = d.get("manifest")
+manifest_bundle = d.get("manifest_bundle")
+artifact_bundle = d.get("artifact_bundle")
+if not isinstance(manifest_b64, str) or not manifest_b64 or not isinstance(manifest_bundle, dict) or not isinstance(artifact_bundle, dict):
+    sys.exit(1)
+manifest_raw = base64.b64decode(manifest_b64, validate=True)
+if not manifest_raw or len(manifest_raw) > 256 * 1024:
+    sys.exit(1)
+with open(sys.argv[2], "wb") as out:
+    out.write(manifest_raw)
+with open(sys.argv[3], "w", encoding="utf-8") as out:
+    json.dump(manifest_bundle, out)
+with open(sys.argv[4], "w", encoding="utf-8") as out:
+    json.dump(artifact_bundle, out)
+' "$_sig_dir/evidence.json" "$_sig_dir/manifest.json" "$_sig_dir/manifest.sigstore.json" "$_sig_dir/bundle.json" 2>/dev/null; then
         rm -rf "$_sig_dir"
-        echo "${RED}The control plane sent no release signature (HTTP ${_sig_code}); nothing was changed.${NC}" >&2
+        echo "${RED}The control plane sent incomplete release signature evidence (HTTP ${_sig_code}); nothing was changed.${NC}" >&2
+        return 1
+    fi
+    if ! cosign verify-blob --bundle "$_sig_dir/manifest.sigstore.json" \
+        --certificate-identity "$HOMELAB_GUARD_RELEASE_SIGNER" \
+        --certificate-oidc-issuer "$GUARD_RELEASE_ISSUER" "$_sig_dir/manifest.json" >/dev/null 2>&1; then
+        rm -rf "$_sig_dir"
+        echo "${RED}cosign (2.4 or later) could not verify the release manifest against ${HOMELAB_GUARD_RELEASE_SIGNER}; nothing was changed.${NC}" >&2
         return 1
     fi
     if ! cosign verify-blob --bundle "$_sig_dir/bundle.json" \
@@ -1582,8 +1475,89 @@ verify_guard_signature() {
         echo "${RED}cosign (2.4 or later) could not verify the Guard against ${HOMELAB_GUARD_RELEASE_SIGNER}; nothing was changed.${NC}" >&2
         return 1
     fi
+    if ! python3 -I -c '
+import datetime, hashlib, json, os, re, stat, sys
+manifest_path, binary_path, target_os, target_arch = sys.argv[1:5]
+with open(manifest_path, "r", encoding="utf-8") as fh:
+    m = json.load(fh)
+if not isinstance(m, dict) or m.get("schemaVersion") != "guard.release-manifest/v1":
+    sys.exit(1)
+ver_re = re.compile(r"^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+def parse_ver(v):
+    if not isinstance(v, str):
+        return None
+    mt = ver_re.match(v)
+    return tuple(int(mt.group(i)) for i in (1, 2, 3)) if mt else None
+ver = parse_ver(m.get("version"))
+min_ver = parse_ver(m.get("minimumAdmittedVersion"))
+if ver is None or min_ver is None or ver < min_ver:
+    sys.exit(1)
+def parse_ts(s):
+    if not isinstance(s, str) or not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.datetime.fromisoformat(s)
+    return dt.astimezone(datetime.timezone.utc) if dt.tzinfo is not None else None
+issued = parse_ts(m.get("issuedAt"))
+expires = parse_ts(m.get("expiresAt"))
+now = datetime.datetime.now(datetime.timezone.utc)
+if issued is None or expires is None or expires <= issued:
+    sys.exit(1)
+if (expires - issued) > datetime.timedelta(days=14):
+    sys.exit(1)
+if now < (issued - datetime.timedelta(minutes=10)) or now >= expires:
+    sys.exit(1)
+revoked_versions = m.get("revokedVersions")
+if revoked_versions is None:
+    revoked_versions = []
+revoked_digests = m.get("revokedDigests")
+if revoked_digests is None:
+    revoked_digests = []
+if not isinstance(revoked_versions, list) or not isinstance(revoked_digests, list):
+    sys.exit(1)
+for rv in revoked_versions:
+    parsed_rv = parse_ver(rv)
+    if parsed_rv is None or parsed_rv == ver:
+        sys.exit(1)
+st = os.lstat(binary_path)
+if not stat.S_ISREG(st.st_mode):
+    sys.exit(1)
+h = hashlib.sha256()
+size = 0
+with open(binary_path, "rb") as bf:
+    while True:
+        chunk = bf.read(1024 * 1024)
+        if not chunk:
+            break
+        size += len(chunk)
+        h.update(chunk)
+digest = h.hexdigest().lower()
+for rd in revoked_digests:
+    if not isinstance(rd, str) or rd.lower() == digest:
+        sys.exit(1)
+artifacts = m.get("artifacts")
+if not isinstance(artifacts, list):
+    sys.exit(1)
+matched = [
+    a for a in artifacts
+    if isinstance(a, dict)
+    and a.get("os") == target_os
+    and a.get("arch") == target_arch
+    and isinstance(a.get("sha256"), str)
+    and a.get("sha256").lower() == digest
+    and type(a.get("size")) is int
+    and a.get("size") == size
+]
+if len(matched) != 1:
+    sys.exit(1)
+' "$_sig_dir/manifest.json" "$_binary" "$OS" "$_sig_arch" 2>/dev/null; then
+        rm -rf "$_sig_dir"
+        echo "${RED}The signed release manifest does not admit this ${OS}/${_sig_arch} Guard artifact (target, digest, freshness, or revocation check failed); nothing was changed.${NC}" >&2
+        return 1
+    fi
     rm -rf "$_sig_dir"
-    echo "${GREEN}✓ cosign verified the Guard against ${HOMELAB_GUARD_RELEASE_SIGNER}.${NC}"
+    echo "${GREEN}✓ cosign verified the Guard and signed manifest against ${HOMELAB_GUARD_RELEASE_SIGNER}.${NC}"
 }
 
 # guard_restarted restarts the Guard and reports whether it still runs as the
@@ -1764,6 +1738,76 @@ reinstall_guard() {
     echo "GUARD_REINSTALL result=reinstalled from=${_old_version:-unknown} to=${_new_version} sha256=${_new_sha} enrollment=unchanged identity_key=${_key_state} backup=${_backup}"
 }
 
+# start_clean_system replaces the operating system instead of installing into it
+# (AP17.5). The Guard binary this control plane serves does the work: it checks
+# the machine, shows the disk, asks, and enrolls from the new system's memory
+# stage. Nothing is installed here, so a refusal leaves the machine as it was.
+start_clean_system() {
+    if [ "$OS" != linux ] || [ "$ARCH" != x86_64 ]; then
+        echo "${RED}A clean start is available for 64-bit Intel and AMD Linux machines only; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    if [ "$EXISTING_RUNTIME_ENROLLMENT" = 1 ]; then
+        echo "${RED}A clean start needs a new connect command, not the credentials of an existing server; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    # Beside the installed programs: root owns the directory and may run from it.
+    _clean_binary="${INSTALL_DIR%/}/.${BINARY_NAME}.clean-start"
+    _clean_token=""
+    sudo install -d -m 0755 "$INSTALL_DIR"
+    sudo rm -f "$_clean_binary"
+    CONTROL_PLANE_BINARY_DEST=$_clean_binary
+    [ -z "${HOMELAB_GUARD_RELEASE_SIGNER:-}" ] || CONTROL_PLANE_BINARY_VERIFY=verify_guard_signature
+    if ! install_binary_from_control_plane; then
+        echo "${RED}The control plane at ${KOMBI_SERVER%/} served no Guard binary; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    CONTROL_PLANE_BINARY_DEST=""
+    CONTROL_PLANE_BINARY_VERIFY=""
+    cleanup_clean_start() {
+        [ -z "$_clean_token" ] || rm -f "$_clean_token" || true
+        # The sudo session can have ended meanwhile; this must not ask again.
+        sudo -n rm -f "$_clean_binary" 2>/dev/null || rm -f "$_clean_binary" 2>/dev/null || true
+    }
+    trap 'cleanup_clean_start' 0
+    trap 'cleanup_clean_start; exit 1' 1 2 15
+    # The new system runs the privilege-split Guard, which only a signed release has.
+    probe_signed_guard_release
+    if [ "$SIGNED_GUARD_RELEASE" != 1 ]; then
+        echo "${RED}This control plane publishes no signed Guard release, which a clean start needs; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    # An older binary would take the unknown command for a server start, so it is
+    # not asked but searched for the manifest it would read.
+    if ! grep -q 'homelab.clean-start/v1' "$_clean_binary"; then
+        echo "${RED}The Guard of this control plane does not support a clean start yet; nothing was changed.${NC}" >&2
+        exit 1
+    fi
+    _clean_token=$(umask 077 && mktemp)
+    printf '%s' "$KOMBI_TOKEN" > "$_clean_token"
+    set -- --server "${KOMBI_SERVER%/}" --token-file "$_clean_token"
+    if is_private_lan_origin "${KOMBI_SERVER%/}"; then
+        set -- "$@" "--lan-pin=${KOMBI_PRIVATE_LAN_PIN}"
+    fi
+    if [ -n "$ERASE_DISK" ]; then
+        set -- "$@" --erase-disk "$ERASE_DISK"
+    fi
+    # A second sudo would hide who runs the command, whose login is kept.
+    if [ "$(id -u)" = 0 ]; then
+        set -- "$_clean_binary" clean-start run "$@"
+    else
+        set -- sudo "$_clean_binary" clean-start run "$@"
+    fi
+    if ! "$@"; then
+        bootstrap_log warn "The clean start did not begin; the server names the reason and was not changed."
+        cleanup_clean_start
+        trap - 0 1 2 15
+        exit 1
+    fi
+    cleanup_clean_start
+    trap - 0 1 2 15
+}
+
 # Main installation flow
 main() {
     echo "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -1804,18 +1848,36 @@ main() {
 
     bootstrap_phase platform "Detecting the server platform."
     detect_platform
+    if guard_already_connected; then
+        bootstrap_log warn "This server already has a connected Guard; the repeated install command changed nothing."
+        echo "${RED}This server is already connected to a Homelab; nothing was changed and this pairing was not used.${NC}" >&2
+        echo "To update its Guard, use the reinstall command from that Homelab. To connect it elsewhere, remove it there first." >&2
+        trap - 0
+        exit 1
+    fi
+    if [ "$CLEAN_START" = 1 ]; then
+        bootstrap_phase clean-start "Preparing a clean start; the disk is erased only after a confirmation on the server."
+        start_clean_system
+        return 0
+    fi
     bootstrap_phase binary "Installing the pinned Homelab Runtime Guard binary."
+    if [ -n "${HOMELAB_GUARD_RELEASE_SIGNER:-}" ]; then
+        CONTROL_PLANE_BINARY_VERIFY=verify_guard_signature
+    fi
     if guard_enrollment_resumable; then
+        CONTROL_PLANE_BINARY_VERIFY=""
         echo "${CYAN}An enrollment of this server with this pairing capability was interrupted; keeping the installed Guard binary and resuming it.${NC}"
     elif install_binary_from_control_plane; then
-        :
+        CONTROL_PLANE_BINARY_VERIFY=""
     elif [ -n "${KOMBI_SERVER:-}" ] && [ -n "${KOMBI_TOKEN:-}" ] && [ "$OS" = "linux" ] && [ -z "${HOMELAB_VERSION:-}" ]; then
+        CONTROL_PLANE_BINARY_VERIFY=""
         # A managed Linux Guard is installed only from the control plane that
         # enrolls it, which serves the binary with the digest its release
         # evidence names. There is no fallback to a public mirror.
         echo "${RED}The control plane at ${KOMBI_SERVER%/} did not serve a Guard binary; the installer does not fall back to another source for a managed server.${NC}" >&2
         exit 1
     else
+        CONTROL_PLANE_BINARY_VERIFY=""
         get_latest_version
         install_binary
     fi
@@ -1839,11 +1901,8 @@ main() {
         install_systemd_service
     fi
 
-    # Enrollment ends here. A managed first boot is bounded to one minute and
-    # its host-prep service owns Docker. A server the owner enrolls has no such
-    # service, so the container runtime the StackKits host preflight needs is
-    # prepared now, after the authenticated Guard is already running.
-    ensure_stackkit_container_runtime
+    # Enrollment ends here. The container engine is not part of it.
+    report_container_runtime
 
     echo ""
     echo "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"

@@ -15,6 +15,8 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
+
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 )
 
 // TerminalExecCommand is the constant command of every terminal session: an
@@ -97,7 +99,10 @@ type terminalEngine interface {
 // mobyTerminalEngine is the Docker Engine API on the local socket.
 type mobyTerminalEngine struct{ cli *client.Client }
 
-func newMobyTerminalEngine() (*mobyTerminalEngine, error) {
+func newMobyTerminalEngine(ctx context.Context) (*mobyTerminalEngine, error) {
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return nil, err
+	}
 	cli, err := client.New(client.WithHost(terminalEngineSocket))
 	if err != nil {
 		return nil, err

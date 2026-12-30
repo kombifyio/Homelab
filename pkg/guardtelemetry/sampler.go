@@ -16,6 +16,8 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
+
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 )
 
 // Sampler produces the contract's samples of one collection cycle.
@@ -130,6 +132,9 @@ func ExecDockerProbe(ctx context.Context, kind string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return nil, err
+	}
 	return exec.CommandContext(ctx, "docker", args...).Output() // #nosec G204 -- the argv is a constant selected by a closed kind.
 }
 

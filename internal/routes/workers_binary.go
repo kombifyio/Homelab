@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,24 +228,9 @@ func currentAgentBinaryArtifact() (agentBinaryArtifact, error) {
 			runningAgentBinaryArtifact, runningAgentBinaryErr = selfHostedAgentBinaryArtifact(managedRuntimeOSLinux, "amd64")
 			return
 		}
-		if dir := guardReleaseDir(); dir != "" {
-			runningAgentBinaryArtifact, runningAgentBinaryErr = indexedGuardBinaryArtifact(managedRuntimeOSLinux, "amd64")
-			return
-		}
-		if path := strings.TrimSpace(os.Getenv("HOMELAB_AGENT_BINARY_LINUX_AMD64")); path != "" {
-			runningAgentBinaryArtifact, runningAgentBinaryErr = agentBinaryArtifactForPath(path, managedRuntimeOSLinux, "amd64")
-			return
-		}
-		if runtime.GOOS != managedRuntimeOSLinux {
-			runningAgentBinaryErr = fmt.Errorf("running binary is not a Linux artifact")
-			return
-		}
-		path, err := os.Executable()
-		if err != nil {
-			runningAgentBinaryErr = err
-			return
-		}
-		runningAgentBinaryArtifact, runningAgentBinaryErr = agentBinaryArtifactForPath(path, runtime.GOOS, runtime.GOARCH)
+		// Hosted deployments never fall back to a local executable: the
+		// immutable artifact delivery index is the sole Guard binary source.
+		runningAgentBinaryArtifact, runningAgentBinaryErr = indexedGuardBinaryArtifact(managedRuntimeOSLinux, "amd64")
 	})
 	return runningAgentBinaryArtifact, runningAgentBinaryErr
 }
@@ -305,30 +291,18 @@ func agentBinaryArtifactForPath(path, artifactOS, artifactArch string) (agentBin
 // agentInstallPins returns, per Linux architecture, the SHA-256 of the exact
 // Guard binary agentBinary serves, so the enrollment command the dashboard
 // shows carries HOMELAB_BINARY_SHA256 and install.sh refuses any other bytes
-// (threat model F4). With a signed release an architecture is pinned only when
-// its file matches the signed manifest entry; an empty set means no trusted
-// digest is known and the dashboard must not offer a command.
+// (threat model F4). Whenever signed mode is required, each published Guard
+// artifact is cryptographically verified offline via guardrelease against the
+// locked trusted root (by delivery-index digest in hosted mode without
+// fetching binaries onto Render, and against the local binary file in
+// self-hosted mode); any failure fails closed with no unsigned fallback.
 func (h workerRouteHandlers) agentInstallPins(e *httpx.Event) error {
 	if ownerID, err := requireWorkerOwner(e); err != nil || ownerID == "" {
 		return err
 	}
-	if servesOwnGuardBinary() {
-		return h.selfHostedInstallPins(e)
-	}
-	index, _, err := loadArtifactDeliveryIndex()
-	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Artifact delivery admission is unavailable", nil)
-	}
-	current, _, err := currentGuardManifest(guardReleaseDir())
-	if err != nil || current.manifest.Fresh(time.Now().UTC()) != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
-	}
-	pins := map[string]string{}
-	version := index.ReleaseVersion
-	for _, entry := range index.Artifacts {
-		if entry.Kind == "guard_binary" {
-			pins[entry.Arch] = entry.SHA256
-		}
+	version, pins, status, msg := verifiedGuardInstallPins(time.Now().UTC(), h.binaryArtifact)
+	if status != 0 {
+		return httpx.Error(e, status, ksapi.ErrCodeUnavailable, msg, nil)
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	return httpx.Success(e, http.StatusOK, map[string]any{
@@ -336,6 +310,125 @@ func (h workerRouteHandlers) agentInstallPins(e *httpx.Event) error {
 		"version": version,
 		"pins":    pins,
 	})
+}
+
+// verifiedGuardInstallPins resolves the Linux per-architecture Guard binary
+// digests that match the active delivery mode and signed release policy. When
+// signed mode is required (hosted delivery, or self-hosted with a configured
+// signed Guard release), it verifies the manifest and every published OS/arch
+// artifact offline via guardrelease against the locked trusted root and fails
+// closed without unsigned fallback if the manifest or any signature fails.
+func verifiedGuardInstallPins(now time.Time, override func() (agentBinaryArtifact, error)) (version string, pins map[string]string, status int, msg string) {
+	pins = map[string]string{}
+	if !servesOwnGuardBinary() {
+		index, _, err := loadArtifactDeliveryIndex()
+		if err != nil {
+			return "", nil, http.StatusServiceUnavailable, "Artifact delivery admission is unavailable"
+		}
+		dir, _ := configuredGuardReleaseDir()
+		current, _, err := currentGuardManifest(dir)
+		if err != nil {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		verifier, verifiedManifest, err := verifyServedGuardManifest(current, now)
+		if err != nil {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		version = index.ReleaseVersion
+		for _, entry := range index.Artifacts {
+			if entry.Kind != "guard_binary" || entry.OS != managedRuntimeOSLinux {
+				continue
+			}
+			if _, err := verifySignedGuardArtifactDigest(verifier, verifiedManifest, dir, entry.OS, entry.Arch, entry.SHA256, entry.Size, nil); err != nil {
+				return "", nil, http.StatusServiceUnavailable, "The signed Guard release is temporarily unavailable"
+			}
+			pins[entry.Arch] = entry.SHA256
+		}
+		if len(pins) == 0 {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		return version, pins, 0, ""
+	}
+	if override != nil {
+		version = guardArtifactVersion()
+		if artifact, err := override(); err == nil && artifact.os == managedRuntimeOSLinux && len(artifact.sha256) == sha256.Size*2 {
+			pins[artifact.arch] = artifact.sha256
+		}
+		return version, pins, 0, ""
+	}
+	dir, signedRequired := configuredGuardReleaseDir()
+	if signedRequired {
+		served, _, err := currentGuardManifest(dir)
+		if err != nil {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		verifier, verifiedManifest, err := verifyServedGuardManifest(served, now)
+		if err != nil {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		version = verifiedManifest.Version
+		for _, entry := range verifiedManifest.Artifacts {
+			if entry.OS != managedRuntimeOSLinux {
+				continue
+			}
+			artifactPath := filepath.Join(dir, signedGuardBinaryName(entry.OS, entry.Arch))
+			if _, statErr := os.Stat(artifactPath); errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			evidence, err := verifySignedGuardArtifactFile(verifier, verifiedManifest, dir, entry.OS, entry.Arch, artifactPath, nil)
+			if err != nil {
+				forgetSelfHostedAgentBinaryArtifact(artifactPath)
+				return "", nil, http.StatusServiceUnavailable, "The signed Guard release is temporarily unavailable"
+			}
+			pins[entry.Arch] = evidence.SHA256
+		}
+		if len(pins) == 0 {
+			return "", nil, http.StatusServiceUnavailable, "The signed artifact policy is unavailable"
+		}
+		return version, pins, 0, ""
+	}
+	version = guardArtifactVersion()
+	if artifact, err := selfHostedAgentBinaryArtifact(managedRuntimeOSLinux, runtime.GOARCH); err == nil && len(artifact.sha256) == sha256.Size*2 {
+		pins[artifact.arch] = artifact.sha256
+	}
+	return version, pins, 0, ""
+}
+
+// formatGuardBinaryPins formats verified per-architecture pins for install.sh's
+// HOMELAB_BINARY_SHA256 ("amd64=<sha256>,arm64=<sha256>").
+func formatGuardBinaryPins(pins map[string]string) string {
+	if len(pins) == 0 {
+		return ""
+	}
+	arches := make([]string, 0, len(pins))
+	for arch, digest := range pins {
+		if arch != "" && artifactHexDigest(digest) {
+			arches = append(arches, arch)
+		}
+	}
+	sort.Strings(arches)
+	parts := make([]string, 0, len(arches))
+	for _, arch := range arches {
+		parts = append(parts, arch+"="+pins[arch])
+	}
+	return strings.Join(parts, ",")
+}
+
+// ErrGuardReleasePinsUnavailable indicates that the signed Guard release
+// policy, provenance, or artifact signatures could not be verified.
+var ErrGuardReleasePinsUnavailable = errors.New("the signed Guard release is unavailable")
+
+// VerifiedGuardBinaryPins resolves and formats verified Linux Guard binary
+// digests ("amd64=<sha256>,arm64=<sha256>") for install.sh's
+// HOMELAB_BINARY_SHA256. Every install-command and SSH Guard enrollment or
+// re-enrollment surface uses this single admission check so signed-release
+// failures fail closed everywhere without duplicating verification logic.
+func VerifiedGuardBinaryPins(now time.Time) (string, error) {
+	_, pins, status, msg := verifiedGuardInstallPins(now, nil)
+	if status != 0 {
+		return "", fmt.Errorf("%w: %s", ErrGuardReleasePinsUnavailable, msg)
+	}
+	return formatGuardBinaryPins(pins), nil
 }
 
 // agentBinary admits delivery at the Cloudflare/R2 edge. Only a self-hosted
@@ -398,10 +491,39 @@ func (h workerRouteHandlers) serveSelfHostedAgentBinary(e *httpx.Event) error {
 	if artifact.size <= 0 || len(artifact.sha256) != sha256.Size*2 {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Agent binary is temporarily unavailable", nil)
 	}
+	dir, signedRequired := configuredGuardReleaseDir()
+	verifiedVersion := ""
+	if h.binaryArtifact == nil && signedRequired {
+		served, _, err := currentGuardManifest(dir)
+		if err != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
+		}
+		verifier, verifiedManifest, err := verifyServedGuardManifest(served, now)
+		if err != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
+		}
+		evidence, err := verifySignedGuardArtifactFile(verifier, verifiedManifest, dir, requestedOS, requestedArch, artifact.path, nil)
+		if err != nil {
+			forgetSelfHostedAgentBinaryArtifact(artifact.path)
+			if isGuardReleasePolicyDenial(err) {
+				return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
+			}
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed Guard release is temporarily unavailable", nil)
+		}
+		if evidence.SHA256 != artifact.sha256 || evidence.Size != artifact.size {
+			forgetSelfHostedAgentBinaryArtifact(artifact.path)
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed artifact policy is unavailable", nil)
+		}
+		verifiedVersion = evidence.Version
+	}
 	etag := `"` + artifact.sha256 + `"`
 	e.Response.Header().Set("ETag", etag)
 	e.Response.Header().Set(agentBinaryChecksumHeader, artifact.sha256)
-	if version := guardArtifactVersion(); version != "" {
+	version := verifiedVersion
+	if version == "" {
+		version = guardArtifactVersion()
+	}
+	if version != "" {
 		e.Response.Header().Set(agentBinaryVersionHeader, version)
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
@@ -410,7 +532,7 @@ func (h workerRouteHandlers) serveSelfHostedAgentBinary(e *httpx.Event) error {
 		e.Response.WriteHeader(http.StatusNotModified)
 		return nil
 	}
-	if h.guardBinaryUpdateRefusal(e, authorization, artifact.sha256, guardReleaseDir() != "", now) {
+	if h.guardBinaryUpdateRefusal(e, authorization, artifact.sha256, signedRequired, now) {
 		return nil
 	}
 	if h.binaryDownloadGuard == nil {
@@ -455,31 +577,12 @@ func (h workerRouteHandlers) serveSelfHostedAgentBinary(e *httpx.Event) error {
 	return nil
 }
 
-// selfHostedInstallPins pins the binary serveSelfHostedAgentBinary sends. With
-// a signed release an architecture is pinned only when its file matches the
-// signed manifest entry; an empty set means no trusted digest is known.
+// selfHostedInstallPins keeps the helper entry point aligned with
+// verifiedGuardInstallPins.
 func (h workerRouteHandlers) selfHostedInstallPins(e *httpx.Event) error {
-	pins := map[string]string{}
-	version := guardArtifactVersion()
-	if h.binaryArtifact != nil {
-		if artifact, err := h.binaryArtifact(); err == nil && artifact.os == managedRuntimeOSLinux && len(artifact.sha256) == sha256.Size*2 {
-			pins[artifact.arch] = artifact.sha256
-		}
-	} else if dir := guardReleaseDir(); dir != "" {
-		if served, _, err := currentGuardManifest(dir); err == nil {
-			version = served.manifest.Version
-			for _, arch := range []string{managedRuntimeArchAMD64, "arm64"} {
-				entry, found := served.manifest.Artifact(managedRuntimeOSLinux, arch)
-				if !found {
-					continue
-				}
-				if artifact, err := selfHostedAgentBinaryArtifact(managedRuntimeOSLinux, arch); err == nil && artifact.sha256 == entry.SHA256 {
-					pins[arch] = artifact.sha256
-				}
-			}
-		}
-	} else if artifact, err := selfHostedAgentBinaryArtifact(managedRuntimeOSLinux, runtime.GOARCH); err == nil && len(artifact.sha256) == sha256.Size*2 {
-		pins[artifact.arch] = artifact.sha256
+	version, pins, status, msg := verifiedGuardInstallPins(time.Now().UTC(), h.binaryArtifact)
+	if status != 0 {
+		return httpx.Error(e, status, ksapi.ErrCodeUnavailable, msg, nil)
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	return httpx.Success(e, http.StatusOK, map[string]any{
@@ -512,7 +615,10 @@ func forgetSelfHostedAgentBinaryArtifact(path string) {
 // the life of the process.
 func selfHostedAgentBinaryArtifact(goos, arch string) (agentBinaryArtifact, error) {
 	path, artifactOS, artifactArch := "", goos, arch
-	if dir := guardReleaseDir(); dir != "" {
+	if dir, signedRequired := configuredGuardReleaseDir(); signedRequired {
+		if dir == "" {
+			return agentBinaryArtifact{}, errors.New("signed Guard release directory is unavailable")
+		}
 		path = filepath.Join(dir, signedGuardBinaryName(goos, arch))
 	} else if configured := strings.TrimSpace(os.Getenv("HOMELAB_AGENT_BINARY_LINUX_AMD64")); configured != "" {
 		path, artifactOS, artifactArch = configured, managedRuntimeOSLinux, "amd64"
@@ -676,7 +782,7 @@ func (h workerRouteHandlers) authenticateAgentBinary(
 	}
 	// A malformed locator must be indistinguishable from an invalid one:
 	// naming the download-capability scheme here would hand probing clients a
-	// token-format oracle (contract: TestPairingConsumersStopAfterMalformedLocatorRejection).
+	// token-format oracle.
 	return agentBinaryAuthorization{}, false, httpx.Unauthorized(e, "Invalid or expired token")
 }
 

@@ -8,11 +8,9 @@ import (
 	"github.com/kombifyio/homelab/internal/substrate"
 	"github.com/kombifyio/homelab/internal/substrateprovision"
 	"github.com/kombifyio/homelab/pkg/auth"
-	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/ril/workflows"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -45,6 +43,7 @@ type LocalMigrationConfig struct {
 	TargetSpec              substrate.GuestSpec               `json:"target_spec"`
 	Management              substrate.ManagementIsolation     `json:"management"`
 	Production              substrate.ProductionNetworkPolicy `json:"production_network"`
+	ExternalData            []ExternalData                    `json:"external_data,omitempty"`
 	USB                     *substrate.USBTransferGrant       `json:"usb_transfer,omitempty"`
 }
 
@@ -57,13 +56,9 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 	if path == "" {
 		return bindings, tenants, nil
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1024*1024 {
-		return nil, nil, errors.New("private regular Home Assistant binding file required")
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readPrivateFile(path, 1024*1024)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.New("private regular Home Assistant binding file required")
 	}
 	var configs []LocalMigrationConfig
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
@@ -74,10 +69,6 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 	var trailing any
 	if !errors.Is(decoder.Decode(&trailing), io.EOF) {
 		return nil, nil, errors.New("trailing local Home Assistant binding configuration")
-	}
-	custody, err := backupstore.NewPostgresCustodyStore(db, auth.GetEncryptor())
-	if err != nil {
-		return nil, nil, err
 	}
 	for _, cfg := range configs {
 		if cfg.TenantID == "" || cfg.OwnerID == "" || cfg.SourceServiceID == "" || cfg.TargetBindingRef == "" || cfg.AuthorizationRef == "" || cfg.DependencyAssessmentRef == "" || bindings[cfg.TargetBindingRef] != nil {
@@ -91,8 +82,11 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 		if err != nil {
 			return nil, nil, err
 		}
-		if targetCore.Endpoint() == sourceCore.Endpoint() {
-			return nil, nil, errors.New("distinct source and target API endpoints required")
+		// The restore is written to the target's Supervisor, so that address counts too.
+		for _, target := range []LocalAPIConfig{cfg.TargetCore, cfg.TargetSupervisor} {
+			if SameEndpoint(target.Endpoint, cfg.SourceCore.Endpoint) || SameEndpoint(target.Endpoint, cfg.SourceSupervisor.Endpoint) {
+				return nil, nil, errors.New("distinct source and target API endpoints required")
+			}
 		}
 		targetSupervisor, err := localSupervisor(ctx, cfg.TargetSupervisor, Grants{Backup: true, Restore: true})
 		if err != nil {
@@ -100,6 +94,9 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 		}
 		var sourceBackup NativeBackup
 		if cfg.SourceMethod == "container" {
+			if strings.HasPrefix(cfg.SourceBackupAgent, "hassio.") {
+				return nil, nil, ErrUnauthorized
+			}
 			sourceBackup = &CoreBackup{Client: sourceCore, AgentID: cfg.SourceBackupAgent, BackupGranted: true}
 		} else if cfg.SourceMethod == "haos" {
 			sourceBackup, err = localSupervisor(ctx, cfg.SourceSupervisor, Grants{Backup: true})
@@ -126,29 +123,28 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 		if err != nil {
 			return nil, nil, err
 		}
-		credentials, err := custody.Get(ctx, cfg.TenantID, cfg.BackupStackID, "")
-		if err != nil {
-			return nil, nil, err
-		}
-		archives, err := backupstore.NewHomeAssistantArchive(ctx, credentials)
+		archives, err := stackArchive(db, auth.GetEncryptor(), cfg.TenantID, cfg.BackupStackID)
 		if err != nil {
 			return nil, nil, err
 		}
 		bindings[cfg.TargetBindingRef] = &MigrationBinding{OwnerID: cfg.OwnerID, SourceServiceID: cfg.SourceServiceID, TargetBindingRef: cfg.TargetBindingRef, AuthorizationRef: cfg.AuthorizationRef, DependencyAssessmentRef: cfg.DependencyAssessmentRef, SourceCore: sourceCore, TargetCore: targetCore, SourceBackup: sourceBackup, TargetSupervisor: targetSupervisor, Custody: &Journal{DB: db, Encryptor: auth.GetEncryptor(), TenantID: cfg.TenantID}, Archives: archives, Runtime: &ProxmoxMigrationRuntime{Source: sourcePVE, Target: targetPVE, SourceGrant: cfg.SourcePowerGrant, TargetSpec: cfg.TargetSpec, Management: cfg.Management, Production: cfg.Production, USB: cfg.USB}}
 		bindings[cfg.TargetBindingRef].ProvisionRequest = substrateprovision.Request{TenantID: cfg.TenantID, OwnerID: cfg.OwnerID, StackID: cfg.StackID, NodeID: cfg.NodeID, IdempotencyKey: "ha-migration/" + cfg.TargetBindingRef, Placement: cfg.Placement}
 		bindings[cfg.TargetBindingRef].Runtime.(*ProxmoxMigrationRuntime).SourceLifecycle = sourceLifecycle
+		if docker, ok := sourceLifecycle.(*DockerSource); ok {
+			bindings[cfg.TargetBindingRef].Container = docker
+		}
+		if err = validExternalData(cfg.ExternalData); err != nil {
+			return nil, nil, err
+		}
+		bindings[cfg.TargetBindingRef].ExternalData = cfg.ExternalData
 		tenants[cfg.TargetBindingRef] = cfg.TenantID
 	}
 	return bindings, tenants, nil
 }
 func localToken(path string) (string, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 16384 {
-		return "", errors.New("private regular Home Assistant token file required")
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readPrivateFile(path, 16384)
 	if err != nil {
-		return "", err
+		return "", errors.New("private regular Home Assistant token file required")
 	}
 	return strings.TrimSpace(string(raw)), nil
 }
@@ -157,17 +153,14 @@ func localCore(ctx context.Context, cfg LocalAPIConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewLocalClient(ctx, cfg.Endpoint, token)
+	return newConfiguredClient(ctx, cfg.Endpoint, token)
 }
 func localSupervisor(ctx context.Context, cfg LocalAPIConfig, grants Grants) (*Supervisor, error) {
-	token, err := localToken(cfg.TokenFile)
+	client, err := localCore(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if cfg.ViaCore {
-		return NewSupervisorViaCore(ctx, cfg.Endpoint, token, grants)
-	}
-	return NewLocalSupervisor(ctx, cfg.Endpoint, token, grants)
+	return &Supervisor{viaCore: cfg.ViaCore, client: client, grants: grants}, nil
 }
 
 func RegisterBindings(engine *workflow.Engine, bindings map[string]*MigrationBinding) error {
@@ -184,7 +177,12 @@ func RegisterBindings(engine *workflow.Engine, bindings map[string]*MigrationBin
 				if bound == nil {
 					return nil, errors.New("home Assistant exact runtime binding missing")
 				}
-				return bound.Activities()[activityName](ctx, input)
+				defer bound.Runtime.Hold()()
+				out, err := bound.Activities()[activityName](ctx, input)
+				if observeAgain(err) {
+					return pending(), nil
+				}
+				return out, err
 			}
 		}
 		break

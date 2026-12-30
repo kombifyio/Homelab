@@ -161,6 +161,13 @@ func recreateIntent(lease vmlease.Lease) (*RecreateIntent, error) {
 	if providerID == providercatalog.ProviderIONOS && region == "" {
 		return nil, ErrRecreateIntentInvalid
 	}
+	// The recorded region can name a place no server was ever built in. The
+	// server stood in the default location then, and is ordered there again.
+	if providerID == providercatalog.ProviderIONOS {
+		region = NormalizeIONOSDatacenter(region)
+	} else if _, regionErr := CanonicalOrderRegion(providerID, region); regionErr != nil && providerID == providercatalog.ProviderCentron {
+		region = ""
+	}
 	intent := &RecreateIntent{
 		StackID:                     strings.TrimSpace(lease.Metadata["stack_id"]),
 		RuntimeSlotKey:              strings.TrimSpace(lease.Metadata["runtime_slot_key"]),

@@ -41,6 +41,9 @@ const (
 	// maxStackNameLength matches the stacks.name storage limit; candidate
 	// names are truncated to fit so auto-increment/fallback never overflow it.
 	maxStackNameLength = 100
+	// stackConfigKeyImportCandidateValidation persists the candidate intent
+	// and bound plan digests from import preview so execution can verify parity.
+	stackConfigKeyImportCandidateValidation = "import_candidate_validation"
 )
 
 // stackPersistContext carries the canonical per-request persistence inputs.
@@ -287,16 +290,46 @@ func createStackIdempotencyKey(e *httpx.Event) string {
 }
 
 func createStackRequestHash(req normalizedCreateStackRequest) string {
-	payload, err := json.Marshal(map[string]any{
+	request := map[string]any{
 		"name": req.Name, "mode": req.Mode, "user_config": req.UserConfig,
 		"user_config_raw": req.UserConfigRaw, "user_config_format": req.UserConfigFormat,
 		"options": req.Options,
-	})
+	}
+	if req.importValidation != nil {
+		// Fingerprint compiler-independent intent and inventory digests rather
+		// than PlanHash so a CLI pin upgrade does not turn an identical
+		// idempotent retry into a 409 conflict.
+		request["candidate_normalized_intent_hash"] = req.importValidation.NormalizedIntentHash
+		if req.importInventorySHA256 != "" {
+			request["candidate_inventory_sha256"] = req.importInventorySHA256
+		}
+	}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		payload = []byte(req.Name + "\x00" + req.Mode)
 	}
 	sum := sha256.Sum256(payload)
 	return hex.EncodeToString(sum[:])
+}
+
+func importCandidateValidationMetadata(validation *specv2.CandidateValidation, inventorySHA256 string) map[string]any {
+	if validation == nil {
+		return nil
+	}
+	meta := map[string]any{
+		"normalized_intent_hash": validation.NormalizedIntentHash,
+		"plan_binding_pending":   validation.PlanBindingPending,
+	}
+	if validation.CompilerVersion != "" {
+		meta["compiler_version"] = validation.CompilerVersion
+	}
+	if validation.PlanHash != "" {
+		meta["plan_hash"] = validation.PlanHash
+	}
+	if inventorySHA256 != "" {
+		meta["inventory_sha256"] = inventorySHA256
+	}
+	return meta
 }
 
 func stackConfigFromRequest(req normalizedCreateStackRequest) map[string]any {
@@ -317,10 +350,16 @@ func stackConfigFromRequest(req normalizedCreateStackRequest) map[string]any {
 		config[jobs.PendingHomeAddressConfigKey] = true
 	}
 	if req.StackSpecV2 != nil {
-		// The projected v2 spec carries release-authored secretRef HANDLES, never
-		// secret values, so it is stored unredacted as the join/rollout
-		// authority (config_json.stack_spec_v2).
+		// The wizard projection or imported candidate passed pinned StackKits
+		// validation. Its governed secret reference handles stay intact in the
+		// join and rollout authority.
 		config[stackConfigKeySpecV2] = req.StackSpecV2
+	}
+	if meta := importCandidateValidationMetadata(req.importValidation, req.importInventorySHA256); meta != nil {
+		config[stackConfigKeyImportCandidateValidation] = meta
+		if req.importInventory != "" {
+			config[specv2.ImportCandidateInventoryKey] = req.importInventory
+		}
 	}
 	if raw := strings.TrimSpace(req.UserConfigRaw); raw != "" {
 		config["user_config_raw"] = redactUserConfigRawForStorage(raw)

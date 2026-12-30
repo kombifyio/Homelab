@@ -135,7 +135,13 @@ type Node struct {
 	Capacity       Resources `json:"capacity"`
 	CapacitySource string    `json:"capacitySource"`
 	// Usage is the observed total consumption; nil when never observed.
-	Usage        *Resources   `json:"usage,omitempty"`
+	Usage *Resources `json:"usage,omitempty"`
+	// UsageObserved reports that every axis of Usage was measured. The planner
+	// also counts a partial reading; it is no evidence for StackKits. Like
+	// ObservedOS it stays outside the contract and the digest.
+	UsageObserved bool `json:"-"`
+	// ObservedOS is the operating system read on the host; nil when unknown.
+	ObservedOS   *ObservedOS  `json:"-"`
 	Arch         string       `json:"arch,omitempty"`
 	AMD64Level   int          `json:"amd64Level,omitempty"`
 	Accelerator  *Accelerator `json:"accelerator,omitempty"`
@@ -153,6 +159,13 @@ type Node struct {
 	StorageCapacity *StorageCapacity `json:"storageCapacity,omitempty"`
 	// ObservedAt is freshness evidence and stays outside the digest.
 	ObservedAt time.Time `json:"observedAt,omitempty"`
+}
+
+// ObservedOS is one node's complete operating system observation.
+type ObservedOS struct {
+	Family       string
+	Distribution string
+	Version      string
 }
 
 // StorageCapacity is one node's observed data-root filesystem and free space.

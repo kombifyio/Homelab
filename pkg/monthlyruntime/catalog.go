@@ -361,20 +361,16 @@ func NormalizeFreshMetadata(metadata map[string]string, offeringID serverruntime
 	return out, nil
 }
 
+// NormalizeIONOSDatacenter is the region an IONOS server is recorded with. It
+// names only places servers are built in: Berlin, Newark and Las Vegas could
+// once be recorded, but those servers were always built in Frankfurt. It does
+// not judge an order; AdmitOrder refuses a region that is not offered.
 func NormalizeIONOSDatacenter(value string) string {
 	switch regionSpelling(ProviderIONOS, value) {
-	case "", "default", "de/fra", "de-fra", "fra", "frankfurt":
-		return DefaultIONOSDatacenter
-	case "de/txl", "de-txl", "txl", "berlin":
-		return "de/txl"
-	case "us/ewr", "us-ewr", "ewr", "newark":
-		return "us/ewr"
-	case "us/las", "us-las", "las", "las-vegas":
-		return "us/las"
 	case IONOSRegionAmerica:
 		return IONOSRegionAmerica
-	case "de/fra/2", "de-fra-2", "fra2", "frankfurt-2":
-		return "de/fra/2"
+	case IONOSCubeDatacenter, "de-fra-2", "fra2", "frankfurt-2":
+		return IONOSCubeDatacenter
 	default:
 		return DefaultIONOSDatacenter
 	}

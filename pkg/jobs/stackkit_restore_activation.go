@@ -28,7 +28,10 @@ func PrepareRestoreActivationIdempotency(req StackKitLifecycleRequest, key strin
 		Tenant, Owner, Stack, Agent, Operation, Kit, Target, Snapshot, Result, Activation, Plan, Rollback string
 		Approved, DryRun, Offline                                                                         bool
 		Candidate                                                                                         json.RawMessage
-	}{req.TenantID, req.OwnerID, req.StackID, req.AgentID, req.Operation, NormalizeStackKitRef(req.StackKit), req.TargetRelease, req.SnapshotAnchorID, req.RestoreResultID, req.ActivationOperationID, req.RestorePlanHash, req.RollbackTargetRef, req.OwnerApproved, req.DryRun, req.Offline, json.RawMessage(req.CandidateSpecJSON)}
+		// Left out when empty, so the digest of every other activation stays.
+		BackupTakenAt string `json:",omitempty"`
+		UndoneRestore string `json:",omitempty"`
+	}{req.TenantID, req.OwnerID, req.StackID, req.AgentID, req.Operation, NormalizeStackKitRef(req.StackKit), req.TargetRelease, req.SnapshotAnchorID, req.RestoreResultID, req.ActivationOperationID, req.RestorePlanHash, req.RollbackTargetRef, req.OwnerApproved, req.DryRun, req.Offline, json.RawMessage(req.CandidateSpecJSON), req.RestoreBackupTakenAt, req.UndoneRestoreID}
 	encoded, err := json.Marshal(intent)
 	if err != nil {
 		return req, err
@@ -47,7 +50,12 @@ func RestoreActivationRequestReceipt(req StackKitLifecycleRequest) map[string]in
 	if req.Operation != StackKitLifecycleBackupRestoreActivate || req.RestoreIdempotencyKeySHA256 == "" {
 		return nil
 	}
-	return map[string]interface{}{schemaVersionField: "homelab.restore-activation-request/v1", tenantIDField: req.TenantID, ownerIDField: req.OwnerID, kitDeploymentIDField: req.StackID, agentIDField: req.AgentID, stackKitInstanceIDField: req.StackKitInstanceID, nodeIDField: req.NodeID, nodeRefField: req.NodeRef, specPathField: req.SpecPath, restoreResultIDField: req.RestoreResultID, "owner_approved": req.OwnerApproved, "key_sha256": req.RestoreIdempotencyKeySHA256, requestDigestField: req.ServiceActionDigest}
+	resultID := req.RestoreResultID
+	if isServerRestore(req) {
+		// Its job stages the copy itself. What it accepted does not change then.
+		resultID = ""
+	}
+	return map[string]interface{}{schemaVersionField: "homelab.restore-activation-request/v1", tenantIDField: req.TenantID, ownerIDField: req.OwnerID, kitDeploymentIDField: req.StackID, agentIDField: req.AgentID, stackKitInstanceIDField: req.StackKitInstanceID, nodeIDField: req.NodeID, nodeRefField: req.NodeRef, specPathField: req.SpecPath, restoreResultIDField: resultID, "owner_approved": req.OwnerApproved, "key_sha256": req.RestoreIdempotencyKeySHA256, requestDigestField: req.ServiceActionDigest}
 }
 
 func MatchesRestoreActivationRequestReceipt(result map[string]interface{}, req StackKitLifecycleRequest) bool {
@@ -110,12 +118,16 @@ func matchesRestoreActivationCheckpointIdentity(retained map[string]interface{},
 	return true
 }
 
-func unresolvedRestoreActivation(req StackKitLifecycleRequest, planHash string, checkpoint map[string]interface{}) map[string]interface{} {
+const restoreModeUnresolved = "recovery-required"
+
+// openRestoreActivation is the result of an activation without evidence of the
+// server's own: mode says whether its end is unknown or it never began.
+func openRestoreActivation(mode string, req StackKitLifecycleRequest, planHash string, checkpoint map[string]interface{}) map[string]interface{} {
 	result := map[string]interface{}{
 		schemaVersionField: lifecycleResultSchema, kitDeploymentIDField: req.StackID,
 		stackKitInstanceIDField: req.StackKitInstanceID, agentIDField: req.AgentID,
 		operationField: req.Operation, successField: false,
-		"backup": map[string]interface{}{resultModeField: "recovery-required", restoreResultIDField: req.RestoreResultID, "activation_operation_id": req.ActivationOperationID, resultPlanHashField: planHash},
+		"backup": map[string]interface{}{resultModeField: mode, restoreResultIDField: req.RestoreResultID, "activation_operation_id": req.ActivationOperationID, resultPlanHashField: planHash},
 	}
 	if checkpoint != nil {
 		result[restoreActivationCheckpointKey] = checkpoint

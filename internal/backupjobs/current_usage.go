@@ -24,7 +24,10 @@ func (reader CurrentUsage) Usage(ctx context.Context, tenantID, stackID, nodeRef
 		return backupstore.StoredUsage{}, fmt.Errorf("managed backup usage authority is unavailable")
 	}
 	credentials, err := reader.Custody.Get(ctx, tenantID, stackID, nodeRef)
-	if err != nil || credentials.TenantID != tenantID || credentials.StackID != stackID || credentials.Bucket == "" {
+	if err != nil {
+		return backupstore.StoredUsage{}, fmt.Errorf("managed backup usage custody is unavailable: %w", err)
+	}
+	if credentials.TenantID != tenantID || credentials.StackID != stackID || credentials.Bucket == "" {
 		return backupstore.StoredUsage{}, fmt.Errorf("managed backup usage custody is unavailable")
 	}
 	meter, err := backupstore.NewBucketMeter(ctx, credentials.Endpoint, credentials.AccessKeyID, credentials.SecretAccessKey)

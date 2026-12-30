@@ -1,11 +1,21 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { ArrowLeft } from "@lucide/svelte";
   import { tr } from "#lib/i18n.svelte.js";
+  import { addressParam, keepInAddress } from "#lib/adoption/address-state.js";
+  import {
+    addSmartHomeHref,
+    ANSWER_PARAM,
+    parseExistingAnswer,
+    SMART_HOME,
+    type ExistingHomeAssistantAnswer,
+  } from "#lib/adoption/existing-home-assistant.js";
+  import ExistingHomeAssistantChoice from "#lib/components/ExistingHomeAssistantChoice.svelte";
   import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
   import { homeChangesRefused } from "#lib/stores/features.js";
   import { homeChangeRefusal } from "#lib/support/plan.js";
-  import { parseApiError } from "#lib/api/errors.js";
+  import { homeChangeRefusalText, parseApiError } from "#lib/api/errors.js";
+  import { recheckPageAccount } from "#lib/auth/account-change.svelte.js";
   import {
     configureInstalledWorkload,
     getUseCaseConfiguration,
@@ -18,10 +28,19 @@
     clearExtendWizardIdempotencyKey,
     mintExtendWizardIdempotencyKey,
   } from "#lib/wizard/idempotency-keys.js";
+  import {
+    appName,
+    productName,
+  } from "#lib/components/wizard/blueprint/names.js";
   import Button from "#lib/components/ui/Button.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import {
+    noSettingsReason,
+    settingProblem,
+  } from "#lib/services/use-case-settings.js";
   import UseCaseRunProgress from "./UseCaseRunProgress.svelte";
+  import UseCaseSettingField from "./UseCaseSettingField.svelte";
 
   let {
     stackId,
@@ -32,12 +51,13 @@
   let view = $state<UseCaseConfigurationView | null>(null);
   let loading = $state(true);
   let loadFailed = $state(false);
+  /** Set when this account may not configure the homelab; trying again is no way on. */
+  let forbidden = $state<string | null>(null);
   let useCaseId = $state("");
   let workloadRef = $state("");
   let profiles = $state<Partial<Record<Profile, string>>>({});
   let settings = $state<Record<string, PublicSettingValue>>({});
   let secretRefs = $state<Record<string, string>>({});
-  let invalidNumberKeys = $state<string[]>([]);
   let submitting = $state(false);
   let result = $state<ConfigureInstalledWorkloadAccepted | null>(null);
   let failure = $state<string | null>(null);
@@ -53,6 +73,28 @@
     useCase?.workloads.find((entry) => entry.workload_ref === workloadRef),
   );
   const backHref = "/services?tab=use-cases";
+
+  // The same question creation asks. The answer stays in the address, so
+  // looking at an existing installation, or signing in, returns to it here.
+  /** What the route reads its application from; signing in returns to it. */
+  const WORKLOAD_PARAM = "workload";
+  let answer = $state<ExistingHomeAssistantAnswer>(
+    parseExistingAnswer(addressParam(ANSWER_PARAM)),
+  );
+  let asking = $state(false);
+  let choiceHost = $state<HTMLElement>();
+  const smartHome = $derived(
+    view?.use_cases.find((entry) => entry.id === SMART_HOME),
+  );
+  function answerWith(next: ExistingHomeAssistantAnswer) {
+    answer = next;
+    keepInAddress(ANSWER_PARAM, next);
+  }
+  async function openChoice() {
+    asking = true;
+    await tick();
+    choiceHost?.querySelector<HTMLElement>('input[type="radio"]')?.focus();
+  }
   const request = $derived.by((): ConfigureInstalledWorkloadRequest | null => {
     if (!view?.expected_spec_hash || !workload) return null;
     const changed: ConfigureInstalledWorkloadRequest = {
@@ -81,6 +123,13 @@
         changedSettings[field.key] = value;
     }
     if (Object.keys(changedSettings).length) changed.settings = changedSettings;
+    // The field said what it opens up when the person turned it on.
+    if (
+      workload.settings.some(
+        (field) => field.widens && changedSettings[field.key] === true,
+      )
+    )
+      changed.owner_approved = true;
     const changedRefs: Record<string, string> = {};
     for (const field of workload.secret_refs) {
       const value = secretRefs[field.key];
@@ -102,6 +151,14 @@
     workload?.settings.filter((field) =>
       ["string", "number", "boolean"].includes(field.type),
     ) ?? [],
+  );
+  // A value the person left alone never blocks the form, only a changed one.
+  const invalid = $derived(
+    editableSettings.some(
+      (field) =>
+        !Object.is(settings[field.key], field.current) &&
+        settingProblem(field, settings[field.key]) !== undefined,
+    ),
   );
   const hasFields = $derived(
     Boolean(
@@ -135,7 +192,6 @@
         field.current ? [[field.key, field.current]] : [],
       ),
     );
-    invalidNumberKeys = [];
     failure = null;
     failureDetails = null;
     unfinished = false;
@@ -153,15 +209,18 @@
     controller = attempt;
     loading = true;
     loadFailed = false;
+    forbidden = null;
     try {
       const next = await getUseCaseConfiguration(stackId, attempt.signal);
       if (attempt.signal.aborted) return;
+      await recheckPageAccount();
+      if (attempt.signal.aborted) return;
+      const requestedWorkload = workloadRef || preferredWorkload;
       if (
-        preferredWorkload &&
-        !workloadRef &&
+        requestedWorkload &&
         !next.use_cases.some((entry) =>
           entry.workloads.some(
-            (member) => member.workload_ref === preferredWorkload,
+            (member) => member.workload_ref === requestedWorkload,
           ),
         )
       ) {
@@ -169,21 +228,34 @@
       }
       const preferred = next.use_cases.find((entry) =>
         entry.workloads.some(
-          (member) =>
-            member.workload_ref === (workloadRef || preferredWorkload),
+          (member) => member.workload_ref === requestedWorkload,
         ),
       );
-      const first = preferred ?? next.use_cases[0];
+      // A kept answer about Home Assistant belongs to Smart Home, wherever that
+      // stands in the list; a named application still comes first.
+      const answered = answer
+        ? next.use_cases.find((entry) => entry.id === SMART_HOME)
+        : undefined;
+      const first = preferred ?? answered ?? next.use_cases[0];
       const member =
         first?.workloads.find(
-          (entry) => entry.workload_ref === (workloadRef || preferredWorkload),
+          (entry) => entry.workload_ref === requestedWorkload,
         ) ?? first?.workloads[0];
       view = next;
       useCaseId = first?.id ?? "";
       workloadRef = member?.workload_ref ?? "";
       result = null;
-    } catch {
-      if (!attempt.signal.aborted) loadFailed = true;
+    } catch (cause) {
+      if (attempt.signal.aborted) return;
+      view = null;
+      const problem = parseApiError(cause);
+      if (problem.isForbidden || problem.isNotFound) {
+        await recheckPageAccount().catch(() => {});
+        if (attempt.signal.aborted) return;
+      }
+      if (problem.isForbidden)
+        forbidden = homeChangeRefusalText(cause) ?? tr("configure.refused");
+      else loadFailed = true;
     } finally {
       if (!attempt.signal.aborted) loading = false;
     }
@@ -194,28 +266,20 @@
     workloadRef =
       view?.use_cases.find((entry) => entry.id === id)?.workloads[0]
         ?.workload_ref ?? "";
+    keepInAddress(WORKLOAD_PARAM, workloadRef);
   }
 
-  function numberChanged(key: string, input: HTMLInputElement) {
-    const invalid = input.value === "" || !Number.isFinite(input.valueAsNumber);
-    invalidNumberKeys = invalid
-      ? [...new Set([...invalidNumberKeys, key])]
-      : invalidNumberKeys.filter((existing) => existing !== key);
-    if (invalid) delete settings[key];
-    else settings[key] = input.valueAsNumber;
+  function chooseWorkload(ref: string) {
+    workloadRef = ref;
+    keepInAddress(WORKLOAD_PARAM, ref);
   }
-
-  const scalarLabel = (value: PublicSettingValue) =>
-    typeof value === "boolean"
-      ? tr(value ? "switch.on" : "switch.off")
-      : String(value);
 
   async function apply() {
     if (
       !request ||
       !workload?.eligible ||
       !hasChanges ||
-      invalidNumberKeys.length > 0 ||
+      invalid ||
       submitting ||
       stale
     )
@@ -270,6 +334,36 @@
   }
 </script>
 
+{#snippet existingChoice()}
+  {#if smartHome || answer || asking}
+    <div bind:this={choiceHost} class="rounded-xl border border-border p-5">
+      <ExistingHomeAssistantChoice
+        selected={answer}
+        onSelect={answerWith}
+        context={{
+          from: "configure",
+          stack: stackId,
+          workload: workload?.workload_ref,
+        }}
+        newNote={tr(
+          smartHome
+            ? "ui.existingHomeAssistant.choice.installed"
+            : "ui.existingHomeAssistant.choice.add",
+        )}
+        newHref={smartHome ? undefined : addSmartHomeHref(stackId)}
+        disabled={submitting}
+      />
+    </div>
+  {:else}
+    <Button
+      variant="ghost"
+      onclick={() => void openChoice()}
+      testId="configure-ask-existing"
+      >{tr("ui.existingHomeAssistant.choice.title")}</Button
+    >
+  {/if}
+{/snippet}
+
 <section
   class="mx-auto w-full max-w-4xl space-y-6 p-6 md:p-8"
   data-testid="configure-use-case-page"
@@ -278,7 +372,9 @@
   <a
     href={backHref}
     class="inline-flex items-center gap-2 text-sm text-primary hover:underline"
-    ><ArrowLeft size={16} aria-hidden="true" />{tr("configure.back")}</a
+    ><ArrowLeft size={16} class="rtl:rotate-180" aria-hidden="true" />{tr(
+      "configure.back",
+    )}</a
   >
   <header class="space-y-2">
     <h1 class="text-2xl font-semibold tracking-tight text-foreground">
@@ -292,6 +388,12 @@
     <HomeChangeNote />
   {:else if loading}
     <LoadingNote label={tr("common.loading")} />
+  {:else if forbidden}
+    <ErrorCallout
+      tone="info"
+      message={forbidden}
+      testId="configure-forbidden"
+    />
   {:else if loadFailed}
     <ErrorCallout
       message={tr("configure.loadFailed")}
@@ -305,13 +407,14 @@
     >
       {tr("configure.empty")}
     </p>
+    {@render existingChoice()}
   {:else if result}
     <section
       class="space-y-4 rounded-xl border border-border bg-card p-5"
       data-testid="configure-result"
       data-run-id={result.run_id}
     >
-      <h2 class="font-semibold text-foreground">
+      <h2 class="text-lg font-semibold text-foreground">
         {useCase?.name} · {workloadRef}
       </h2>
       <p class="text-sm text-muted-foreground">{tr("configure.accepted")}</p>
@@ -348,17 +451,21 @@
             <span class="block">{tr("configure.workload")}</span>
             <select
               class="w-full rounded-lg border border-border bg-background px-3 py-2"
-              bind:value={workloadRef}
+              value={workloadRef}
+              onchange={(event) => chooseWorkload(event.currentTarget.value)}
               data-testid="configure-workload"
             >
               {#each useCase.workloads as member (member.workload_ref)}<option
                   value={member.workload_ref}
-                  >{member.workload_ref} · {member.alternative}</option
+                  >{appName(member.workload_ref, useCase.id)} · {productName(
+                    member.alternative,
+                  )}</option
                 >{/each}
             </select>
           </label>
         {/if}
       </fieldset>
+      {#if useCaseId === SMART_HOME}{@render existingChoice()}{/if}
       {#if workload}
         {#if !workload.eligible}
           <ErrorCallout
@@ -373,7 +480,7 @@
             class="text-sm text-muted-foreground"
             data-testid="configure-no-fields"
           >
-            {tr("configure.noFields")}
+            {noSettingsReason(workload)}
           </p>
         {:else}
           <fieldset
@@ -419,75 +526,18 @@
               >
                 <h2
                   id="configure-settings-title"
-                  class="font-semibold text-foreground"
+                  class="text-lg font-semibold text-foreground"
                 >
                   {tr("configure.settings")}
                 </h2>
                 {#each editableSettings as field (field.key)}
-                  <label
-                    class="block space-y-1.5 text-sm font-medium text-foreground"
-                  >
-                    <span class="block">{field.label || field.key}</span>
-                    {#if field.options?.length}
-                      <select
-                        class="w-full rounded-lg border border-border bg-background px-3 py-2"
-                        value={field.options.findIndex((option) =>
-                          Object.is(option, settings[field.key]),
-                        )}
-                        onchange={(event) => {
-                          const value =
-                            field.options?.[Number(event.currentTarget.value)];
-                          if (value !== undefined) settings[field.key] = value;
-                          else if (field.current !== undefined)
-                            settings[field.key] = field.current;
-                          else delete settings[field.key];
-                        }}
-                        data-testid={`configure-setting-${field.key}`}
-                      >
-                        <option value="-1" disabled
-                          >{tr("configure.keep")}</option
-                        >
-                        {#each field.options as option, index (index)}<option
-                            value={index}>{scalarLabel(option)}</option
-                          >{/each}
-                      </select>
-                    {:else if field.type === "boolean"}
-                      <input
-                        type="checkbox"
-                        checked={settings[field.key] === true}
-                        onchange={(event) => {
-                          settings[field.key] = event.currentTarget.checked;
-                        }}
-                        data-testid={`configure-setting-${field.key}`}
-                      />
-                    {:else if field.type === "number"}
-                      <input
-                        type="number"
-                        step="any"
-                        required={invalidNumberKeys.includes(field.key)}
-                        aria-invalid={invalidNumberKeys.includes(field.key)}
-                        class="w-full rounded-lg border border-border bg-background px-3 py-2"
-                        value={settings[field.key] ?? ""}
-                        oninput={(event) =>
-                          numberChanged(field.key, event.currentTarget)}
-                        data-testid={`configure-setting-${field.key}`}
-                      />
-                      {#if invalidNumberKeys.includes(field.key)}<span
-                          class="block text-sm text-destructive"
-                          role="status">{tr("configure.invalidNumber")}</span
-                        >{/if}
-                    {:else}
-                      <input
-                        type="text"
-                        class="w-full rounded-lg border border-border bg-background px-3 py-2"
-                        value={settings[field.key] ?? ""}
-                        oninput={(event) => {
-                          settings[field.key] = event.currentTarget.value;
-                        }}
-                        data-testid={`configure-setting-${field.key}`}
-                      />
-                    {/if}
-                  </label>
+                  <UseCaseSettingField
+                    {field}
+                    value={settings[field.key]}
+                    onchange={(next) => {
+                      settings[field.key] = next;
+                    }}
+                  />
                 {/each}
               </section>
             {/if}
@@ -498,7 +548,7 @@
               >
                 <h2
                   id="configure-secrets-title"
-                  class="font-semibold text-foreground"
+                  class="text-lg font-semibold text-foreground"
                 >
                   {tr("configure.secrets")}
                 </h2>
@@ -529,7 +579,10 @@
             {/if}
           </fieldset>
         {/if}
-        <p class="text-sm text-muted-foreground">{tr("configure.retain")}</p>
+        <p class="max-w-prose text-sm text-muted-foreground">
+          {tr("configure.retain")}
+          {#if editableSettings.length}{tr("configure.restart")}{/if}
+        </p>
         {#if refused}<ErrorCallout
             tone="info"
             {...refused}
@@ -554,7 +607,7 @@
             type="submit"
             variant="primary"
             disabled={!hasChanges ||
-              invalidNumberKeys.length > 0 ||
+              invalid ||
               !workload.eligible ||
               submitting ||
               stale}
@@ -569,5 +622,6 @@
         </div>
       {/if}
     </form>
+    {#if !smartHome}{@render existingChoice()}{/if}
   {/if}
 </section>

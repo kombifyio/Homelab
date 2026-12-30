@@ -83,6 +83,26 @@ const DASHBOARD_SURFACES: readonly DashboardSurface[] = [
   "kombify-native",
 ];
 
+/** Only existing app, module and toggle decisions used to restore a
+ * card. Never copy free text, credentials, permissions or setup wishes. */
+export function storedSetup(homelab: HomelabSummary | null | undefined) {
+  const wizard = record(homelab?.intent.wizard);
+  const settings = decisions(wizard?.use_case_settings, (value) =>
+    typeof value === "boolean" || typeof value === "string" ? value : undefined);
+  const capabilities = decisions(wizard?.use_case_capabilities, (value) =>
+    typeof value === "string" ? value : undefined);
+  const narrow = <T>(source: Record<string, Record<string, T>>, keys: Record<string, string[]>) =>
+    Object.fromEntries(Object.entries(keys).map(([goal, ids]) => [
+      goal, Object.fromEntries(Object.entries(source[goal] ?? {}).filter(([id]) => ids.includes(id))),
+    ]));
+  return {
+    settings: narrow(settings, { files: ["backend", "paperless", "office-editing"], mail: ["backend"], dev: ["backend", "workbench-host"] }),
+    capabilities: narrow(capabilities, { files: ["storage", "office", "archive"], mail: ["node-role"], dev: ["git", "agent-orchestrator", "agent-harness"] }),
+  };
+}
+
+export type SavedSetup = ReturnType<typeof storedSetup>;
+
 /** Where the homelab is managed, as saved with its last run. */
 export function storedDashboardSurface(
   homelab: HomelabSummary | null | undefined,

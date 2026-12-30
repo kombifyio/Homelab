@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 //go:embed delivery_forward_manifest.json
@@ -36,18 +37,37 @@ func DeliveryForwardBatch() ([]ForwardMigrationArtifact, error) {
 // DeliveryForwardDatabaseHost is the host of the active declared target
 // (database_target); the Delivery adapter admits only its fixed pairs.
 func DeliveryForwardDatabaseHost() (string, error) {
+	host, _, err := DeliveryForwardTarget()
+	return host, err
+}
+
+// DeliveryForwardTarget binds the active host and migration resource together.
+func DeliveryForwardTarget() (string, string, error) {
 	var manifest struct {
 		Target  string `json:"database_target"`
 		Targets map[string]struct {
 			Hostname string `json:"hostname"`
+			Resource string `json:"provider_resource"`
 		} `json:"database_targets"`
 	}
 	if err := json.Unmarshal(deliveryForwardManifest, &manifest); err != nil {
-		return "", err
+		return "", "", err
 	}
-	host := manifest.Targets[manifest.Target].Hostname
-	if host == "" {
-		return "", errors.New("delivery database host is unbound")
+	target := manifest.Targets[manifest.Target]
+	provider, resource, _ := strings.Cut(target.Resource, ":")
+	host := strings.ToLower(target.Hostname)
+	if resource != "" && ((provider == "clickhouse-postgres" && strings.HasSuffix(host, ".pg.clickhouse.cloud")) ||
+		(provider == "planetscale-postgres" && strings.HasSuffix(host, ".pg.psdb.cloud"))) {
+		return target.Hostname, target.Resource, nil
 	}
-	return host, nil
+	return "", "", errors.New("delivery database provider is unbound")
+}
+
+// StagingDeliveryTarget reads the same embedded binding as runtime attestation.
+func StagingDeliveryTarget() (string, string) {
+	var binding struct{ Host, Identity string }
+	if json.Unmarshal(stagingBindingJSON, &binding) != nil {
+		return "", ""
+	}
+	return binding.Host, binding.Identity
 }

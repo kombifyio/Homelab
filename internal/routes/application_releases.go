@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -107,8 +108,8 @@ func ApplicationChange(image, from, to string) appreleases.Change {
 
 // applyApplicationReleases adds the feed facts to a managed service's version.
 // A pending StackKits release stays the update (`stackkit_upgrade`); the
-// application facts then only add advisories, the security fix and, when no
-// image tag or label measured it, the application's installed version.
+// application's measured version and its source stay separate. A verified
+// digest resolves a moving tag even if a base image supplied a label.
 // A home whose installed StackKits release cannot carry out an application
 // update (homeRunsUpdates) is told the newer version and the reason, and is
 // offered nothing it could start, a security fix included.
@@ -127,7 +128,12 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 			qualification.Arch = firstNonEmptyString(stringFromAnyMap(host, "arch"), qualification.Arch)
 		}
 	}
-	evaluation := applicationReleases().EvaluateWithQualification(image, label, qualification)
+	// Some inventory rows carry the measured digest separately.
+	if version.ImageDigest != "" && !strings.Contains(image, "@") {
+		image += "@" + version.ImageDigest
+	}
+	snapshot := applicationReleases()
+	evaluation := snapshot.EvaluateWithQualification(image, label, qualification)
 	if !evaluation.Matched {
 		return
 	}
@@ -136,22 +142,41 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	if evaluation.EvidenceStatus != appreleases.EvidenceVerified {
 		if version.UpdateMode != updateModeStackKitUpgrade {
 			version.ReasonCode = evaluation.ReasonCode
+			if evaluation.SharedRepository {
+				version.ReasonCode = reasonApplicationUseCaseUnresolved
+			}
 		}
 		return
 	}
 	facts.UpdateSetting = nodeUpdateSetting(ctx, service.TenantID, server)
 	facts.Advisories = evaluation.Advisories
-	if homeRunsUpdates {
+	// Core components and independent watches retain advisories and the
+	// latest observed version. Both selectable versions and security fixes
+	// require a single resolved app in the pinned catalog. Stacked apps
+	// use their own update mechanism.
+	addressable := true
+	if len(evaluation.Newer) > 0 && ownApplicationNameOf(service) == "" {
+		slugs, _ := applicationCatalogNamesIn(snapshot, image)
+		addressable = len(slugs) == 1
+	}
+	if homeRunsUpdates && addressable {
 		facts.NewerVersions, facts.SecurityFix = evaluation.Newer, evaluation.SecurityFix
 	}
+	// Keep the measurement's original source unless only the feed digest
+	// identifies it or resolves a moving tag.
+	source := versionSourceImageDigest
+	if measured, original, _ := appcatalog.CurrentVersion(image, label); measured == evaluation.Installed && !appcatalog.ParseImage(image).MajorAlias() {
+		source = original
+	}
 	if version.UpdateMode == updateModeStackKitUpgrade {
-		if version.applicationCurrent == "" {
-			version.applicationCurrent, version.applicationSource = evaluation.Installed, versionSourceImageDigest
-		}
+		version.applicationCurrent, version.applicationSource = evaluation.Installed, source
 		return
 	}
-	if version.Current == "" {
-		version.Current, version.Source = evaluation.Installed, versionSourceImageDigest
+	version.Current, version.Source = evaluation.Installed, source
+	if evaluation.SharedRepository {
+		version.Latest, version.UpdateAvailable, version.UpdateMode = "", false, updateModeUnavailable
+		version.ReasonCode = reasonApplicationUseCaseUnresolved
+		return
 	}
 	offer := evaluation.BestOffer()
 	switch {
@@ -160,6 +185,10 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 		// installed version as the latest one.
 		version.Latest, version.UpdateAvailable, version.UpdateMode = version.Current, false, updateModeUnavailable
 		version.ReasonCode = ""
+	case !addressable:
+		version.Latest, version.UpdateAvailable, version.UpdateMode = offer.Version, false, updateModeUnavailable
+		version.ReasonCode = reasonApplicationUseCaseUnresolved
+		return
 	case !homeRunsUpdates:
 		version.Latest, version.UpdateAvailable, version.UpdateMode = offer.Version, false, updateModeUnavailable
 		version.ReasonCode = reasonApplicationUpdateReleaseTooOld

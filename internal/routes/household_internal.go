@@ -72,8 +72,6 @@ func RegisterHouseholdInternalRoutes(r *httpx.Router, cfg HouseholdRouteConfig) 
 	r.GET(householdHomeGraphPath, h.homeGraphGet)
 	r.POST(householdHomeGraphAdoptionPath, h.homeGraphAdoptionStart)
 	r.GET(householdHomeGraphAdoptionPath, h.homeGraphAdoptionGet)
-	r.POST(householdHomeGraphLoxoneImportPath, h.homeGraphLoxoneImportStart)
-	r.GET(householdHomeGraphLoxoneImportPath, h.homeGraphLoxoneImportGet)
 }
 
 // serve verifies the Cloud service token and its scope before any body is read,
@@ -131,9 +129,10 @@ func onBehalfOf(caller *servicecall.Caller) (sub, org string) {
 }
 
 type householdProjectionBody struct {
-	OwnerSubject       string `json:"owner_subject"`
-	ProjectionRevision string `json:"projection_revision"`
-	Member             struct {
+	ApproveExpiredReissue bool   `json:"approve_expired_reissue,omitempty"`
+	OwnerSubject          string `json:"owner_subject"`
+	ProjectionRevision    string `json:"projection_revision"`
+	Member                struct {
 		Subject     string `json:"subject"`
 		Email       string `json:"email"`
 		DisplayName string `json:"display_name"`
@@ -171,8 +170,8 @@ func (h householdHandlers) projection(e *httpx.Event) error {
 			}
 			apps = household.AppGrant{Set: true, Apps: parsed}
 		}
-		if body.Action == household.ActionRemove && body.Member.NodeApps != nil {
-			_ = householdSurface.deny(e, http.StatusBadRequest, "projection_invalid", false, "A removal carries no node_apps.")
+		if body.Action == household.ActionRemove && (body.Member.NodeApps != nil || body.ApproveExpiredReissue) {
+			_ = householdSurface.deny(e, http.StatusBadRequest, "projection_invalid", false, "A removal carries no app grants or invitation approval.")
 			return
 		}
 		// The projection runs on behalf of the person who acts: the owner who
@@ -199,7 +198,8 @@ func (h householdHandlers) projection(e *httpx.Event) error {
 		started := time.Now()
 		result, err := h.svc.Project(projectCtx, household.ProjectionRequest{
 			HintTenant: org, OwnerSubject: body.OwnerSubject, Action: body.Action, Apps: apps, Revision: revision,
-			Member: household.Member{Subject: body.Member.Subject, Email: body.Member.Email, DisplayName: body.Member.DisplayName},
+			ApproveExpiredReissue: body.ApproveExpiredReissue,
+			Member:                household.Member{Subject: body.Member.Subject, Email: body.Member.Email, DisplayName: body.Member.DisplayName},
 		})
 		logger.Default().Info("household_projection_outcome",
 			"request_id", e.Request.Header.Get("X-Request-ID"), "action", string(body.Action),

@@ -236,6 +236,89 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 	return httpx.Success(e, status, response)
 }
 
+type detachDomainRequest struct {
+	StackID          string `json:"stack_id"`
+	Domain           string `json:"domain"`
+	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
+	EnsureRollout    *bool  `json:"ensure_rollout,omitempty"`
+}
+
+// detachDomainFromStack handles POST /api/internal/stacks/domain-detach.
+func (h crudRouteHandlers) detachDomainFromStack(e *httpx.Event) error {
+	claims, ok := verifyCloudServiceToken(e)
+	if !ok {
+		return nil
+	}
+	var req detachDomainRequest
+	if bindErr := e.BindBody(&req); bindErr != nil {
+		return httpx.BadRequest(e, "Invalid request body")
+	}
+	tenant := claims.OrgID
+	if tenant == "" {
+		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeBadRequest,
+			"Tenant (org_id) is required to detach a domain",
+			map[string]any{detailsKeyReasonCode: "tenant_unresolved"})
+	}
+	if strings.TrimSpace(req.StackID) == "" || strings.TrimSpace(req.Domain) == "" {
+		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation,
+			"stack_id and domain are required to detach an additional domain",
+			map[string]any{detailsKeyReasonCode: "routing_validation_failed"})
+	}
+	expectedRevision, err := parseRoutingIfMatch(e.Request.Header.Get("If-Match"))
+	if err != nil {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, err.Error(),
+			map[string]any{detailsKeyReasonCode: "invalid_if_match"})
+	}
+	if req.ExpectedRevision != nil {
+		if expectedRevision != nil && *expectedRevision != *req.ExpectedRevision {
+			return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest,
+				"If-Match and expected_revision must identify the same routing revision",
+				map[string]any{detailsKeyReasonCode: "routing_revision_mismatch"})
+		}
+		expectedRevision = req.ExpectedRevision
+	}
+	ensureRollout := true
+	if req.EnsureRollout != nil {
+		ensureRollout = *req.EnsureRollout
+	}
+	view, err := h.routingService().RemoveAdditionalDomain(e.Request.Context(), stackrouting.Principal{
+		TenantID: tenant, OwnerSubjectID: claims.Subject,
+	}, strings.TrimSpace(req.StackID), stackrouting.RemoveAdditionalDomainInput{
+		Domain:        strings.TrimSpace(req.Domain),
+		EnsureRollout: ensureRollout,
+	}, stackrouting.MutationOptions{
+		IdempotencyKey:   e.Request.Header.Get("Idempotency-Key"),
+		ExpectedRevision: expectedRevision,
+	})
+	if err != nil {
+		return writeRoutingError(e, err)
+	}
+	writeRoutingHeaders(e, view.Desired.Revision)
+	status := http.StatusOK
+	if ensureRollout && view.Rollout.Status == stackrouting.RolloutPending {
+		status = http.StatusAccepted
+	}
+	response := map[string]any{
+		"detachId":             view.Rollout.JobID,
+		routingStatusKey:       view.Rollout.Status,
+		specResponseStackIDKey: view.Desired.StackID,
+		routingServerIDKey:     view.Desired.ServerID,
+		routingLeaseIDKey:      view.Desired.LeaseID,
+		"domain":               view.Desired.Domain,
+		"revision":             view.Desired.Revision,
+		"applied":              view.Observed.Applied,
+		detailsKeyReasonCode:   view.Rollout.ReasonCode,
+		"routing":              view,
+	}
+	if additional := view.Desired.AdditionalDomainNames(); len(additional) > 0 {
+		response["additional_domains"] = additional
+	}
+	if removed := view.Desired.RemovedAdditionalDomainNames(); len(removed) > 0 {
+		response["removed_additional_domains"] = removed
+	}
+	return httpx.Success(e, status, response)
+}
+
 // stackDomainTarget handles GET /api/internal/stacks/domain-target?domain=.
 //
 // It names the owner's home for a domain: the exact stack, server and lease that

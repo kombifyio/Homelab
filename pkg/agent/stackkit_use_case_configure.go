@@ -53,8 +53,8 @@ func stackKitUseCaseConfigureArgs(workDir string, command *agentpb.StackKitComma
 	return args, files, nil
 }
 
-func attachUseCaseConfigureCandidate(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, tempFiles []string) error {
-	if err := attachStackKitIntentCandidate(result, tempFiles, ".homelab-configure-"); err != nil {
+func attachUseCaseConfigureCandidate(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, native []byte, tempFiles []string) error {
+	if err := attachStackKitIntentCandidate(result, native, tempFiles, ".homelab-configure-"); err != nil {
 		return err
 	}
 	_, err := stackkitcommand.ParseUseCaseConfigurationEvidence(command, result)

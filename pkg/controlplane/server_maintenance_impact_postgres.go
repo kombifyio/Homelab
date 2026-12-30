@@ -80,7 +80,7 @@ func serverMaintenanceImpactTx(ctx context.Context, tx *sql.Tx, tenantID, server
 	if err := decodeObject(snapshotJSON, &snapshot); err != nil {
 		return nil, err
 	}
-	complete = complete && maintenanceDiscoveryComplete(snapshot)
+	complete = complete && InventoryDiscoveryComplete(snapshot)
 	if err != nil && !errors.Is(err, ErrInventoryProjectionPending) {
 		return nil, err
 	}

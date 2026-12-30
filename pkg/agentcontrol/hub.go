@@ -38,6 +38,9 @@ var (
 	// the worker's identity is not bound for mutating work (observe-only legacy
 	// bearer, upgrade_pending, or revoked).
 	ErrAgentObserveOnly = errors.New("agent control command was withheld because the worker identity is not bound for mutating work")
+	// ErrApprovalEnded reports a queued command whose approval was taken back or
+	// replaced before its server fetched it.
+	ErrApprovalEnded = errors.New("the approval of this command ended before its server fetched it")
 	// ErrCommandExists reports a durable command whose command_id was sent
 	// before: nothing new was queued. A caller with a deterministic id reads
 	// it as "already sent".
@@ -57,6 +60,7 @@ const (
 	cancelledBeforeDispatchPrefix = "cancelled_before_dispatch: "
 	withheldByMutatingFenceMarker = "withheld_by_mutating_fence: "
 	withheldObserveOnlyMarker     = "withheld_observe_only: "
+	approvalEndedMarker           = "approval_ended: "
 )
 
 // MissingCapabilityError refuses a command to an agent that does not
@@ -101,6 +105,8 @@ type Hub struct {
 	needsOperatorAfter time.Duration
 	// settled is told of a command that ended without a result (OnSettled).
 	settled func(ctx context.Context, tenantID, commandID string, command *agentpb.StackKitCommand, reason string)
+	// admitHandOut reads the approval behind a queued command (AdmitHandOut).
+	admitHandOut func(ctx context.Context, tenantID, agentID, commandID string) (ConfirmHandOut, error)
 	// fenceChecker decides an ExecutionFence on the memory path.
 	fenceChecker FenceChecker
 }
@@ -127,6 +133,26 @@ func (h *Hub) OnSettled(observe func(ctx context.Context, tenantID, commandID st
 	h.mu.Unlock()
 }
 
+// ConfirmHandOut locks, inside the dispatch transaction, everything the
+// approval was read from and reports whether it is still what was read. It must
+// not wait for another transaction: false or an error means read again. What
+// takes the approval back is then committed either before the hand-out, which it
+// stops, or after it.
+type ConfirmHandOut func(ctx context.Context, tx *sql.Tx) (bool, error)
+
+// AdmitHandOut installs what reads the approval behind a command that acts on a
+// container, right before a server receives it: the command can have waited in
+// the queue since it was sent. ErrApprovalEnded ends the command; any other
+// error leaves it queued. Without it no such command is handed out.
+func (h *Hub) AdmitHandOut(admit func(ctx context.Context, tenantID, agentID, commandID string) (ConfirmHandOut, error)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.admitHandOut = admit
+	h.mu.Unlock()
+}
+
 // SendStackKitCommand implements the jobs.StackKitCommandSender seam.
 func (h *Hub) SendStackKitCommand(ctx context.Context, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
 	if h != nil && h.db != nil {
@@ -147,6 +173,9 @@ func (h *Hub) SendStackKitCommandForTenant(ctx context.Context, tenantID, agentI
 func (h *Hub) sendInMemory(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
 	if command.GetReleaseObservation() != nil || command.GetUpdateInspection() != nil || command.GetAutomaticPolicyAuthorized() {
 		return nil, fmt.Errorf("%w: automatic updates and observations require the durable tenant Hub", ErrCommandCancelledBeforeDispatch)
+	}
+	if requiresHandOutApproval(command) {
+		return nil, fmt.Errorf("%w: container control actions require the durable tenant Hub", ErrCommandCancelledBeforeDispatch)
 	}
 	if h == nil {
 		return nil, fmt.Errorf("typed HTTPS StackKits command path is not initialized")
@@ -220,6 +249,16 @@ func (h *Hub) pollInMemory(ctx context.Context, agentID string, capabilities []s
 		h.mu.Lock()
 		for _, entry := range h.pending[agentID] {
 			if entry.dispatched || (observeOnly && stackkitcommand.IsMutatingCommand(entry.command)) {
+				continue
+			}
+			if requiresHandOutApproval(entry.command) {
+				// Container control actions require transactional hand-out
+				// approval and must never forward through the in-memory Hub.
+				entry.dispatched = true
+				select {
+				case entry.outcome <- commandOutcome{err: fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, ErrApprovalEnded)}:
+				default:
+				}
 				continue
 			}
 			for _, capability := range stackkitcommand.RequiredAgentCapabilities(entry.command) {
@@ -428,8 +467,8 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 			return nil, err
 		}
 	}
-	if observationID, guarded := ctx.Value(unchangedSinceKey{}).(string); guarded {
-		activity, err := hostActivitySinceTx(ctx, tx, tenantID, agentID, observationID)
+	if observation, guarded := ctx.Value(unchangedSinceKey{}).(HostObservation); guarded {
+		activity, err := hostActivitySinceTx(ctx, tx, tenantID, agentID, observation)
 		if err == nil && activity.Changing {
 			err = ErrHostChangedSinceObservation
 		}
@@ -471,10 +510,13 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 	}
 	// The hand-out goes by created_at. The time of the insert, not of the
 	// transaction's start, keeps the order in which changes took the lock.
+	// Retention counts from the settlement when that came after the authority:
+	// a person may settle an unknown outcome days later, and whoever waits for
+	// it still has to read the decision.
 	result, err := tx.ExecContext(ctx, `
 		WITH cleanup AS (
 			DELETE FROM typed_agent_commands
-			WHERE tenant_id = $2 AND command_family = 'stackkit' AND state IN ('completed', 'failed') AND expires_at < now() - make_interval(secs => $6)
+			WHERE tenant_id = $2 AND command_family = 'stackkit' AND state IN ('completed', 'failed') AND GREATEST(expires_at, completed_at) < now() - make_interval(secs => $6)
 		)
 		INSERT INTO typed_agent_commands (command_id, tenant_id, agent_id, command_json, created_at, expires_at, ril_proof_ciphertext, ril_proof_expires_at)
         VALUES ($1, $2, $3, $4::jsonb, clock_timestamp(), LEAST(now() + make_interval(secs => $5), CASE WHEN $8 = 0 THEN NULL ELSE to_timestamp($8) END, $9::timestamptz), $7, CASE WHEN $8 = 0 THEN NULL ELSE to_timestamp($8) END)
@@ -558,11 +600,18 @@ type CommandInspection struct {
 	Result *agentpb.StackKitResult
 	// Error is the stored error text of a failed command.
 	Error string
-	// Command is the command as it was enqueued.
+	// Command is the command as it was enqueued, AgentID its addressee.
 	Command *agentpb.StackKitCommand
+	AgentID string
+	// Revision is the last committed revision, zero while there is none.
+	// RevisionState and Resolution are what it reported, and SettledByOperator
+	// says that a person committed it instead of the Guard.
+	Revision                  int64
+	RevisionState, Resolution string
+	SettledByOperator         bool
 	// CreatedAt and ExpiresAt bound the command's authority; DispatchedAt is
-	// zero until an agent received it.
-	CreatedAt, ExpiresAt, DispatchedAt time.Time
+	// zero until an agent received it, CompletedAt until the command ended.
+	CreatedAt, ExpiresAt, DispatchedAt, CompletedAt time.Time
 	// Mutating is the row's fence flag: true while a command that may change
 	// its host is dispatched or its outcome is unknown, false while it is
 	// queued and after a terminal outcome.
@@ -594,13 +643,17 @@ func (h *Hub) InspectStackKitCommandForTenant(ctx context.Context, tenantID, com
 		commandPayload []byte
 		commandError   sql.NullString
 		dispatchedAt   sql.NullTime
+		completedAt    sql.NullTime
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT state, result_json, error, command_json, created_at, expires_at, dispatched_at, mutating
-		FROM typed_agent_commands
-		WHERE tenant_id = $1 AND command_id = $2 AND command_family = 'stackkit'
+		SELECT c.state, c.result_json, c.error, c.command_json, c.created_at, c.expires_at, c.dispatched_at, c.completed_at, c.mutating,
+		       c.agent_id, COALESCE(r.revision, 0), COALESCE(r.state, ''), COALESCE(r.resolution, ''), COALESCE(r.actor_kind = 'operator', false)
+		FROM typed_agent_commands c
+		LEFT JOIN typed_agent_command_revisions r ON r.command_id = c.command_id AND r.revision = c.result_revision
+		WHERE c.tenant_id = $1 AND c.command_id = $2 AND c.command_family = 'stackkit'
 	`, tenantID, commandID).Scan(&inspection.State, &resultPayload, &commandError, &commandPayload,
-		&inspection.CreatedAt, &inspection.ExpiresAt, &dispatchedAt, &inspection.Mutating)
+		&inspection.CreatedAt, &inspection.ExpiresAt, &dispatchedAt, &completedAt, &inspection.Mutating,
+		&inspection.AgentID, &inspection.Revision, &inspection.RevisionState, &inspection.Resolution, &inspection.SettledByOperator)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CommandInspection{}, nil
 	}
@@ -611,6 +664,9 @@ func (h *Hub) InspectStackKitCommandForTenant(ctx context.Context, tenantID, com
 	inspection.Error = commandError.String
 	if dispatchedAt.Valid {
 		inspection.DispatchedAt = dispatchedAt.Time
+	}
+	if completedAt.Valid {
+		inspection.CompletedAt = completedAt.Time
 	}
 	if err := inspection.decode(commandID, commandPayload, resultPayload); err != nil {
 		return CommandInspection{}, err
@@ -900,6 +956,9 @@ func decodeCancelledBeforeDispatch(rest string) error {
 	}
 	if detail, ok := strings.CutPrefix(rest, withheldObserveOnlyMarker); ok {
 		return fmt.Errorf("%w: %w: %s", ErrCommandCancelledBeforeDispatch, ErrAgentObserveOnly, detail)
+	}
+	if _, ok := strings.CutPrefix(rest, approvalEndedMarker); ok {
+		return fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, ErrApprovalEnded)
 	}
 	return fmt.Errorf("%w: %s", ErrCommandCancelledBeforeDispatch, rest)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/denial"
+	"github.com/kombifyio/homelab/internal/rilactionexecution"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -20,6 +22,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/incidents"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 )
 
@@ -49,11 +52,31 @@ type GovernedActionRouteConfig struct {
 	// other one; nil knows none.
 	HomeUpdates homeUpdatesWithoutPlan
 	Now         func() time.Time
+	// ChannelUnsupported: see ServiceActionCards.ChannelUnsupported.
+	ChannelUnsupported bool
 	// Background turns the request's context into Homelab system work, so
 	// an executor-bound execution outlives a cancelled request (an update runs
 	// up to its rollback budget) instead of recording a false failure while
 	// the node completes it.
 	Background func(context.Context) context.Context
+	// Incidents tracks deduplicated adopted-HA episodes and K39 readback locks.
+	Incidents incidents.Store
+	// FunctionalChecker runs the bounded read-only adopted HA functional check
+	// after Guard readback settles or while an incident awaits verification.
+	FunctionalChecker rilactionexecution.FunctionalChecker
+	// AdoptedRestartEligibility enforces Gateway K40 retry interlock checks for
+	// adopted-application restarts without affecting native StackKits callers.
+	AdoptedRestartEligibility AdoptedRestartEligibilityChecker
+	// RequireGatewayAdoptedEligibility fails closed when hosted mode requires
+	// Gateway K40 eligibility and AdoptedRestartEligibility is unconfigured.
+	RequireGatewayAdoptedEligibility bool
+	// AdoptedEscalator dispatches idempotent adopted-HA escalations to Gateway
+	// K40 POST /v1/internal/ril/escalations. Nil keeps self-hosted mode local.
+	AdoptedEscalator AdoptedHAEscalator
+	// AdoptedTargetResolver resolves service-key-only restart requests against
+	// live inventory before card creation so adopted applications cannot bypass
+	// K37/K39/K40 admission by omitting application-ref.
+	AdoptedTargetResolver AdoptedTargetResolver
 }
 
 type governedActionHandler struct{ config GovernedActionRouteConfig }
@@ -66,14 +89,14 @@ func RegisterGovernedActionRoutes(r *httpx.Router, config GovernedActionRouteCon
 		config.Now = func() time.Time { return time.Now().UTC() }
 	}
 	h := governedActionHandler{config: config}
-	r.POST("/v1/ril/action-cards", h.create)
+	r.POST("/v1/ril/action-cards", h.newCardNeedsChannel(h.create))
 	r.GET("/v1/ril/action-cards", h.list)
 	r.GET("/v1/ril/action-cards/{cardId}", h.get)
 	r.GET("/v1/ril/action-cards/{cardId}/receipt", h.receipt)
-	r.POST("/v1/ril/action-cards/{cardId}/decision", h.requestDecision)
-	r.POST("/v1/ril/action-cards/{cardId}/approve", h.approve)
+	r.POST("/v1/ril/action-cards/{cardId}/decision", h.cardNeedsChannel(h.requestDecision))
+	r.POST("/v1/ril/action-cards/{cardId}/approve", h.cardNeedsChannel(h.approve))
 	r.POST("/v1/ril/action-cards/{cardId}/deny", h.deny)
-	r.POST("/v1/ril/action-cards/{cardId}/execute", h.execute)
+	r.POST("/v1/ril/action-cards/{cardId}/execute", h.cardNeedsChannel(h.execute))
 }
 
 type createGovernedActionRequest struct {
@@ -93,8 +116,9 @@ func (h governedActionHandler) create(e *httpx.Event) error {
 	if decodeErr := decodeGovernedActionJSON(e, &body); decodeErr != nil {
 		return writeGovernedActionError(e, decodeErr)
 	}
-	if body.Action.UndoOf != "" {
-		// Only the undo route records what a card undoes.
+	if body.Action.UndoOf != "" || body.Action.ConsentDigest != "" {
+		// Only the undo route records what a card undoes, and only Homelab
+		// which approval a card was prepared under.
 		return writeGovernedActionError(e, errGovernedActionRequest)
 	}
 	// An agent creates an executor-bound card through its exact connector
@@ -107,10 +131,14 @@ func (h governedActionHandler) create(e *httpx.Event) error {
 	if primitives.IsExecutorBound(body.Action.Primitive.ID) && body.Action.ConnectorBinding == nil {
 		return writeGovernedActionError(e, actions.ErrExecutionAdmission)
 	}
+	if admitErr := h.enforceAdoptedIncidentAdmission(e.Request.Context(), scope.tenantID, scope.ownerID, body.ServerID, body.ID, time.Time{}, body.Action); admitErr != nil {
+		return writeGovernedActionError(e, admitErr)
+	}
 	card, err := h.config.Authority.Create(e.Request.Context(), actions.CreateGovernedCard{ID: body.ID, TenantID: scope.tenantID, OwnerSubjectID: scope.ownerID, ServerID: body.ServerID, Title: body.Title, Severity: body.Severity, Template: body.Action})
 	if err != nil {
 		return writeGovernedActionError(e, err)
 	}
+	h.bindAdoptedIncidentAfterCreate(e.Request.Context(), card)
 	return httpx.Success(e, http.StatusCreated, card)
 }
 
@@ -138,10 +166,25 @@ func (h governedActionHandler) get(e *httpx.Event) error {
 	if err != nil {
 		return writeGovernedActionError(e, err)
 	}
-	return httpx.Success(e, http.StatusOK, governedCardView{
+	card.StampCardProjections()
+	view := governedCardView{
 		GovernedCard: card, UserGuidance: actions.GuidanceForCard(card),
-		ServerReported: h.serverReported(e.Request.Context(), card),
-	})
+	}
+	applied := card.Status == string(actions.StatusCompleted)
+	if reader, ok := h.config.Authority.(actions.GuardOutcomeReader); ok {
+		outcome, outcomeErr := reader.GuardOutcome(e.Request.Context(), card)
+		if outcomeErr != nil {
+			return writeGovernedActionError(e, fmt.Errorf("%w: %w", actions.ErrAdmissionUnavailable, outcomeErr))
+		}
+		view.GuardOutcome = outcome
+		applied = applied || (outcome != nil && outcome.State == actions.GuardOutcomeApplied)
+		if guidance := view.GuardOutcome.Guidance(card); guidance != nil {
+			view.UserGuidance = guidance
+		}
+	}
+	h.reconcileAdoptedIncidentOnRead(e.Request.Context(), card, &view)
+	view.ServerReported = applied && h.serverReported(e.Request.Context(), card)
+	return httpx.Success(e, http.StatusOK, view)
 }
 
 // measuredAfterCommandsKey is the server metadata that names the changing
@@ -152,7 +195,7 @@ const measuredAfterCommandsKey = "measured_after_commands"
 // measured after the server had finished the card's command. The Guard that
 // ran the command says so itself, so no clock and no other server decides it.
 func (h governedActionHandler) serverReported(ctx context.Context, card *actions.GovernedCard) bool {
-	if card.Status != string(actions.StatusCompleted) || card.ExecutionID == "" {
+	if card.ExecutionID == "" {
 		return false
 	}
 	server, err := h.config.Servers.GetServerRuntime(ctx, card.TenantID, card.ServerID)
@@ -206,6 +249,9 @@ func (h governedActionHandler) requestDecision(e *httpx.Event) error {
 	if err = h.authorizeCard(e.Request.Context(), scope, card); err != nil {
 		return writeGovernedActionError(e, err)
 	}
+	if err = h.refuseObsoleteRestart(e.Request.Context(), card); err != nil {
+		return writeGovernedActionError(e, err)
+	}
 	result, err := h.config.DecisionAuthority.RILAuthority(e.Request.Context(), scope.ownerID, scope.tenantID, "prepare", cardID, "", "", "")
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Decision authority unavailable", nil)
@@ -257,6 +303,14 @@ func (h governedActionHandler) decision(e *httpx.Event, approve bool) error {
 	}
 	cardID := e.Request.PathValue("cardId")
 	var card *actions.GovernedCard
+	if approve && h.config.Incidents != nil {
+		if card, err = h.config.Authority.Get(e.Request.Context(), scope.tenantID, scope.ownerID, cardID); err != nil {
+			return writeGovernedActionError(e, err)
+		}
+		if err = h.refuseObsoleteRestart(e.Request.Context(), card); err != nil {
+			return writeGovernedActionError(e, err)
+		}
+	}
 	switch {
 	case approve && body.ExpectedCardRevision != nil:
 		guarded, ok := h.config.Authority.(actions.RevisionGuardedApprover)
@@ -294,6 +348,9 @@ func (h governedActionHandler) execute(e *httpx.Event) error {
 	}
 	if err = h.authorizeCard(e.Request.Context(), scope, card); err != nil {
 		return writeGovernedActionError(e, err)
+	}
+	if admitErr := h.enforceAdoptedIncidentAdmission(e.Request.Context(), scope.tenantID, scope.ownerID, card.ServerID, cardID, unstartedSince(card), card.Template); admitErr != nil {
+		return writeGovernedActionError(e, admitErr)
 	}
 	var body executeGovernedActionRequest
 	if decodeErr := decodeGovernedActionJSON(e, &body); decodeErr != nil {
@@ -364,6 +421,9 @@ func decodeGovernedActionJSON(e *httpx.Event, destination any) error {
 }
 
 func writeGovernedActionError(e *httpx.Event, err error) error {
+	if errors.Is(err, actions.ErrCommandChannelUnsupported) {
+		return refuseCommandChannel(e)
+	}
 	var notReadable *jobs.BackupNotReadableError
 	switch {
 	case errors.Is(err, actions.ErrCardNotFound):
@@ -372,8 +432,17 @@ func writeGovernedActionError(e *httpx.Event, err error) error {
 		return writeGovernedActionEntitlementDenial(e, err)
 	case errors.As(err, &notReadable):
 		return backupNotReadableError(e, notReadable)
-	case errors.Is(err, actions.ErrApprovalRequired), errors.Is(err, actions.ErrExecutionAdmission), errors.Is(err, actions.ErrCardConflict), errors.Is(err, actions.ErrExecutionInProgress):
-		if errors.Is(err, actions.ErrExecutionAdmission) {
+	case errors.Is(err, actions.ErrInventoryRevisionStale):
+		details := map[string]any{inventoryReasonCodeField: serviceActionReasonChanged}
+		var stale *actions.InventoryRevisionStaleError
+		if errors.As(err, &stale) && stale.Current > 0 {
+			details["current_inventory_revision"] = stale.Current
+		}
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Inventory revision is stale", details)
+	case errors.Is(err, actions.ErrReservationConflict):
+		return idempotencyKeyReused(e)
+	case errors.Is(err, actions.ErrApprovalRequired), errors.Is(err, actions.ErrExecutionAdmission), errors.Is(err, actions.ErrCardConflict), errors.Is(err, actions.ErrExecutionInProgress), errors.Is(err, actions.ErrOutcomeUnresolved):
+		if errors.Is(err, actions.ErrExecutionAdmission) && adoptionConsentReason(err) == "" && !errors.Is(err, actions.ErrRetryInterlocked) && !errors.Is(err, actions.ErrRestartNotEligible) {
 			// The person reads a plain sentence; the log keeps which
 			// prerequisite of the action is missing.
 			httpx.RecordDependencyFailure(e, "ril.governed_action", err)
@@ -407,9 +476,15 @@ type governedCardView struct {
 	// ServerReported: the server has measured its services after it had finished
 	// this action, and that state is what a read now returns.
 	ServerReported bool `json:"server_reported,omitempty"`
+	// GuardOutcome is what the server found out about this action after the card
+	// had ended without knowing whether it took effect.
+	GuardOutcome *actions.GuardOutcome `json:"guard_outcome,omitempty"`
 }
 
 func cardView(card *actions.GovernedCard) any {
+	if card != nil {
+		card.StampCardProjections()
+	}
 	if guidance := actions.GuidanceForCard(card); guidance != nil {
 		return governedCardView{GovernedCard: card, UserGuidance: guidance}
 	}
@@ -472,7 +547,12 @@ func writeGovernedActionEntitlementDenial(e *httpx.Event, err error) error {
 }
 
 func governedActionReason(err error) string {
+	if reason := adoptionConsentReason(err); reason != "" {
+		return reason
+	}
 	switch {
+	case errors.Is(err, actions.ErrOutcomeUnresolved):
+		return serviceActionReasonUnresolved
 	case errors.Is(err, actions.ErrCardRevisionMismatch):
 		return "card_revision_mismatch"
 	case errors.Is(err, actions.ErrApprovalRequired):
@@ -483,8 +563,14 @@ func governedActionReason(err error) string {
 		return "connector_binding_required"
 	case errors.Is(err, actions.ErrConnectorGrantInsufficient):
 		return "connector_grant_insufficient"
+	case errors.Is(err, actions.ErrRetryInterlocked):
+		return "retry_interlocked"
+	case errors.Is(err, actions.ErrRestartNotEligible):
+		return "restart_not_eligible"
 	case errors.Is(err, actions.ErrExecutionInProgress):
 		return "execution_in_progress"
+	case errors.Is(err, actions.ErrInventoryRevisionStale):
+		return serviceActionReasonChanged
 	case errors.Is(err, actions.ErrExecutionAdmission):
 		return "execution_admission_rejected"
 	default:

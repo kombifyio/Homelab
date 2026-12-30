@@ -12,14 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/routes/stacks"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
-	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
@@ -103,7 +101,8 @@ type serverHome struct {
 // applyHome adds the server's home to the read model. A home that is not under
 // management offers no action of its deployment, and only one that can join
 // offers the confirmation.
-func (h serverRuntimeHandlers) applyHome(ctx context.Context, item *serverRuntimeResponse, server controlplane.ServerRuntime, stackOf func(string) (*controlplane.Stack, error)) {
+func (h serverRuntimeHandlers) applyHome(e *httpx.Event, item *serverRuntimeResponse, server controlplane.ServerRuntime, stackOf func(string) (*controlplane.Stack, error)) {
+	ctx := e.Request.Context()
 	home, joinable := h.homeOf(ctx, server, item.Capabilities, stackOf)
 	if home == nil {
 		return
@@ -113,7 +112,7 @@ func (h serverRuntimeHandlers) applyHome(ctx context.Context, item *serverRuntim
 		item.StackActions = []string{}
 	}
 	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}
-	if joinable && personConfirmsHome(ctx, server) && !slices.Contains(item.AllowedActions, serverActionJoinHome) &&
+	if joinable && personConfirmsHome(e, server) && !slices.Contains(item.AllowedActions, serverActionJoinHome) &&
 		authorizeOwnerServerWithoutPlan(ctx, h.policy, h.store, scope, server.ID) == nil {
 		item.AllowedActions = append(slices.Clone(item.AllowedActions), serverActionJoinHome)
 		sort.Strings(item.AllowedActions)
@@ -362,13 +361,10 @@ type serverHomeConfirmed struct {
 	Home            *serverHome `json:"home"`
 }
 
-// personConfirmsHome reports that the request comes from the owner in person.
-// An agent, a service or a delegated token that carries the owner's subject may
-// read the home and cannot bind it, and the shared demo account binds nothing.
-func personConfirmsHome(ctx context.Context, server controlplane.ServerRuntime) bool {
-	claims, _ := middleware.VerifiedStepUpFromContext(ctx)
-	return !preenrollment.AgentCall(ctx) && strings.TrimSpace(claims.AgentID) == "" &&
-		!demoguard.IsDemoSubject(server.TenantID, server.OwnerSubjectID)
+// The same decision controls both the advertised action and the write.
+// Agents and tool keys may read the home. The shared demo never joins one.
+func personConfirmsHome(e *httpx.Event, server controlplane.ServerRuntime) bool {
+	return !demoguard.IsDemoSubject(server.TenantID, server.OwnerSubjectID) && inventoryOwnerInPerson(e)
 }
 
 // confirmHome records that the home on this server joins the owner's account
@@ -381,7 +377,7 @@ func (h serverRuntimeHandlers) confirmHome(e *httpx.Event) error {
 		return err
 	}
 	ctx := e.Request.Context()
-	if !personConfirmsHome(ctx, *server) {
+	if !personConfirmsHome(e, *server) {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner's own sign-in can let this home join", map[string]any{"reason_code": "owner_confirmation_required"})
 	}
 	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}

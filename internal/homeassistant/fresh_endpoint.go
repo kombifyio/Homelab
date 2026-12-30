@@ -44,7 +44,7 @@ func (s *EnrollmentStore) VerifyNativeGuestEndpoint(ctx context.Context, tenant,
  JOIN provider_desired_spec_revisions d ON d.tenant_id=o.tenant_id AND d.lease_id=o.lease_id AND d.revision=o.desired_spec_revision
  WHERE g.tenant_id=$1 AND g.lease_id=$2 AND l.owner_subject_id=$3 AND l.lease_json #>> '{metadata,stack_id}'=$4
  AND l.lease_json #>> '{metadata,runtime_offering_id}'='haos'
- AND b.enabled AND s.owner_subject_id=$3 AND s.worker_id=b.worker_id AND w.approved AND w.status<>'rejected'
+ AND b.enabled AND s.owner_subject_id=$3 AND s.worker_id=b.worker_id AND w.approved AND lower(btrim(w.status)) NOT IN ('rejected','revoked')
  AND b.revision::text=l.lease_json #>> '{metadata,substrate_binding_revision}'
  AND s.connection_state='connected' AND s.lifecycle_state='active'
  AND s.last_heartbeat_at>clock_timestamp()-interval '2 minutes'

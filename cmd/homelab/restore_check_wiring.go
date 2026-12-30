@@ -63,7 +63,7 @@ func composeOpenDrillCloser(boot *v2Boot, orch *orchestrator.Orchestrator, log *
 	closer, err := backupjobs.NewOpenDrillCloser(backupjobs.OpenDrillCloserConfig{
 		Store: store, Lock: boot.backgroundLock,
 		Close: func(ctx context.Context, drill backupjobs.OpenDrill, jobID string) error {
-			return orch.CloseRestoreDrill(ctx, drill.TenantID, drill.OwnerID, drill.StackID, drill.NodeRef, drill.AgentID, jobID, drill.CommandID)
+			return orch.CloseRestoreDrill(ctx, drill.TenantID, drill.OwnerID, drill.StackID, drill.NodeRef, drill.AgentID, jobID, drill.RestoreOperationID)
 		},
 		OnError: func(tenantID, stackID string, err error) {
 			if log != nil {

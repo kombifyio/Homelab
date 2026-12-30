@@ -21,7 +21,7 @@ import { useCaseAccessBlockedGoals } from "./use-case-access";
 import { CREATION_PROCESSES } from "./core/index";
 import { emitCreationEvent } from "./host";
 import { layoutRefusal } from "./layout-refusal";
-import { creationScreenHref, submitCreationRun } from "./submit";
+import { creationScreenHref, SetupReviewOpened, submitCreationRun } from "./submit";
 
 export interface AddUseCasesNotice {
   tone: "warning" | "error" | "info";
@@ -80,7 +80,7 @@ export class AddUseCasesRun {
           outcome: "accepted",
         });
     } catch (err) {
-      this.notice = this.#noticeFor(err);
+      if (!(err instanceof SetupReviewOpened)) this.notice = this.#noticeFor(err);
     } finally {
       this.submitting = false;
     }

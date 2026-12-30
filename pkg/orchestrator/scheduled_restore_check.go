@@ -6,7 +6,6 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
-	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // StartRestoreCheck starts the restore test of one server that Homelab repeats by
@@ -36,22 +35,22 @@ func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID,
 	return err
 }
 
-// CloseRestoreDrill closes the restore operation that the restore test
-// dispatched with drillCommandID left open on the server with this agent. The
-// Owner approved that test together with removing what it creates.
-func (o *Orchestrator) CloseRestoreDrill(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID, drillCommandID string) error {
+// CloseRestoreDrill closes the restore operation that a restore test or the
+// failed copy of a server restore left open on the server with this agent. Who
+// asked for either approved closing it as well.
+func (o *Orchestrator) CloseRestoreDrill(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID, operationID string) error {
 	request, err := o.resolveBackupNode(ctx, tenantID, ownerID, stackID, nodeRef)
 	if err != nil {
 		return err
 	}
-	if jobID == "" || drillCommandID == "" {
-		return fmt.Errorf("closing a restore test of stack %s needs its job and the test", stackID)
+	if jobID == "" || operationID == "" {
+		return fmt.Errorf("closing a restore of stack %s needs its job and the operation", stackID)
 	}
 	if agentID == "" || request.AgentID != agentID {
-		return fmt.Errorf("stack %s has another server than the one with the open restore test", stackID)
+		return fmt.Errorf("stack %s has another server than the one with the open restore", stackID)
 	}
 	request.Operation, request.OwnerApproved, request.SelfStartedJobID = jobs.StackKitLifecycleBackupRestoreAbandon, true, jobID
-	request.RestoreOperationID = stackkitcommand.DrillRestoreOperationID(drillCommandID)
+	request.RestoreOperationID = operationID
 	_, err = o.EnqueueStackKitLifecycle(ctx, request)
 	return err
 }
@@ -60,7 +59,7 @@ func (o *Orchestrator) CloseRestoreDrill(ctx context.Context, tenantID, ownerID,
 // write. A scheduled restore test gets the id its claim knows, its input and the
 // mark that keeps every boot from taking it up. So there is never a job of a test
 // that its schedule cannot find and close, however this process ends.
-func (o *Orchestrator) reserveSelfStartedJob(ctx context.Context, stack *orchestratorStack, request jobs.StackKitLifecycleRequest) (string, bool, error) {
+func (o *Orchestrator) reserveSelfStartedJob(ctx context.Context, stack *orchestratorStack, request jobs.StackKitLifecycleRequest, result map[string]any) (string, bool, error) {
 	if o.jobStore == nil || stack.tenantID == "" || request.SelfStartedJobID == "" {
 		return "", false, fmt.Errorf("%w: a job Homelab starts by itself needs its id and a durable job store", ErrStackKitLifecycleUnavailable)
 	}
@@ -70,12 +69,18 @@ func (o *Orchestrator) reserveSelfStartedJob(ctx context.Context, stack *orchest
 	if request.RestoreCheckRequestedBy != "" {
 		queued = "Queued the requested restore test"
 	}
+	if request.UndoneChangeID != "" {
+		queued = "Queued undoing the last change of the server"
+	} else {
+		// A restore test gives account of itself once it ran.
+		result = nil
+	}
 	if request.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
-		queued = "Queued closing an earlier restore test"
+		queued = "Queued closing an earlier restore"
 	}
 	created, err := o.jobStore.CreateJob(ctx, controlplane.UpsertJobRequest{
 		ID: prepared.ID, TenantID: stack.tenantID, StackID: stack.id, Type: string(prepared.Type), State: persistentStatePending,
-		Step: queued, Message: queued, Payload: redactedJobPayloadForRecovery(prepared.Payload),
+		Step: queued, Message: queued, Payload: redactedJobPayloadForRecovery(prepared.Payload), Result: result,
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("put a job Homelab starts by itself on record: %w", err)

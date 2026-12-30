@@ -12,9 +12,8 @@
   positioned ancestor; the host sets --info-tip-top / --info-tip-end.
 -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { positionWizardInfo } from "./info-panel.js";
   import { Info, ArrowUpRight } from "@lucide/svelte";
-  import { TRANSIENT_PANEL_DISMISS_EVENT } from "@kombiverselabs/ui/shell";
   import { tr } from "#lib/i18n.svelte.js";
   import { docsUrl } from "#lib/docs-links.js";
 
@@ -29,27 +28,20 @@
 
   let { topic, text, docs, placement = "inline" }: Props = $props();
 
-  const plateId = `info-tip-${Math.random().toString(36).slice(2, 10)}`;
-  const EDGE = 8;
+  const plateId = $props.id();
   let open = $state(false);
   let pinned = $state(false);
-  // Horizontal nudge that keeps the plate inside the viewport.
-  let shift = $state(0);
   let root = $state<HTMLSpanElement | null>(null);
-  let plate = $state<HTMLSpanElement | null>(null);
+  let trigger: HTMLButtonElement;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function show() {
+  function show() {
     clearTimeout(closeTimer);
-    if (open) return;
-    shift = 0;
     open = true;
-    await tick();
-    const rect = plate?.getBoundingClientRect();
-    if (!rect) return;
-    const maxRight = document.documentElement.clientWidth - EDGE;
-    if (rect.left < EDGE) shift = EDGE - rect.left;
-    else if (rect.right > maxRight) shift = maxRight - rect.right;
+  }
+
+  function place(panel: HTMLElement) {
+    return positionWizardInfo(panel, trigger, close);
   }
 
   function scheduleClose() {
@@ -69,12 +61,12 @@
     if (pinned) close();
     else {
       pinned = true;
-      void show();
+      show();
     }
   }
 
   function onPointerEnter(event: PointerEvent) {
-    if (event.pointerType === "mouse") void show();
+    if (event.pointerType === "mouse") show();
   }
 
   function onPointerLeave(event: PointerEvent) {
@@ -94,17 +86,8 @@
       if (target instanceof Node && root?.contains(target)) return;
       close();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close();
-    };
     document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown);
-    window.addEventListener(TRANSIENT_PANEL_DISMISS_EVENT, close);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener(TRANSIENT_PANEL_DISMISS_EVENT, close);
-    };
+    return () => document.removeEventListener("click", onClick);
   });
 
   $effect(() => () => clearTimeout(closeTimer));
@@ -122,12 +105,14 @@
   <button
     type="button"
     class="info-trigger"
+    bind:this={trigger}
     aria-label={tr("wizard.tip.moreAbout").replace("{topic}", topic)}
     aria-expanded={open}
     aria-controls={open ? plateId : undefined}
+    aria-describedby={open ? plateId : undefined}
     data-testid="info-tip"
     onclick={toggle}
-    onfocus={() => void show()}
+    onfocus={() => show()}
   >
     <Info size={14} strokeWidth={1.8} aria-hidden="true" />
   </button>
@@ -136,8 +121,8 @@
       class="info-plate"
       id={plateId}
       role="note"
-      style:translate={`${shift}px 0`}
-      bind:this={plate}
+      popover="manual"
+      use:place
     >
       <span class="info-text">{text}</span>
       {#if docs}
@@ -188,9 +173,12 @@
     outline-offset: 1px;
   }
   .info-plate {
-    position: absolute;
-    top: calc(100% + 4px);
-    inset-inline-end: -6px;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
     z-index: 40;
     display: grid;
     gap: 10px;

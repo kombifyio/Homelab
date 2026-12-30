@@ -69,7 +69,7 @@ func (o *Orchestrator) StartHomeTakeover(ctx context.Context, tenantID, ownerID,
 		return "", err
 	}
 	record, taken := nodehome.StackTakeover(stack.config)
-	if !taken || record.State == nodehome.TakeoverJoined {
+	if !taken || record.State == nodehome.TakeoverJoined || record.WorkerID == "" || strings.TrimSpace(agentID) != record.WorkerID {
 		return "", fmt.Errorf("%w: the stack has no home to take over", ErrStackKitLifecycleUnavailable)
 	}
 	// The jobs of the stack decide, not the recorded one: a takeover whose id
@@ -173,20 +173,27 @@ func (o *Orchestrator) admitHomeTakeover(ctx context.Context, req jobs.StackKitL
 		return err
 	}
 	record, taken := nodehome.StackTakeover(stack.Config)
-	if !taken || record.State == nodehome.TakeoverJoined || record.InstanceID != req.StackKitInstanceID || record.Workspace != req.WorkingDirectory {
+	if !taken || record.State == nodehome.TakeoverJoined || record.InstanceID != req.StackKitInstanceID ||
+		record.Workspace != req.WorkingDirectory || record.WorkerID == "" || record.WorkerID != req.AgentID {
 		return fmt.Errorf("%w: the stack has no such confirmed home", ErrStackKitLifecycleUnavailable)
 	}
 	worker, err := o.workerStore.GetWorker(ctx, req.TenantID, req.AgentID)
 	if err != nil {
 		return err
 	}
-	if worker == nil {
+	if worker == nil || (strings.TrimSpace(worker.StackID) != "" && worker.StackID != req.StackID) {
 		return ErrStackKitLifecycleUnavailable
 	}
 	report, reported := nodehome.WorkerReport(worker.Capabilities)
 	version := cmp.Or(report.VersionOf(record.Workspace, record.InstanceID), record.Version)
 	switch {
 	case reported && report.Same(record.Workspace, record.InstanceID):
+		if report.SpecPath != "" {
+			return fmt.Errorf("%w: the server reports a home installed by kombify", ErrStackKitLifecycleUnavailable)
+		}
+		if req.StackKit != "" && jobs.NormalizeStackKitRef(report.StackKit) != jobs.NormalizeStackKitRef(req.StackKit) {
+			return fmt.Errorf("%w: the server reports another StackKit than the confirmed one", ErrStackKitLifecycleUnavailable)
+		}
 	case reported && report.Reason == nodehome.ReasonNotInstalled && report.Workspace == record.Workspace:
 		// An earlier takeover was interrupted inside this home.
 	default:
@@ -225,6 +232,7 @@ func (o *Orchestrator) commitTakenOverSpec(ctx context.Context, req jobs.StackKi
 	}
 	record, taken := nodehome.StackTakeover(stack.Config)
 	if !taken || record.State == nodehome.TakeoverJoined || record.InstanceID != req.StackKitInstanceID ||
+		record.Workspace != req.WorkingDirectory || record.WorkerID == "" || record.WorkerID != req.AgentID ||
 		stack.OwnerSubjectID != req.OwnerID || stack.StackKitInstanceID != req.StackKitInstanceID {
 		return "", fmt.Errorf("%w: the stack has no such confirmed home", ErrStackKitLifecycleUnavailable)
 	}

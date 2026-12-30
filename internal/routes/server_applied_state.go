@@ -126,22 +126,18 @@ func resolveServerAppliedState(ctx context.Context, appliedStates controlplane.A
 		return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.read", err: err}
 	}
 	nodeRef := strings.TrimSpace(stringFromAnyMap(server.Metadata, "spec_node_id"))
-	if nodeRef == "" && len(rows) == 1 && servers != nil {
-		// A server without a recorded StackSpec node is that node only when
-		// it is the deployment's one server.
+	var active []controlplane.ServerRuntime
+	if len(rows) > 0 && servers != nil {
 		deploymentServers, listErr := servers.ListServerRuntimesByTenant(ctx, server.TenantID, response.KitDeploymentID)
 		if listErr != nil {
 			return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.servers", err: listErr}
 		}
-		active := 0
-		for _, candidate := range deploymentServers {
-			if strings.TrimSpace(candidate.StackID) == response.KitDeploymentID && candidate.DecommissionedAt == nil {
-				active++
-			}
-		}
-		if active == 1 {
-			nodeRef = rows[0].NodeRef
-		}
+		active = jobs.AppliedStateActiveServers(deploymentServers, response.KitDeploymentID)
+	}
+	if nodeRef == "" && len(rows) == 1 && len(active) == 1 {
+		// A server without a recorded StackSpec node is that node only when
+		// it is the deployment's one server.
+		nodeRef = rows[0].NodeRef
 	}
 	if nodeRef == "" {
 		response.ReasonCode = "server_node_unbound"
@@ -195,7 +191,8 @@ func resolveServerAppliedState(ctx context.Context, appliedStates controlplane.A
 	if row.Workloads != nil {
 		response.Workloads = row.Workloads
 	}
-	changeID, changeState, err := appliedStates.StackChangeSince(ctx, server.TenantID, response.KitDeploymentID, nodeRef, row.ObservedAt, jobs.AppliedStateUnchangedOperations())
+	changeID, changeState, err := appliedStates.StackChangeSince(ctx, server.TenantID, response.KitDeploymentID,
+		jobs.AppliedStateChangeScope(nodeRef, active), row.ObservedAt, jobs.AppliedStateUnchangedOutcomes())
 	switch {
 	case err != nil:
 		return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.jobs", err: err}

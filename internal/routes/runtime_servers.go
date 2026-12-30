@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardfacts"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/guardpower"
 	"github.com/kombifyio/homelab/pkg/guardreach"
@@ -98,6 +99,13 @@ type ServerRuntimeRouteConfig struct {
 	// RestoreDrills serves GET and POST /api/v1/servers/{serverId}/restore-drill.
 	// Nil leaves the routes unregistered.
 	RestoreDrills *ServerRestoreDrillRouteConfig
+	// LastChanges serves GET /api/v1/servers/{serverId}/last-change and
+	// POST /api/v1/servers/{serverId}/last-change/undo. nil leaves both
+	// unregistered.
+	LastChanges *ServerLastChangeRouteConfig
+	// Restores serves GET and POST /api/v1/servers/{serverId}/restore and
+	// POST /api/v1/servers/{serverId}/restore/undo. nil leaves them unregistered.
+	Restores *ServerRestoreRouteConfig
 }
 
 // ServerWalletWithdrawer withdraws a detached server's node from the owner's
@@ -184,6 +192,10 @@ type serverRuntimeHandlers struct {
 	restorePoints *ServerRestorePointRouteConfig
 	// restoreDrills backs the restore drill routes.
 	restoreDrills *ServerRestoreDrillRouteConfig
+	// lastChanges backs reading and undoing the last change.
+	lastChanges *ServerLastChangeRouteConfig
+	// restores backs restoring a server and undoing that.
+	restores *ServerRestoreRouteConfig
 }
 
 type serverRuntimeResponse struct {
@@ -252,9 +264,15 @@ type serverRuntimeResponse struct {
 	// Power is the persisted UPS-aware power protection of this Guard. A Guard
 	// without UPS protection reports no section, never "protected".
 	Power *guardpower.View `json:"power,omitempty"`
+	// Connector is the persisted state of the kombify connector's service. A
+	// missing, failed or old observation is unknown, never off.
+	Connector *guardposture.ConnectorView `json:"connector,omitempty"`
 	// Capabilities are the Guard facts the control plane persisted for this
 	// server's worker; see serverRuntimeCapabilities.
 	Capabilities *serverRuntimeCapabilities `json:"capabilities,omitempty"`
+	// GuardReadiness is the canonical 7-fact Guard readiness assessment
+	// evaluated by the backend from persisted evidence (GUARD-RELIABILITY-SECURITY-TARGET.md §5.1).
+	GuardReadiness *guardfacts.Assessment `json:"guard_readiness,omitempty"`
 	// Home is the StackKits home the owner installed on this server
 	// themselves; see serverHome.
 	Home      *serverHome `json:"home,omitempty"`
@@ -337,7 +355,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	_, reachControl := cfg.Reach.(ServerReachControl)
-	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.HomeReach != nil || cfg.RestorePoints != nil || cfg.RestoreDrills != nil || cfg.Home != nil) && cfg.Policy == nil {
+	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.HomeReach != nil || cfg.RestorePoints != nil || cfg.RestoreDrills != nil || cfg.LastChanges != nil || cfg.Restores != nil || cfg.Home != nil) && cfg.Policy == nil {
 		panic("RegisterServerRuntimeRoutes: inventory policy required for server detach, maintenance, security repair and reach")
 	}
 	h := serverRuntimeHandlers{
@@ -358,6 +376,8 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		home:                    cfg.Home,
 		restorePoints:           cfg.RestorePoints,
 		restoreDrills:           cfg.RestoreDrills,
+		lastChanges:             cfg.LastChanges,
+		restores:                cfg.Restores,
 	}
 	r.GET("/api/v1/servers", h.list)
 	r.GET("/api/v1/servers/{serverId}", h.get)
@@ -365,6 +385,8 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	r.GET("/api/v1/servers/{serverId}/transitions", h.transitions)
 	r.GET("/api/v1/servers/{serverId}/agent-actions", h.agentActionsRead)
 	r.PUT("/api/v1/servers/{serverId}/agent-actions", h.agentActionsSet)
+	r.GET("/api/v1/servers/{serverId}/execution-node-role", h.executionNodeRoleRead)
+	r.PUT("/api/v1/servers/{serverId}/execution-node-role", h.executionNodeRoleSet)
 	h.availabilityReader, _ = cfg.Store.(serverTransitionWindowReader)
 	h.appliedStates, _ = cfg.Store.(controlplane.AppliedStateReader)
 	if h.appliedStates != nil {
@@ -407,6 +429,15 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	if h.restoreDrills != nil {
 		r.GET("/api/v1/servers/{serverId}/restore-drill", h.restoreDrillRead)
 		r.POST("/api/v1/servers/{serverId}/restore-drill", h.restoreDrillRun)
+	}
+	if h.lastChanges != nil {
+		r.GET("/api/v1/servers/{serverId}/last-change", h.lastChangeRead)
+		r.POST("/api/v1/servers/{serverId}/last-change/undo", h.lastChangeUndo)
+	}
+	if h.restores != nil {
+		r.GET("/api/v1/servers/{serverId}/restore", h.serverRestoreRead)
+		r.POST("/api/v1/servers/{serverId}/restore", h.serverRestoreRun)
+		r.POST("/api/v1/servers/{serverId}/restore/undo", h.serverRestoreUndo)
 	}
 	if h.homeAddress != nil {
 		r.GET("/api/v1/servers/{serverId}/home-address", h.serverHomeAddress)
@@ -562,7 +593,7 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 		return tenantErr
 	}
 	kitDeploymentID := strings.TrimSpace(e.Request.URL.Query().Get("kit_deployment_id"))
-	rows, err := h.store.ListServerRuntimesByTenant(e.Request.Context(), tenantID, kitDeploymentID)
+	rows, err := h.store.ListServerRuntimesByTenant(e.Request.Context(), tenantID, "")
 	if err != nil {
 		httpx.RecordDependencyFailure(e, "servers.list.runtimes", err)
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Server inventory is unavailable", nil)
@@ -572,22 +603,27 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 	capabilities := h.capabilitiesByWorker(e.Request.Context(), tenantID)
 	offsite := h.offsiteStacks(e.Request.Context(), tenantID)
 	stackOf := h.listedStacks(e.Request.Context(), tenantID)
+	names := ownServerNames(rows, ownerID)
 	items := make([]serverRuntimeResponse, 0, len(rows))
 	for _, row := range rows {
 		if !serverRuntimeOwnedBy(row, ownerID) || controlplane.ServerHiddenFromCurrentInventory(row) {
 			continue
 		}
+		if kitDeploymentID != "" && row.StackID != kitDeploymentID {
+			continue
+		}
 		item := h.response(row)
+		item.Name = names[row.ID]
 		item.Reach = reach[strings.TrimSpace(row.WorkerID)]
 		h.applyPosture(&item, row.WorkerID, postureViews)
 		item.Capabilities = capabilities[strings.TrimSpace(row.WorkerID)]
 		applyOffsiteBackup(&item, row, offsite)
 		h.applyStackKitActions(e.Request.Context(), &item, row)
 		h.applyBindingRepair(&item)
-		h.applyHome(e.Request.Context(), &item, row, stackOf)
+		h.applyHome(e, &item, row, stackOf)
+		h.applyGuardReadiness(&item, row, stackOf)
 		items = append(items, item)
 	}
-	qualifyServerRuntimeDisplayNames(items)
 	sort.SliceStable(items, func(i, j int) bool {
 		return serverRuntimeDisplayPriority(items[i]) < serverRuntimeDisplayPriority(items[j])
 	})
@@ -607,19 +643,12 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 func (r serverRuntimeResponse) withoutElapsedCounters() serverRuntimeResponse {
 	r.Connection.StalenessSeconds = nil
 	r.TargetEvidence.Freshness.AgeSeconds = nil
+	if r.GuardReadiness != nil {
+		copyAssessment := *r.GuardReadiness
+		copyAssessment.EvaluatedAt = time.Time{}
+		r.GuardReadiness = &copyAssessment
+	}
 	return r
-}
-
-func qualifyServerRuntimeDisplayNames(items []serverRuntimeResponse) {
-	names := make([]string, len(items))
-	qualifiers := make([]string, len(items))
-	for i, item := range items {
-		names[i] = item.Name
-		qualifiers[i] = serverregistry.DisplayQualifier(item.ProviderID, item.Offering, item.ID)
-	}
-	for i, name := range qualifyCollidingServerNames(names, qualifiers) {
-		items[i].Name = name
-	}
 }
 
 func serverRuntimeDisplayPriority(server serverRuntimeResponse) int {
@@ -667,7 +696,9 @@ func (h serverRuntimeHandlers) get(e *httpx.Event) error {
 	applyOffsiteBackup(&item, *server, h.offsiteStacks(e.Request.Context(), server.TenantID))
 	h.applyStackKitActions(e.Request.Context(), &item, *server)
 	h.applyBindingRepair(&item)
-	h.applyHome(e.Request.Context(), &item, *server, h.stackReader(e.Request.Context(), server.TenantID))
+	stackReader := h.stackReader(e.Request.Context(), server.TenantID)
+	h.applyHome(e, &item, *server, stackReader)
+	h.applyGuardReadiness(&item, *server, stackReader)
 	return httpx.ConditionalSuccess(e, item, item.withoutElapsedCounters())
 }
 

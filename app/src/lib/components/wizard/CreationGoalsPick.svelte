@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useWizardField } from "#lib/wizard/validation-context.js";
+  import WizardFieldError from "./WizardFieldError.svelte";
   import type { Snippet } from "svelte";
   import { UseCaseOrb } from "@kombiverselabs/ui/usecase";
   import type { CreationGoal } from "#lib/wizard/creationGoals.js";
@@ -8,6 +10,9 @@
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import CapacityHint from "./CapacityHint.svelte";
+  import { TEMPLATE_ICONS } from "./template-icons.js";
+  import { localUseCaseArt } from "./use-case-art.js";
+  import type { CreationTemplateIcon } from "#lib/wizard/creationTemplates.js";
   import type {
     CapacityHint as CapacityHintModel,
     CapacitySize,
@@ -23,6 +28,7 @@
     cards,
     config,
     reviewMode = false,
+    installedGoals = [],
     onGoalChange,
     templates,
     ring,
@@ -34,50 +40,91 @@
     cards: CreationGoal[];
     config: GoalsSlice;
     reviewMode?: boolean;
+    /** Use cases the homelab already runs: shown as installed, never chosen again. */
+    installedGoals?: readonly string[];
     onGoalChange: (goal: GoalConfigKey, value: boolean) => void;
     /** The template row above the use cases. */
     templates?: Snippet;
     /** A chosen use case held by profiles that are on: their colours. */
-    ring?: (
-      card: CreationGoal,
-    ) => { gradient: string; label: string } | undefined;
+    ring?: (card: CreationGoal) =>
+      | {
+          gradient: string;
+          label: string;
+          marks?: {
+            id: string;
+            icon: CreationTemplateIcon;
+            surface: string;
+            accent: string;
+            on: string;
+          }[];
+        }
+      | undefined;
     capacityHint?: CapacityHintModel;
     onCapacitySize?: (size: CapacitySize) => void;
     onCapacityOmit?: (goal: string) => void;
   } = $props();
 
+  const headingId = $props.id();
+  const goalsField = useWizardField("goals");
   const appearance = useCreationContext().appearance;
   const selectedCount = $derived(cards.filter(isSelected).length);
 
+  function isInstalled(card: CreationGoal) {
+    return installedGoals.includes(card.id);
+  }
   function isSelected(card: CreationGoal) {
-    return !!card.question && config.goals?.[card.question.configKey] === true;
+    return (
+      !isInstalled(card) &&
+      !!card.question &&
+      config.goals?.[card.question.configKey] === true
+    );
+  }
+  function selectable(card: CreationGoal) {
+    return card.availability === "available" || card.availability === "planned";
   }
   function planState(card: CreationGoal) {
-    if (card.availability !== "available") return "unavailable" as const;
+    if (!selectable(card)) return "unavailable" as const;
+    // Installed reads as chosen and locked: it is in the homelab already.
+    if (isInstalled(card)) return "required" as const;
     return isSelected(card) ? ("included" as const) : ("available" as const);
   }
   function toggle(card: CreationGoal, next: boolean) {
-    if (card.question && card.availability === "available")
+    if (isInstalled(card)) return;
+    if (card.question && selectable(card))
       onGoalChange(card.question.configKey, next);
   }
   function selectionLabel(card: CreationGoal) {
+    if (isInstalled(card))
+      return `${goalTitle(card)} · ${tr("wizard.goals.installed")}`;
+    if (card.availability === "planned")
+      return [
+        goalTitle(card),
+        tr("wizard.preview.comingSoon"),
+        tr(
+          isSelected(card)
+            ? "wizard.goals.removeInterest"
+            : "wizard.goals.saveInterest",
+        ),
+        tr("wizard.goals.notInThisRelease"),
+      ].join(" · ");
     return `${tr(isSelected(card) ? "wizard.goals.remove" : "wizard.goals.add")} ${goalTitle(card)}`;
   }
   function testId(card: CreationGoal) {
-    if (card.availability !== "available") return `preview-coming-${card.id}`;
+    if (!selectable(card)) return `preview-coming-${card.id}`;
     return reviewMode ? `preview-goal-${card.id}` : card.question?.testId;
   }
   function summary(card: CreationGoal) {
-    return card.availability === "available"
-      ? goalSummary(card)
-      : tr("wizard.preview.comingSoon");
+    // Both upcoming states share a caption. Only a planned goal can be saved.
+    if (card.availability !== "available")
+      return tr("wizard.preview.comingSoon");
+    return isInstalled(card) ? tr("wizard.goals.installed") : goalSummary(card);
   }
 </script>
 
 <header class="goals-heading">
   <div>
     <p class="eyebrow">{tr("wizard.preview.eyebrow")}</p>
-    <h2>{tr("wizard.preview.title")}</h2>
+    <h2 id={headingId}>{tr("wizard.preview.title")}</h2>
     <p class="intro">{tr("wizard.preview.subtitle")}</p>
   </div>
   <div class="heading-side">
@@ -98,18 +145,44 @@
   />
 {/if}
 
-<div class="pick-grid" data-testid="creation-goals-pick">
+<WizardFieldError field={goalsField} />
+<div
+  class="pick-grid"
+  role="group"
+  aria-labelledby={headingId}
+  aria-describedby={goalsField.describedBy()}
+  data-testid="creation-goals-pick"
+>
   {#each cards as card, index (card.id)}
     <!-- The wrapper carries the card's test id and plan for journeys. -->
     {@const profileRing = ring?.(card)}
+    {@const localArt = localUseCaseArt(card.id, $appearance === "dark")}
     <div
       class="pick-orb"
       data-testid={testId(card)}
       data-plan={planState(card)}
+      data-planned={card.availability === "planned" ? "true" : undefined}
       data-profiles={profileRing ? "true" : undefined}
+      data-local-art={localArt ? "true" : undefined}
       style:--profile-ring={profileRing?.gradient}
-      title={profileRing?.label}
+      style:--local-art={localArt}
+      title={profileRing?.label ??
+        (card.availability === "planned" ? goalSummary(card) : undefined)}
     >
+      {#if profileRing?.marks?.length}
+        <!-- The profiles holding it, by icon: not colour alone. -->
+        <span class="profile-marks" aria-hidden="true">
+          {#each profileRing.marks as mark (mark.id)}
+            {@const MarkIcon = TEMPLATE_ICONS[mark.icon]}
+            <span
+              class="profile-mark"
+              style:--mark-surface={mark.surface}
+              style:--mark-accent={mark.accent}
+              style:--mark-on={mark.on}><MarkIcon size={11} /></span
+            >
+          {/each}
+        </span>
+      {/if}
       <UseCaseOrb
         name={goalTitle(card)}
         summary={summary(card)}
@@ -118,8 +191,10 @@
         planState={planState(card)}
         unavailableReason={tr("wizard.preview.comingSoonHint")}
         priority={index < 8}
-        aria-label={card.availability === "available"
-          ? selectionLabel(card)
+        aria-label={selectable(card)
+          ? [selectionLabel(card), profileRing?.label]
+              .filter(Boolean)
+              .join(" · ")
           : `${goalTitle(card)} · ${tr("wizard.preview.comingSoon")}`}
         onToggle={(next) => toggle(card, next)}
       />
@@ -181,9 +256,44 @@
     padding: 8px 0 4px;
   }
   .pick-orb {
+    position: relative;
     display: flex;
     justify-content: center;
     min-width: 0;
+  }
+  /* A painting the shared art lacks sits behind its glyph, inside the disc,
+     so the disc's muting, ring and check mark still apply. */
+  .pick-orb[data-local-art] :global(.kf-uc-art) {
+    background: var(--local-art) center 35% / cover no-repeat;
+  }
+  .pick-orb[data-local-art] :global(.kf-uc-art > svg) {
+    visibility: hidden;
+  }
+  .profile-marks {
+    position: absolute;
+    top: 4px;
+    inset-inline-end: calc(50% - 46px);
+    z-index: 1;
+    display: flex;
+    gap: 2px;
+    pointer-events: none;
+  }
+  .profile-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 1.5px solid var(--mark-accent);
+    background: var(--mark-surface);
+    color: var(--mark-on);
+  }
+  .pick-orb :global(.kf-uc-orb-summary) {
+    display: block;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    overflow: visible;
+    max-width: 100%;
   }
   /* A chosen use case that profiles hold wears their colours as its ring, in
      equal parts, in place of the single primary ring. */

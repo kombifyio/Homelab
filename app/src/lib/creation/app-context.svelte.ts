@@ -5,6 +5,7 @@
 import { fromStore } from "svelte/store";
 import { replaceState } from "$app/navigation";
 import { page } from "$app/state";
+import { creationOrigin } from "#lib/adoption/existing-home-assistant.js";
 import { readManagedServerAllowance } from "#lib/api/stacks.js";
 import { listWorkers } from "#lib/api/workers.js";
 import { renewGatewayTokenForAccountChange } from "#lib/auth/gateway-auth.js";
@@ -45,6 +46,9 @@ export function appCreationContext(
       },
       get lane() {
         return authStore.deploymentMode === "saas" ? "saas" : "self-hosted";
+      },
+      get withoutAccount() {
+        return authStore.withoutAccount;
       },
       get walletSource() {
         return authStore.walletSource;
@@ -126,6 +130,9 @@ export function appCreationContext(
     householdPeople: loadHouseholdPeople,
     get deploymentId() {
       return deploymentId();
+    },
+    get existingHomeAssistant() {
+      return creationOrigin(deploymentId(), page.shallow?.url ?? page.url);
     },
   };
 }

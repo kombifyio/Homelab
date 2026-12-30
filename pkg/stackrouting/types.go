@@ -62,22 +62,23 @@ type AdditionalDomain struct {
 // DesiredState is the durable, revisioned routing overlay for exactly one
 // stack/server/lease tuple.
 type DesiredState struct {
-	TenantID          string             `json:"-"`
-	StackID           string             `json:"stack_id"`
-	OwnerSubjectID    string             `json:"-"`
-	ServerID          string             `json:"server_id"`
-	LeaseID           string             `json:"lease_id,omitempty"`
-	Revision          int64              `json:"revision"`
-	Mode              string             `json:"mode"`
-	Domain            string             `json:"domain"`
-	AdditionalDomains []AdditionalDomain `json:"additional_domains,omitempty"`
-	Provenance        Provenance         `json:"provenance"`
-	Expectations      Expectations       `json:"expectations"`
-	RolloutStatus     string             `json:"rollout_status"`
-	RolloutJobID      string             `json:"rollout_job_id,omitempty"`
-	ReasonCode        string             `json:"reason_code,omitempty"`
-	CreatedAt         time.Time          `json:"created_at"`
-	UpdatedAt         time.Time          `json:"updated_at"`
+	TenantID                 string             `json:"-"`
+	StackID                  string             `json:"stack_id"`
+	OwnerSubjectID           string             `json:"-"`
+	ServerID                 string             `json:"server_id"`
+	LeaseID                  string             `json:"lease_id,omitempty"`
+	Revision                 int64              `json:"revision"`
+	Mode                     string             `json:"mode"`
+	Domain                   string             `json:"domain"`
+	AdditionalDomains        []AdditionalDomain `json:"additional_domains,omitempty"`
+	RemovedAdditionalDomains []string           `json:"removed_additional_domains,omitempty"`
+	Provenance               Provenance         `json:"provenance"`
+	Expectations             Expectations       `json:"expectations"`
+	RolloutStatus            string             `json:"rollout_status"`
+	RolloutJobID             string             `json:"rollout_job_id,omitempty"`
+	ReasonCode               string             `json:"reason_code,omitempty"`
+	CreatedAt                time.Time          `json:"created_at"`
+	UpdatedAt                time.Time          `json:"updated_at"`
 }
 
 // HasDomain reports whether domain is either the primary domain or one of the
@@ -132,6 +133,39 @@ func (s *DesiredState) AdditionalDomainNames() []string {
 		return nil
 	}
 	return names
+}
+
+// RemovedAdditionalDomainNames returns the normalized additional domains that
+// were explicitly detached from this routing state so rollouts strip their
+// routes.*.addresses entries while preserving unrelated node-local addresses.
+func (s *DesiredState) RemovedAdditionalDomainNames() []string {
+	if s == nil || len(s.RemovedAdditionalDomains) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(s.RemovedAdditionalDomains))
+	seen := make(map[string]struct{}, len(s.RemovedAdditionalDomains))
+	for _, raw := range s.RemovedAdditionalDomains {
+		name := normalizeDomainName(raw)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
+}
+
+// RemoveAdditionalDomainInput detaches one previously attached additional
+// custom domain without moving the homelab's primary sign-in domain.
+type RemoveAdditionalDomainInput struct {
+	Domain        string
+	EnsureRollout bool
 }
 
 // EnsureInput is the API/application-service input. Idempotency and optimistic

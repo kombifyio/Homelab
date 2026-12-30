@@ -10,6 +10,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -55,9 +56,8 @@ func InterruptedByRestart(ctx context.Context) bool {
 }
 
 // ResumesAfterRestart reports a job that the next process goes on with. The
-// others have a recovery of their own (moves, automatic updates, the schedule
-// of a restore test) or need a person to look (the exchange of a server's
-// memory).
+// others have a recovery of their own (moves between homes, automatic updates,
+// the schedule of a restore test).
 func ResumesAfterRestart(jobType JobType, targetID string, payload map[string]any) bool {
 	if strings.TrimSpace(targetID) == "" {
 		return false
@@ -66,7 +66,8 @@ func ResumesAfterRestart(jobType JobType, targetID string, payload map[string]an
 	case JobTypeStackKitLifecycle:
 		return payload["automatic_policy_authorized"] != true && payload[ScheduledRestoreCheckKey] != true
 	case JobTypeProvision, JobTypeDeploy, JobTypeDestroy, JobTypeDriftCheck, JobTypeDriftResolve,
-		JobTypeReconcileLease, JobTypeBackup, JobTypeRemoteEnrollment, JobTypeHomelabIdentityJoin, JobTypeModernLinkRenew:
+		JobTypeReconcileLease, JobTypeBackup, JobTypeRemoteEnrollment, JobTypeHomelabIdentityJoin, JobTypeModernLinkRenew,
+		JobTypeSupportIONOSMemoryReplacement:
 		return true
 	default:
 		return false
@@ -133,14 +134,35 @@ func (q *Queue) handOverJob(job *Job) {
 
 type interruptedRunContext struct{}
 
+type changingJobRecordedContext struct{}
+
 func contextWithInterruptedRun(ctx context.Context, job *Job) context.Context {
 	job.mu.RLock()
-	interrupted := job.Interrupted
-	job.mu.RUnlock()
-	if !interrupted {
+	defer job.mu.RUnlock()
+	if !job.Interrupted {
 		return ctx
 	}
+	if !ChangesNothingOnHome(job.Type, job.Payload, job.Result) {
+		// The stored start is only the latest: a job that waited overwrites it
+		// each time it goes on. No command is older than the job's row. Zero is
+		// unknown, and then no missing command counts as never sent.
+		ctx = context.WithValue(ctx, changingJobRecordedContext{}, job.Recorded)
+	}
 	return context.WithValue(ctx, interruptedRunContext{}, true)
+}
+
+// retentionMargin is how much earlier than the database, whose clock removes
+// settled commands, this process takes a missing one for possibly removed.
+const retentionMargin = time.Hour
+
+// commandsKeptSince reports that retention cannot have removed a command that
+// was queued at since or later.
+func commandsKeptSince(since time.Time) bool {
+	return commandsKeptSinceAt(since, time.Now())
+}
+
+func commandsKeptSinceAt(since, now time.Time) bool {
+	return now.Sub(since) < guardcompat.SettledCommandRetention-retentionMargin
 }
 
 // AfterRestart reports that an earlier process already ran a part of this
@@ -150,60 +172,120 @@ func AfterRestart(ctx context.Context) bool {
 	return interrupted
 }
 
+// contextWithNewRead is for a command that only reads and whose ID was made just
+// now. A change never gets it: under a new ID it could run a second time.
+func contextWithNewRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interruptedRunContext{}, false)
+}
+
+// contextWithEarlierCommands reads the record of a command also in a job that
+// was never interrupted but may come back to the same step.
+func contextWithEarlierCommands(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interruptedRunContext{}, true)
+}
+
 // stackKitCommandRecord is the durable command channel that knows the commands
 // an earlier process sent (the HTTPS agent hub).
 type stackKitCommandRecord interface {
 	stackKitCommandAwaiter
 	InspectStackKitCommandForTenant(ctx context.Context, tenantID, commandID string) (agentcontrol.CommandInspection, error)
+	WithdrawQueuedStackKitCommandForTenant(ctx context.Context, tenantID, commandID string) (agentcontrol.CommandWithdrawal, error)
 }
 
 // maxCommandRenewals bounds the IDs one command can have: each restart that
 // takes a command back before the server got it uses one.
 const maxCommandRenewals = 20
 
+func renewedCommandID(commandID string, renewal int) string {
+	if renewal == 0 {
+		return commandID
+	}
+	return fmt.Sprintf("%s-r%d", commandID, renewal)
+}
+
 // commandSentBefore finds what became of a command that an earlier process of
 // this job may have sent. It returns the stored command when the server got it
 // or still gets it, and otherwise the ID under which it can be sent now.
+// Retention may have removed an earlier ID while a later one still waits for its
+// answer, so every ID is read, and a new one follows the last that was used. A
+// job that changes the home neither sends nor takes an answer when a command may
+// have been removed: a missing ID before a used one, or a next ID that could
+// have been queued too long ago, may have run.
 func commandSentBefore(ctx context.Context, sender StackKitCommandSender, tenantID, commandID string, operation agentpb.StackKitOperation) (*agentpb.StackKitCommand, string, error) {
 	record, ok := sender.(stackKitCommandRecord)
 	if !ok || !AfterRestart(ctx) {
 		return nil, commandID, nil
 	}
+	var sent *agentpb.StackKitCommand
+	sentID, next := "", 0
+	nextSince, changes := ctx.Value(changingJobRecordedContext{}).(time.Time)
+	missing, gap := false, false
 	for renewal := 0; renewal <= maxCommandRenewals; renewal++ {
-		id := commandID
-		if renewal > 0 {
-			id = fmt.Sprintf("%s-r%d", commandID, renewal)
-		}
-		inspection, err := record.InspectStackKitCommandForTenant(ctx, tenantID, id)
+		id := renewedCommandID(commandID, renewal)
+		inspection, err := inspectEarlierCommand(ctx, record, tenantID, id)
 		if errors.Is(err, agentcontrol.ErrTransientIdentityResultUnavailable) {
 			// The answer was a one-time access that nobody received. A fresh one
 			// is asked for.
+			next, gap = renewal+1, gap || missing
 			continue
 		}
 		if err != nil {
 			return nil, "", fmt.Errorf("read the command of the earlier process: %w", err)
 		}
 		if !inspection.Found {
-			return nil, id, nil
+			missing = true
+			continue
 		}
-		if inspection.Command.GetOperation() == operation && !commandNeverRan(inspection) {
-			return inspection.Command, id, nil
+		next, gap = renewal+1, gap || missing
+		if inspection.Command.GetOperation() != operation {
+			continue
 		}
+		if commandNeverRan(inspection) {
+			if since := neverRanSince(inspection); since.After(nextSince) {
+				nextSince = since
+			}
+			continue
+		}
+		if sent != nil {
+			return nil, "", fmt.Errorf("commands %s and %s were both sent; one answer does not speak for both", sentID, id)
+		}
+		sent, sentID = inspection.Command, id
 	}
-	return nil, "", fmt.Errorf("command %s was taken back too often", commandID)
+	if sent != nil && !(changes && gap) {
+		return sent, sentID, nil
+	}
+	if changes && (gap || !commandsKeptSince(nextSince)) {
+		return nil, "", fmt.Errorf("command %s may have a record that was removed, so nobody can tell whether it ran", commandID)
+	}
+	if next > maxCommandRenewals {
+		return nil, "", fmt.Errorf("command %s was taken back too often", commandID)
+	}
+	return nil, renewedCommandID(commandID, next), nil
+}
+
+// inspectEarlierCommand reads one command and withdraws it when it still waits
+// after its authority ended. The clock here only decides when to try: a hand-out
+// that began in time may commit later, and only the write that competes with it
+// proves that no server gets the command.
+func inspectEarlierCommand(ctx context.Context, record stackKitCommandRecord, tenantID, commandID string) (agentcontrol.CommandInspection, error) {
+	inspection, err := record.InspectStackKitCommandForTenant(ctx, tenantID, commandID)
+	if err != nil || !inspection.Found || inspection.State != agentcontrol.CommandStateQueued ||
+		inspection.ExpiresAt.IsZero() || !time.Now().After(inspection.ExpiresAt) {
+		return inspection, err
+	}
+	if _, err = record.WithdrawQueuedStackKitCommandForTenant(ctx, tenantID, commandID); err != nil {
+		return inspection, fmt.Errorf("withdraw the expired command: %w", err)
+	}
+	if inspection, err = record.InspectStackKitCommandForTenant(ctx, tenantID, commandID); err == nil && !inspection.Found {
+		err = errors.New("the command was removed while it was read")
+	}
+	return inspection, err
 }
 
 // commandNeverRan reports a command that ended before a server got it.
 func commandNeverRan(inspection agentcontrol.CommandInspection) bool {
-	switch inspection.State {
-	case agentcontrol.CommandStateQueued:
-		return !inspection.ExpiresAt.IsZero() && time.Now().After(inspection.ExpiresAt)
-	case agentcontrol.CommandStateFailed:
-		return strings.HasPrefix(inspection.Error, unwindCancelledBeforeDispatch) ||
-			strings.HasPrefix(inspection.Error, unwindAuthorityExpired)
-	default:
-		return false
-	}
+	return inspection.State == agentcontrol.CommandStateFailed &&
+		(strings.HasPrefix(inspection.Error, unwindCancelledBeforeDispatch) || strings.HasPrefix(inspection.Error, unwindAuthorityExpired))
 }
 
 // answerFromEarlierProcess waits for the outcome of the command when an earlier

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -205,7 +206,7 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 	}
 	intentDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(intent))
 	id := fmt.Sprintf("relocation-%x", sha256.Sum256([]byte(tenant+"\x00"+owner+"\x00"+key)))
-	if existing, err := o.jobStore.GetJob(ctx, tenant, id); err == nil {
+	if existing, err := o.jobWithPayload(ctx, tenant, id); err == nil {
 		if existing.Type != string(jobs.JobTypeWorkloadRelocation) || existing.StackID != input.SourceStackID || existing.Result["relocation_request_sha256"] != intentDigest || existing.Payload["owner_id"] != owner {
 			return "", controlplane.ErrConflict
 		}
@@ -227,6 +228,10 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 		// The move protocol needs the fenced, durable command channel
 		// (APPLICATION-MOVE-UNWIND.md, section 5.3): refused before a job exists.
 		return "", jobs.ErrNativeMoveCommandChannelUnfenced
+	}
+	if !jobs.RelocationCommandChannelFenced(o.StackKitCommander()) {
+		// Neither resolve nor abort could settle this move later.
+		return "", jobs.ErrRelocationCommandChannelUnfenced
 	}
 	source, address, err := o.relocationNode(ctx, tenant, owner, input.SourceStackID, input.SourceAgentID, true, isNative)
 	if err != nil {
@@ -271,7 +276,7 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 	jobs.CaptureJobAuthorization(ctx, job, tenant, owner)
 	_, err = o.jobStore.CreateJob(ctx, controlplane.UpsertJobRequest{ID: id, TenantID: tenant, StackID: source.StackID, Type: string(job.Type), State: persistentStatePending, Payload: job.Payload, Result: job.Result, ScheduledFor: time.Now().UTC()})
 	if err != nil {
-		if existing, readErr := o.jobStore.GetJob(ctx, tenant, id); readErr == nil && existing.Type == string(jobs.JobTypeWorkloadRelocation) && existing.StackID == input.SourceStackID && existing.Result["relocation_request_sha256"] == intentDigest && existing.Payload["owner_id"] == owner {
+		if existing, readErr := o.jobWithPayload(ctx, tenant, id); readErr == nil && existing.Type == string(jobs.JobTypeWorkloadRelocation) && existing.StackID == input.SourceStackID && existing.Result["relocation_request_sha256"] == intentDigest && existing.Payload["owner_id"] == owner {
 			return id, nil
 		}
 		return "", err
@@ -292,7 +297,7 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 	if o == nil || o.jobStore == nil {
 		return nil, ErrStackKitLifecycleUnavailable
 	}
-	job, err := o.jobStore.GetJob(ctx, tenant, id)
+	job, err := o.jobWithPayload(ctx, tenant, id)
 	if err != nil {
 		return nil, err
 	}
@@ -346,15 +351,25 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 		return nil, controlplane.ErrConflict
 	}
 	var recoveryStore controlplane.WorkloadRelocationResolutionStore
+	var claimID string
 	if resolve {
 		var ok bool
 		recoveryStore, ok = o.jobStore.(controlplane.WorkloadRelocationResolutionStore)
 		if !ok {
 			return nil, ErrStackKitLifecycleUnavailable
 		}
-		if err := recoveryStore.ClaimWorkloadRelocationRecovery(ctx, controlplane.WorkloadRelocationResolution{TenantID: tenant, OwnerID: owner, JobID: id, PlanSHA256: stringFromAny(outcome["plan_sha256"])}); err != nil {
+		if !jobs.RelocationCommandChannelFenced(o.StackKitCommander()) {
+			// Such a channel could deliver a command after the claim was lost:
+			// refused before anything is claimed or sent.
+			return nil, fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, agentcontrol.ErrExecutionFenceUnavailable)
+		}
+		claimID, err = recoveryStore.ClaimWorkloadRelocationRecovery(ctx, controlplane.WorkloadRelocationResolution{TenantID: tenant, OwnerID: owner, JobID: id, PlanSHA256: stringFromAny(outcome["plan_sha256"])})
+		if err != nil {
 			return nil, err
 		}
+		// Every command of this recovery is enqueued only while this one claim
+		// holds the job.
+		ctx = agentcontrol.WithExecutionFence(ctx, agentcontrol.ExecutionFence{TenantID: tenant, JobID: id, OwnerID: claimID})
 		recoveryCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		ctx = recoveryCtx
@@ -370,7 +385,7 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 				case <-recoveryCtx.Done():
 					return
 				case <-ticker.C:
-					if err := recoveryStore.RenewWorkloadRelocationRecovery(recoveryCtx, tenant, id); err != nil {
+					if err := recoveryStore.RenewWorkloadRelocationRecovery(recoveryCtx, tenant, id, claimID); err != nil {
 						cancel()
 						return
 					}
@@ -380,7 +395,7 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 		defer func() {
 			cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 			defer stop()
-			_ = recoveryStore.FailWorkloadRelocationRecovery(cleanup, tenant, id, "Recovery did not reach a durable verified resolution; operation fence retained")
+			_ = recoveryStore.FailWorkloadRelocationRecovery(cleanup, tenant, id, claimID, "Recovery did not reach a durable verified resolution; operation fence retained")
 		}()
 	}
 	var proof map[string]any
@@ -401,7 +416,7 @@ func (o *Orchestrator) recoverWorkloadRelocation(ctx context.Context, tenant, ow
 		return nil, err
 	}
 	if resolve {
-		job, err = recoveryStore.ResolveWorkloadRelocation(ctx, controlplane.WorkloadRelocationResolution{TenantID: tenant, OwnerID: owner, JobID: id, PlanSHA256: stringFromAny(outcome["plan_sha256"]), Proof: proof, Outcome: resolvedOutcome, At: time.Now().UTC()})
+		job, err = recoveryStore.ResolveWorkloadRelocation(ctx, controlplane.WorkloadRelocationResolution{TenantID: tenant, OwnerID: owner, JobID: id, PlanSHA256: stringFromAny(outcome["plan_sha256"]), Proof: proof, Outcome: resolvedOutcome, ClaimID: claimID, At: time.Now().UTC()})
 		if err != nil {
 			return nil, err
 		}

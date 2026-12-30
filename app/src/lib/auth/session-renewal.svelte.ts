@@ -262,8 +262,11 @@ export interface QuietRenewalDeployment {
  */
 export function quietRenewalPortalOrigin(
   deployment: QuietRenewalDeployment,
-  location: { origin?: string; protocol?: string; hostname: string } | null =
-    typeof window === "undefined" ? null : window.location,
+  location: {
+    origin?: string;
+    protocol?: string;
+    hostname: string;
+  } | null = typeof window === "undefined" ? null : window.location,
 ): string | null {
   if (!location || !deployment.hosted || !deployment.authModeConfirmed)
     return null;
@@ -496,11 +499,9 @@ class SessionRenewalStore {
     // server-side recovery or another tab's cookie; faults never navigate.
     const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
       await import("#lib/api/auth.js");
-    const { holdToPageAccount } =
-      await import("#lib/auth/account-change.svelte.js");
+    const { authStore } = await import("#lib/stores/auth.svelte.js");
     try {
-      await holdToPageAccount(await probeV2WhoAmI());
-      return true;
+      return await authStore.adoptV2Session(await probeV2WhoAmI());
     } catch (error) {
       if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;
       if (TERMINAL_QUIET_RENEWAL_REASONS.has(renewalReasonOfError(error))) {
@@ -534,13 +535,10 @@ class SessionRenewalStore {
     if (!(await exchangeQuietToolToken(token))) return false;
     const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
       await import("#lib/api/auth.js");
-    const { holdToPageAccount } =
-      await import("#lib/auth/account-change.svelte.js");
     try {
       // The renewed session may be somebody else's: Cloud answers for whoever
       // is signed in there now.
-      await holdToPageAccount(await probeV2WhoAmI());
-      return true;
+      return await authStore.adoptV2Session(await probeV2WhoAmI());
     } catch (error) {
       if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;
       return false;
@@ -581,6 +579,8 @@ export interface SessionRenewalFetchOptions {
   method?: string;
   /** Neutral wording for a request that waits for recovery. */
   pendingMessage: string;
+  /** Renew, but reject instead of sending the request again. */
+  once?: boolean;
 }
 
 /**
@@ -588,7 +588,8 @@ export interface SessionRenewalFetchOptions {
  * the request; it runs again for the single replay, so it must rebuild
  * everything it needs (the bearer, a re-readable body). Resolves with the
  * response (the replay's, after a renewal). Rejects with
- * {@link SessionRenewalPendingError} while recovery remains pending.
+ * {@link SessionRenewalPendingError} while recovery remains pending, and with
+ * `once` also after a renewal, because the request was not carried out.
  */
 export async function fetchWithSessionRenewal(
   send: () => Promise<Response>,
@@ -613,6 +614,7 @@ export async function fetchWithSessionRenewal(
   if (typeof window === "undefined" || !(await sessionRenewal.renew(signal))) {
     throw pending(signal);
   }
+  if (options.once) throw pending(signal);
   // The single replay. A replay that still needs renewal is not replayed
   // again: it stays pending, worded neutrally.
   let replay: Response;

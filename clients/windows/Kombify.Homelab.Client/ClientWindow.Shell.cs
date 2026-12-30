@@ -8,9 +8,12 @@ namespace Kombify.Homelab.Client;
 // What the shell itself offers a person (concept "when something does not work", DESKTOP-FOUNDATION-STANDARD
 // §5.7). Two kinds of documents talk to it:
 //
-//   the shell's own failure page (about:blank, drawn by RenderFailure)
+//   the shell's own failure page (about:blank, drawn by RenderFailure) and connection page
+//   (ClientWindow.Connection.cs)
 //     retry          "Try again": runs again what failed (start, server connection, sign-in, a blocked recovery)
 //     help           "Get help": the public support page in the system browser, no account needed
+//     network-sign-in  connection page only: a fixed plain address in the system browser, where a network that wants
+//                    a sign-in shows its own page
 //
 //   the product's own document (gated like the device-context read: its revision and token)
 //     update         the update state now, and again under the same request id at every change:
@@ -62,7 +65,7 @@ internal sealed partial class ClientWindow
         {
             if (args.Cancel) return;
             _updateDocument = null;
-            if (args.Uri != "about:blank") _failureRetry = null;
+            if (args.NavigationId != _shellNavigation && args.Uri != "about:blank") _failureRetry = null;
         };
         _webView.CoreWebView2.WebMessageReceived += OnShellRequested;
     }
@@ -115,10 +118,14 @@ internal sealed partial class ClientWindow
             type = named;
 
             // The failure page is the shell's own document; it is the one about:blank this window shows.
-            if (type is ShellPrefix + "retry.v1" or ShellPrefix + "help.v1")
+            if (type is ShellPrefix + "retry.v1" or ShellPrefix + "help.v1" or ShellPrefix + "network-sign-in.v1")
             {
                 if (args.Source != "about:blank" || _webView.CoreWebView2.Source != "about:blank" || _failureRetry is null) return;
                 if (type == ShellPrefix + "help.v1") OpenExternal(SupportUrl);
+                else if (type == ShellPrefix + "network-sign-in.v1")
+                {
+                    if (_connectionPage is { OffersBrowser: true }) OpenExternal(NetworkSignInUrl);
+                }
                 else
                 {
                     var retry = _failureRetry;

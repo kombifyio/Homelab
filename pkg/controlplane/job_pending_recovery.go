@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -90,8 +91,8 @@ func (s *PostgresStore) EndPendingJob(ctx context.Context, req EndPendingJobRequ
 		return fmt.Errorf("controlplane: exact pending job identity required")
 	}
 	return s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
-		// No new job of the stack may appear between the two statements.
-		if err := LockStackJobsTx(ctx, tx, req.TenantID, req.StackID); err != nil {
+		_, live, err := lockStackForJobReleaseTx(ctx, tx, req.TenantID, req.StackID)
+		if err != nil {
 			return err
 		}
 		job, err := scanJob(tx.QueryRowContext(ctx, `
@@ -111,6 +112,9 @@ func (s *PostgresStore) EndPendingJob(ctx context.Context, req EndPendingJobRequ
 			return err
 		}
 		recordFailureOccurrenceTx(ctx, tx, job, failureOccurrenceForStoredJob(job, ""))
+		if !live {
+			return nil
+		}
 		return releaseInterruptedStackTx(ctx, tx, req.TenantID, req.StackID, req.JobID)
 	})
 }
@@ -124,11 +128,35 @@ func (s *PostgresStore) ReleaseInterruptedStack(ctx context.Context, tenantID, s
 		return fmt.Errorf("controlplane: database not configured")
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		if err := LockStackJobsTx(ctx, tx, tenantID, stackID); err != nil {
+		_, live, err := lockStackForJobReleaseTx(ctx, tx, tenantID, stackID)
+		if err != nil || !live {
 			return err
 		}
 		return releaseInterruptedStackTx(ctx, tx, tenantID, stackID, jobID)
 	})
+}
+
+// Match archiveStack: lock the stack before its content and then the job.
+// NO KEY UPDATE still lets in-flight job inserts finish their FK checks.
+// If the stack is gone a snapshot can settle the job, but must skip status release.
+func lockStackForJobReleaseTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) (string, bool, error) {
+	if stackID == "" {
+		return "", false, nil
+	}
+	var owner string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(owner_subject_id, '') FROM stacks
+		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR NO KEY UPDATE`,
+		tenantID, stackID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if err := LockStackJobsTx(ctx, tx, tenantID, stackID); err != nil {
+		return "", false, err
+	}
+	return owner, true, nil
 }
 
 func releaseInterruptedStackTx(ctx context.Context, tx *sql.Tx, tenantID, stackID, jobID string) error {

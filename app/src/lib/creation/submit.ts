@@ -17,18 +17,22 @@ import {
   clearJoinWizardIdempotencyKeys,
   clearStackCreationIdempotencyKey,
   clearSubmittedJoinWizardIdempotencyKey,
+  hasWizardAttempt,
   mintExtendWizardIdempotencyKey,
   mintJoinWizardIdempotencyKey,
   mintStackCreationIdempotencyKey,
+  type WizardAttemptMode,
 } from "#lib/wizard/idempotency-keys.js";
 import { connectedServerId } from "#lib/wizard/connected-server.js";
 import {
+  WizardInputError,
   buildExtendRunRequest,
   buildFoundRunRequest,
   buildJoinRunRequest,
 } from "#lib/wizard/wizardRunRequest.js";
 import { parseWizardConflictRecovery } from "#lib/wizard/wizard-conflict-recovery.js";
 import { parseApiError } from "#lib/api/errors.js";
+import { tr, type MessageKey } from "#lib/i18n.svelte.js";
 import type { StackConfig } from "#lib/wizard/types.js";
 import type { CreationProcess } from "./core/index";
 import { emitCreationEvent } from "./host";
@@ -83,29 +87,47 @@ function requestFor(
   }
 }
 
+function attemptMode(
+  process: CreationProcess,
+  target: CreationRunTarget,
+): WizardAttemptMode {
+  switch (process.key) {
+    case "add-server":
+      return "join";
+    case "add-server-found":
+      return "found";
+    case "join-on-server":
+      return `existing:${target.existingServerId ?? ""}`;
+    case "add-use-case":
+      return "extend";
+    default:
+      return "new";
+  }
+}
+
+export function hasCreationAttempt(
+  process: CreationProcess,
+  target: CreationRunTarget,
+): boolean {
+  return hasWizardAttempt(target.stackId ?? "", attemptMode(process, target));
+}
+
 function attemptKey(
   process: CreationProcess,
   request: WizardRunRequest,
   target: CreationRunTarget,
 ): string {
   const stackId = target.stackId ?? "";
-  switch (process.key) {
-    case "add-server":
-      return mintJoinWizardIdempotencyKey(stackId, "join");
-    case "add-server-found":
-      return mintJoinWizardIdempotencyKey(stackId, "found");
-    case "join-on-server":
-      // One attempt per server and deployment: a retry rejoins the same node.
-      return mintJoinWizardIdempotencyKey(
-        stackId,
-        `existing:${target.existingServerId ?? ""}`,
-      );
-    case "add-use-case":
+  const mode = attemptMode(process, target);
+  switch (mode) {
+    case "extend":
       // The same request keeps its key (a retry replays the attempt); a changed
       // selection or recommendation gets a new one.
       return mintExtendWizardIdempotencyKey(stackId, JSON.stringify(request));
-    default:
+    case "new":
       return mintStackCreationIdempotencyKey();
+    default:
+      return mintJoinWizardIdempotencyKey(stackId, mode);
   }
 }
 
@@ -133,6 +155,25 @@ export function forgetCreationAttempt(
   }
 }
 
+/** A stale tab must review the new choices before it can submit again. */
+export const creationCatalogChanges = new EventTarget();
+
+/** The active frame took over the validation message at the affected card. */
+export class SetupReviewOpened extends Error {}
+
+/** The server started nothing: nobody said whether Home Assistant is already there. */
+function askForHomeAssistant(
+  process: CreationProcess,
+  message: MessageKey = "wizard.goals.smartHome.originOpen",
+): never {
+  const review = new CustomEvent("smart-home-origin", {
+    cancelable: true,
+    detail: { process: process.key, message },
+  });
+  if (!creationCatalogChanges.dispatchEvent(review)) throw new SetupReviewOpened();
+  throw new WizardInputError(tr(message));
+}
+
 export async function submitCreationRun(
   process: CreationProcess,
   config: StackConfig,
@@ -140,7 +181,36 @@ export async function submitCreationRun(
 ): Promise<{ run: WizardRunResponse; request: WizardRunRequest }> {
   const request = requestFor(process, config, target);
   const key = attemptKey(process, request, target);
-  const run = await createWizardRun(request, key);
+  const run = await createWizardRun(request, key).catch((error: unknown) => {
+    type Refusal = { reason_code?: unknown; goal?: unknown; reserved?: unknown; home_assistant_present?: unknown; existing_app_search?: unknown };
+    const envelope = parseApiError(error).details as (Refusal & { details?: Refusal }) | undefined;
+    const details = envelope?.details?.reason_code ? envelope.details : envelope;
+    if (details?.reason_code === "wizard_setup_choices_changed" &&
+        (details.goal === "mail" || details.goal === "files")) {
+      const review = new CustomEvent("setup", {
+        cancelable: true,
+        detail: { goal: details.goal, process: process.key, reserved: details.reserved === true },
+      });
+      if (!creationCatalogChanges.dispatchEvent(review)) throw new SetupReviewOpened();
+    }
+    // Nothing was created: the person says first which Home Assistant they mean.
+    if (details?.reason_code === "existing_home_assistant_undecided")
+      askForHomeAssistant(
+        process,
+        details.home_assistant_present === true
+          ? "wizard.goals.smartHome.serverHasOne"
+          : details.existing_app_search && details.existing_app_search !== "complete"
+            ? "wizard.goals.smartHome.serverUnknown"
+            : undefined,
+      );
+    if (details?.reason_code === "wizard_catalog_unavailable") {
+      creationCatalogChanges.dispatchEvent(new Event("unavailable"));
+      throw new WizardInputError(tr("wizard.catalog.errorBody"));
+    }
+    if (details?.reason_code !== "wizard_profile_choices_changed") throw error;
+    creationCatalogChanges.dispatchEvent(new Event("change"));
+    throw new WizardInputError(tr("wizard.catalog.changed"));
+  });
   forgetCreationAttempt(process, target, key);
   emitCreationEvent({ event: "submitted", runId: run.run_id });
   return { run, request };

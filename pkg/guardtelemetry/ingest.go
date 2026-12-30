@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
@@ -212,32 +211,6 @@ func (i *Ingestor) sinkSamplesWithBase(identity Identity, base map[string]string
 		out = append(out, SinkSample{Name: sample.Name, Value: sample.Value, Labels: labels, Timestamp: ts})
 	}
 	return out, dropped
-}
-
-// MemoryCursors is the in-memory CursorStore.
-type MemoryCursors struct {
-	mu      sync.Mutex
-	cursors map[string]Cursor
-}
-
-// NewMemoryCursors returns an empty store.
-func NewMemoryCursors() *MemoryCursors { return &MemoryCursors{cursors: map[string]Cursor{}} }
-
-func (m *MemoryCursors) Get(_ context.Context, tenantID, workerID string) (Cursor, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cursors[tenantID+"\x00"+workerID], nil
-}
-
-func (m *MemoryCursors) Advance(_ context.Context, tenantID, workerID string, cursor Cursor, _ time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := tenantID + "\x00" + workerID
-	if existing := m.cursors[key]; existing.Epoch == cursor.Epoch && existing.LastSequence > cursor.LastSequence {
-		return nil
-	}
-	m.cursors[key] = cursor
-	return nil
 }
 
 // PostgresCursors is the CursorStore over the control-plane database.

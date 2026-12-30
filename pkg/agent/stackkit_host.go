@@ -207,6 +207,11 @@ var hostCapabilities = []hostCapability{
 	{stackkitcommand.HostUnitJournalCapability, func(*StackKitExecutor, string) bool {
 		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("systemctl") && installedTool("journalctl")
 	}},
+	// Only the split Guard's executor, whose own admission binds the command to
+	// this server, prepares a container runtime.
+	{stackkitcommand.HostRuntimePrepareCapability, func(*StackKitExecutor, string) bool {
+		return runtimePreparationAvailable()
+	}},
 	{stackkitcommand.HostUnitNamesCapability, func(*StackKitExecutor, string) bool {
 		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("systemctl")
 	}},
@@ -225,6 +230,10 @@ var hostCapabilities = []hostCapability{
 	// The way in runs a container and its token file belongs to that container's
 	// account, so the address needs root and Docker comes with the home.
 	{stackkitcommand.HomeAddressCapability, func(_ *StackKitExecutor, release string) bool {
+		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != ""
+	}},
+	// The same, by a Guard that knows the personal server addresses of phone apps.
+	{stackkitcommand.HomeAddressAppHostsCapability, func(_ *StackKitExecutor, release string) bool {
 		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != ""
 	}},
 	// Changing the home's address stops and starts its containers and its way in.

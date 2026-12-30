@@ -1,9 +1,8 @@
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
   import { ShieldAlert, ShieldCheck, ShieldQuestionMark } from "@lucide/svelte";
-  import { collectGuardEvidence } from "#lib/api/guard.js";
   import type { CanonicalServer } from "#lib/api/registry.js";
-  import { assessGuard } from "#lib/guard/facts.js";
+  import { readGuardAssessment } from "#lib/guard/facts.js";
 
   interface Props {
     server: CanonicalServer | null | undefined;
@@ -15,24 +14,10 @@
     href?: string;
   }
 
-  let {
-    server,
-    capabilities,
-    settingsRefused = false,
-    href,
-  }: Props = $props();
+  let { server, href }: Props = $props();
 
-  // Derived from the same persisted facts as the panel, at the moment the list
-  // was read; a list refresh re-derives it.
-  const assessment = $derived(
-    assessGuard(
-      {
-        ...collectGuardEvidence(server, capabilities),
-        ...(settingsRefused ? { settings_refused: true } : {}),
-      },
-      Date.now(),
-    ),
-  );
+  // Rendered directly from the backend's persisted `guard_readiness` verdict.
+  const assessment = $derived(readGuardAssessment(server));
 
   const total = $derived(assessment.facts.length);
   const label = $derived(

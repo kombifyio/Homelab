@@ -75,9 +75,18 @@ func HomeReachChangeOf(config map[string]any) (*HomeReachChange, error) {
 	return &change, nil
 }
 
-// RequireNoOpenChange refuses a change of a stack while the owner's choice for
-// refused settings waits or the home's address changes.
+// RequireNoOpenChange refuses a change made from the stored StackSpec while
+// another change is unfinished or a rollback left that StackSpec undecided.
 func RequireNoOpenChange(config map[string]any) error {
+	if err := RequireNoUnfinishedChange(config); err != nil {
+		return err
+	}
+	return RequireDecidedRollback(config)
+}
+
+// RequireNoUnfinishedChange refuses a change of a stack while the owner's choice
+// for refused settings waits or the home's address changes.
+func RequireNoUnfinishedChange(config map[string]any) error {
 	if err := RequireNoPendingSettlement(config); err != nil {
 		return err
 	}

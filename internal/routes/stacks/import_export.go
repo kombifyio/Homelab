@@ -4,14 +4,15 @@
 package stacks
 
 import (
+	"bytes"
 	"encoding/json"
-	"github.com/kombifyio/homelab/internal/routes/auth"
 	"io"
 	"net/http"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/kombifyio/homelab/internal/routes/auth"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/artifactdelivery"
@@ -19,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 const (
@@ -27,6 +29,7 @@ const (
 	importValidationErrorCodeKey    = "code"
 	importValidationErrorPathKey    = "path"
 	importValidationErrorMessageKey = "message"
+	maxImportBodyBytes              = specv2.MaxCandidateSpecBytes
 )
 
 func RegisterImportExportRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch *orchestrator.Orchestrator, mode config.DeploymentMode, featureChecker managedRuntimeFeatureChecker) {
@@ -61,7 +64,8 @@ func RegisterImportExportRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStor
 }
 
 type importExportRouteHandlers struct {
-	create crudRouteHandlers
+	create             crudRouteHandlers
+	candidateValidator specv2.CandidateValidator
 }
 
 type stackExport struct {
@@ -138,13 +142,61 @@ func (h importExportRouteHandlers) importStack(e *httpx.Event) error {
 		return bodyErr
 	}
 
-	req, msg := importCreateStackRequestFromBody(body, e.Request.Header.Get("Content-Type"))
+	document, inventory, bound := importCandidateDocuments(body)
+	req, msg := importCreateStackRequestFromBody(document, e.Request.Header.Get("Content-Type"))
 	if msg != "" {
+		if bound || claimsNativeImportDocument(document) {
+			result, err := h.validateNativeImport(e, document, inventory)
+			if err != nil {
+				return err
+			}
+			if !result.Valid {
+				return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "StackKits rejected the import candidate", result)
+			}
+		}
 		return httpx.BadRequest(e, msg)
+	}
+	if rejected, entitlementErr := h.create.rejectUnauthorizedManagedRuntimePreValidate(e, ownerID, req); rejected || entitlementErr != nil {
+		return entitlementErr
+	}
+	var nativeSpec map[string]any
+	var validation *specv2.CandidateValidation
+	var importInventorySHA256 string
+	if bound || isNativeImport(req.StackSpec) {
+		result, err := h.validateNativeImport(e, document, inventory)
+		if err != nil {
+			return err
+		}
+		if !result.Valid {
+			return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "StackKits rejected the import candidate", result)
+		}
+		nativeSpec = req.StackSpec
+		// Keep integer precision when copying the accepted JSON into the handoff.
+		decoder := json.NewDecoder(bytes.NewReader(document))
+		decoder.UseNumber()
+		var exactJSON map[string]any
+		if err := decoder.Decode(&exactJSON); err == nil {
+			nativeSpec = exactJSON
+		}
+		validation = &result
+		if len(bytes.TrimSpace(inventory)) != 0 {
+			importInventorySHA256 = specv2.ImportInventoryDigest(inventory)
+		}
+		metadata, _ := mapFromAny(nativeSpec["metadata"])
+		req.Name = fieldString(metadata, "name")
+		// Homelab's own policy checks still see the full input. Keep the
+		// validated candidate separate from the mutable create request.
+		req.StackSpec = cloneMapForMutation(nativeSpec)
 	}
 	normalized, msg := normalizeCreateStackRequest(req)
 	if msg != "" {
 		return httpx.BadRequest(e, msg)
+	}
+	normalized.StackSpecV2 = nativeSpec
+	normalized.importValidation = validation
+	normalized.importInventorySHA256 = importInventorySHA256
+	if importInventorySHA256 != "" {
+		normalized.importInventory = string(inventory)
 	}
 	if requestsModernHomelab(normalized) {
 		return refuseModernOutsideWizard(e)
@@ -159,11 +211,20 @@ func (h importExportRouteHandlers) importStack(e *httpx.Event) error {
 	if denial != nil {
 		return denial.write(e)
 	}
+	if nativeSpec != nil {
+		kit, _ := mapFromAny(nativeSpec["kit"])
+		// The job receives the exact native projection through stack_spec_v2.
+		// Its legacy transport fields stay outside the CUE-owned document.
+		normalized.UserConfig = map[string]any{"stackkit": fieldString(kit, "slug")}
+		normalized.UserConfigRaw = ""
+		normalized.UserConfigFormat = ""
+	}
 	return h.create.createNormalizedStack(e, ownerID, tenantID, normalized)
 }
 
 func (h importExportRouteHandlers) validateImport(e *httpx.Event) error {
-	if _, authErr := requireStackAuth(e); authErr != nil {
+	ownerID, authErr := requireStackAuth(e)
+	if authErr != nil {
 		return authErr
 	}
 
@@ -172,19 +233,101 @@ func (h importExportRouteHandlers) validateImport(e *httpx.Event) error {
 		return bodyErr
 	}
 
-	spec, validationErr := parseImportValidationSpec(body, e.Request.Header.Get("Content-Type"))
+	document, inventory, bound := importCandidateDocuments(body)
+	spec, validationErr := parseImportValidationSpec(document, e.Request.Header.Get("Content-Type"))
 	if validationErr != nil {
+		if bound || claimsNativeImportDocument(document) {
+			validation, err := h.validateNativeImport(e, document, inventory)
+			if err != nil {
+				return err
+			}
+			return httpx.Success(e, http.StatusOK, validation)
+		}
 		return httpx.Success(e, http.StatusOK, validationErr)
 	}
 
-	validation := ValidateKombinationSpec(spec)
-	return httpx.Success(e, http.StatusOK, validation)
+	if bound || isNativeImport(spec) {
+		validation, err := h.validateNativeImport(e, document, inventory)
+		if err != nil {
+			return err
+		}
+		if validation.Valid {
+			validation.Warnings = h.previewHomelabImportWarnings(e, ownerID, spec)
+		}
+		return httpx.Success(e, http.StatusOK, validation)
+	}
+	return httpx.Success(e, http.StatusOK, ValidateKombinationSpec(spec))
+}
+
+func claimsNativeImportDocument(document []byte) bool {
+	return bytes.Contains(document, []byte("stackkit/v2")) ||
+		bytes.Contains(document, []byte("kind: StackSpec")) ||
+		bytes.Contains(document, []byte(`"kind":"StackSpec"`))
+}
+
+// previewHomelabImportWarnings surfaces Homelab-specific creation policies
+// (reserved platform names, wizard-only Modern Homelab founding, and duplicate
+// StackKit instance IDs) read-only during preview without mutating StackKits
+// candidate validity or creating any records.
+func (h importExportRouteHandlers) previewHomelabImportWarnings(e *httpx.Event, ownerID string, spec map[string]any) []specv2.CandidateIssue {
+	var warnings []specv2.CandidateIssue
+	metadata, _ := mapFromAny(spec["metadata"])
+	if name := fieldString(metadata, "name"); name != "" && isReservedCreateStackName(name) {
+		warnings = append(warnings, specv2.CandidateIssue{
+			Code:    "reserved_stack_name",
+			Path:    "metadata.name",
+			Message: "Homelab Runtime is the platform name. Choose a Homelab name that is not homelab, homelab-*, kombify-homelab, or kombifyhomelab.",
+		})
+	}
+	if requestsModernHomelab(normalizedCreateStackRequest{UserConfig: spec}) {
+		warnings = append(warnings, specv2.CandidateIssue{
+			Code:    "modern_homelab_wizard_run_required",
+			Path:    "kit.slug",
+			Message: "Modern Homelab is founded through the creation wizard run, which binds a home server and a cloud server.",
+		})
+	}
+	if instanceID := specv2.StackKitInstanceID(spec); instanceID != "" && h.create.stackStore != nil {
+		if tenantID, tenantErr := tenantguard.TenantScope(tenantIDFromRequest(e), ownerID, "homelab.stacks.import"); tenantErr == nil {
+			if existing, err := h.create.stackStore.ListStacksByTenant(e.Request.Context(), tenantID); err == nil {
+				for _, stack := range existing {
+					if stack.StackKitInstanceID == instanceID && stack.Status != "deleted" {
+						warnings = append(warnings, specv2.CandidateIssue{
+							Code:    "stackkit_instance_conflict",
+							Path:    "metadata.stackId",
+							Message: "StackKit instance identity already exists in this homelab.",
+						})
+						break
+					}
+				}
+			}
+		}
+	}
+	return warnings
+}
+
+// The standalone YAML/JSON import still carries just StackSpec. A bound
+// import can also supply the exact observed Inventory as a JSON sibling.
+func importCandidateDocuments(body []byte) (spec, inventory []byte, bound bool) {
+	var request struct {
+		StackSpec json.RawMessage `json:"stack_spec"`
+		Inventory json.RawMessage `json:"inventory"`
+	}
+	if json.Unmarshal(body, &request) == nil && len(request.StackSpec) > 0 {
+		return request.StackSpec, request.Inventory, true
+	}
+	return body, nil, false
 }
 
 func readNonEmptyImportBody(e *httpx.Event) ([]byte, error) {
-	body, err := io.ReadAll(e.Request.Body)
+	body, err := io.ReadAll(io.LimitReader(e.Request.Body, maxImportBodyBytes+1))
 	if err != nil {
 		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Failed to read request body", nil)
+	}
+	if len(body) > maxImportBodyBytes {
+		return nil, httpx.Reject(e, http.StatusRequestEntityTooLarge, ksapi.ErrCodeBadRequest,
+			"Import request body exceeds size limit", map[string]any{
+				detailsKeyReasonCode: "import_body_too_large", detailsKeyRetryable: false, "max_bytes": maxImportBodyBytes,
+			})
 	}
 	if len(body) == 0 {
 		return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Empty request body", nil)

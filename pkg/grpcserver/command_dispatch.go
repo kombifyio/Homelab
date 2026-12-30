@@ -25,19 +25,13 @@ const diagnosticCommandHealthCheck, diagnosticCommandGetLogs = "health_check", "
 
 var errDirectIaCRetired = errors.New("direct tofu/terramate commands are retired; use the typed StackKits command path")
 
-// CommandStream implements agentpb.AgentServiceServer.CommandStream
-func (s *Server) CommandStream(stream grpc.BidiStreamingServer[agentpb.AgentMessage, agentpb.CoreMessage]) error {
-	// First message should identify the agent
-	msg, err := stream.Recv()
-	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "failed to receive initial message: %v", err)
-	}
+// agentCommandStream is the server side of one agent's command stream.
+type agentCommandStream = grpc.BidiStreamingServer[agentpb.AgentMessage, agentpb.CoreMessage]
 
-	agentID := msg.AgentId
-	if agentID == "" {
-		return status.Error(codes.InvalidArgument, "agent_id is required in initial message")
-	}
-	if err := s.authorizeCommandStream(stream.Context(), agentID); err != nil {
+// CommandStream implements agentpb.AgentServiceServer.CommandStream
+func (s *Server) CommandStream(stream agentCommandStream) error {
+	agentID, err := s.openCommandStream(stream)
+	if err != nil {
 		return err
 	}
 
@@ -48,80 +42,124 @@ func (s *Server) CommandStream(stream grpc.BidiStreamingServer[agentpb.AgentMess
 	defer close(done)
 
 	// Goroutine to send commands to agent using backpressure-aware queues (S7)
-	go func() {
-		// Polling ticker for queue checks (backpressure queues don't use channels directly)
-		ticker := time.NewTicker(50 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				if !s.agentConnected(agentID) {
-					return
-				}
-				stackKitEntry, found := s.stackKitCommandQueue.DequeueWithFilter(func(entry *stackKitCommandEntry) bool {
-					return entry.AgentID == agentID
-				})
-				if found {
-					coreMsg := &agentpb.CoreMessage{
-						MessageId: stackKitEntry.Command.CommandId,
-						Payload: &agentpb.CoreMessage_StackkitCommand{
-							StackkitCommand: stackKitEntry.Command,
-						},
-					}
-					if err := stream.Send(coreMsg); err != nil {
-						s.log.Error("send_stackkit_command_error", "error", err, "agent_id", agentID)
-						if queueErr := s.stackKitCommandQueue.Enqueue(stackKitEntry); queueErr != nil {
-							s.log.Error("stackkit_requeue_failed", "error", queueErr.Error(), "cmd_id", stackKitEntry.Command.CommandId)
-						}
-						return
-					}
-					s.log.Info(
-						"stackkit_command_sent",
-						"cmd_id", stackKitEntry.Command.CommandId,
-						"agent_id", agentID,
-						"operation", stackKitEntry.Command.Operation.String(),
-					)
-					continue
-				}
-
-				// S7: Check diagnostic command queue
-				cmd, found := s.commandQueue.DequeueWithFilter(func(c *AgentCommand) bool {
-					return c.AgentID == agentID
-				})
-				if found {
-					// Send command to agent using oneof payload
-					coreMsg := &agentpb.CoreMessage{
-						MessageId: cmd.ID,
-						Payload: &agentpb.CoreMessage_Execute{
-							Execute: &agentpb.ExecuteCommand{
-								CommandId:        cmd.ID,
-								Command:          cmd.Command,
-								Args:             cmd.Args,
-								Environment:      cmd.Environment,
-								WorkingDirectory: cmd.WorkDir,
-								TimeoutSeconds:   int32(cmd.Timeout.Seconds()),
-							},
-						},
-					}
-
-					if err := stream.Send(coreMsg); err != nil {
-						s.log.Error("send_command_error", "error", err, "agent_id", agentID)
-						// Re-queue the command if send failed
-						if qErr := s.commandQueue.Enqueue(cmd); qErr != nil {
-							s.log.Error("command_requeue_failed", "error", qErr.Error(), "cmd_id", cmd.ID)
-						}
-						return
-					}
-					s.log.Info("command_sent", "cmd_id", cmd.ID, "agent_id", agentID)
-				}
-			}
-		}
-	}()
+	go s.dispatchQueuedCommands(stream, agentID, done)
 
 	// Main loop to receive messages from agent
+	return s.receiveAgentMessages(stream, agentID)
+}
+
+// openCommandStream reads the identifying first message and authorizes the
+// agent it names before anything is delivered on the stream.
+func (s *Server) openCommandStream(stream agentCommandStream) (string, error) {
+	msg, err := stream.Recv()
+	if err != nil {
+		return "", status.Errorf(codes.InvalidArgument, "failed to receive initial message: %v", err)
+	}
+
+	agentID := msg.AgentId
+	if agentID == "" {
+		return "", status.Error(codes.InvalidArgument, "agent_id is required in initial message")
+	}
+	if err := s.authorizeCommandStream(stream.Context(), agentID); err != nil {
+		return "", err
+	}
+	return agentID, nil
+}
+
+// dispatchQueuedCommands delivers queued commands until the stream ends, the
+// agent disconnects or a send fails.
+func (s *Server) dispatchQueuedCommands(stream agentCommandStream, agentID string, done <-chan struct{}) {
+	// Polling ticker for queue checks (backpressure queues don't use channels directly)
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			if !s.agentConnected(agentID) {
+				return
+			}
+			if !s.dispatchNextCommand(stream, agentID) {
+				return
+			}
+		}
+	}
+}
+
+// dispatchNextCommand sends at most one queued command, typed StackKits
+// commands first. It reports false when the send failed.
+func (s *Server) dispatchNextCommand(stream agentCommandStream, agentID string) bool {
+	stackKitEntry, found := s.stackKitCommandQueue.DequeueWithFilter(func(entry *stackKitCommandEntry) bool {
+		return entry.AgentID == agentID
+	})
+	if found {
+		return s.sendQueuedStackKitCommand(stream, agentID, stackKitEntry)
+	}
+
+	// S7: Check diagnostic command queue
+	cmd, found := s.commandQueue.DequeueWithFilter(func(c *AgentCommand) bool {
+		return c.AgentID == agentID
+	})
+	if found {
+		return s.sendQueuedDiagnosticCommand(stream, agentID, cmd)
+	}
+	return true
+}
+
+func (s *Server) sendQueuedStackKitCommand(stream agentCommandStream, agentID string, entry *stackKitCommandEntry) bool {
+	coreMsg := &agentpb.CoreMessage{
+		MessageId: entry.Command.CommandId,
+		Payload: &agentpb.CoreMessage_StackkitCommand{
+			StackkitCommand: entry.Command,
+		},
+	}
+	if err := stream.Send(coreMsg); err != nil {
+		s.log.Error("send_stackkit_command_error", "error", err, "agent_id", agentID)
+		if queueErr := s.stackKitCommandQueue.Enqueue(entry); queueErr != nil {
+			s.log.Error("stackkit_requeue_failed", "error", queueErr.Error(), "cmd_id", entry.Command.CommandId)
+		}
+		return false
+	}
+	s.log.Info(
+		"stackkit_command_sent",
+		"cmd_id", entry.Command.CommandId,
+		"agent_id", agentID,
+		"operation", entry.Command.Operation.String(),
+	)
+	return true
+}
+
+func (s *Server) sendQueuedDiagnosticCommand(stream agentCommandStream, agentID string, cmd *AgentCommand) bool {
+	// Send command to agent using oneof payload
+	coreMsg := &agentpb.CoreMessage{
+		MessageId: cmd.ID,
+		Payload: &agentpb.CoreMessage_Execute{
+			Execute: &agentpb.ExecuteCommand{
+				CommandId:        cmd.ID,
+				Command:          cmd.Command,
+				Args:             cmd.Args,
+				Environment:      cmd.Environment,
+				WorkingDirectory: cmd.WorkDir,
+				TimeoutSeconds:   int32(cmd.Timeout.Seconds()),
+			},
+		},
+	}
+
+	if err := stream.Send(coreMsg); err != nil {
+		s.log.Error("send_command_error", "error", err, "agent_id", agentID)
+		// Re-queue the command if send failed
+		if qErr := s.commandQueue.Enqueue(cmd); qErr != nil {
+			s.log.Error("command_requeue_failed", "error", qErr.Error(), "cmd_id", cmd.ID)
+		}
+		return false
+	}
+	s.log.Info("command_sent", "cmd_id", cmd.ID, "agent_id", agentID)
+	return true
+}
+
+func (s *Server) receiveAgentMessages(stream agentCommandStream, agentID string) error {
 	for {
 		msg, err := stream.Recv()
 		if err == io.EOF {
@@ -132,99 +170,120 @@ func (s *Server) CommandStream(stream grpc.BidiStreamingServer[agentpb.AgentMess
 			s.log.Error("stream_recv_error", "error", err, "agent_id", agentID)
 			return err
 		}
-
-		// Handle different payload types using oneof
-		switch payload := msg.Payload.(type) {
-		case *agentpb.AgentMessage_CommandResult:
-			// Command result from agent
-			if payload.CommandResult != nil {
-				result := &CommandResult{
-					CommandID:  payload.CommandResult.CommandId,
-					AgentID:    agentID,
-					ExitCode:   int(payload.CommandResult.ExitCode),
-					Stdout:     payload.CommandResult.Stdout,
-					Stderr:     payload.CommandResult.Stderr,
-					StartedAt:  time.Unix(payload.CommandResult.StartedAtUnix, 0),
-					FinishedAt: time.Unix(payload.CommandResult.FinishedAtUnix, 0),
-				}
-
-				select {
-				case s.resultQueue <- result:
-					s.log.Info("result_received", "cmd_id", result.CommandID, "agent_id", agentID)
-				default:
-					s.log.Warn("result_queue_full")
-				}
-			}
-
-		case *agentpb.AgentMessage_TofuResult:
-			if payload.TofuResult != nil {
-				s.log.Warn("retired_tofu_result_ignored",
-					"cmd_id", payload.TofuResult.CommandId,
-					"agent_id", agentID,
-				)
-			}
-
-		case *agentpb.AgentMessage_StackkitResult:
-			if payload.StackkitResult != nil {
-				if err := s.stackKitHandler.HandleResult(payload.StackkitResult, agentID); err != nil {
-					s.log.Warn(
-						"stackkit_result_rejected",
-						"error", err.Error(),
-						"cmd_id", payload.StackkitResult.CommandId,
-						"agent_id", agentID,
-					)
-				} else {
-					s.recordStackKitRoundTrip(stream.Context(), agentID, payload.StackkitResult)
-					s.appendStackKitResultLogs(agentID, payload.StackkitResult)
-					s.log.Info(
-						"stackkit_result_received",
-						"cmd_id", payload.StackkitResult.CommandId,
-						"agent_id", agentID,
-						"success", payload.StackkitResult.Success,
-					)
-				}
-			}
-
-		case *agentpb.AgentMessage_LogEntry:
-			// Log message from agent
-			if payload.LogEntry != nil {
-				entry := AgentLogEntry{
-					AgentID:   agentID,
-					Source:    "agent-grpc",
-					Timestamp: time.Unix(payload.LogEntry.TimestampUnix, 0),
-					Level:     payload.LogEntry.Level,
-					Message:   payload.LogEntry.Message,
-					Fields:    payload.LogEntry.Fields,
-				}
-				s.addAgentLog(agentID, entry)
-				entry = normalizeRuntimeLogEntry(entry, time.Now().UTC())
-				s.log.Info("agent_log",
-					"agent_id", agentID,
-					"level", entry.Level,
-					"message", entry.Message,
-					"stack_id", entry.StackID,
-					"job_id", entry.JobID,
-					"lease_id", entry.LeaseID,
-					"provider", entry.Provider,
-				)
-			}
-
-		case *agentpb.AgentMessage_ServiceStatus:
-			// Service status update
-			if payload.ServiceStatus != nil {
-				s.log.Info("service_status",
-					"agent_id", agentID,
-					"service_id", payload.ServiceStatus.ServiceId,
-					"state", payload.ServiceStatus.State,
-					"healthy", payload.ServiceStatus.Healthy,
-				)
-			}
-
-		default:
-			// Just a heartbeat message (no payload)
-			s.UpdateHeartbeat(agentID, nil)
-		}
+		s.handleAgentMessage(stream.Context(), agentID, msg)
 	}
+}
+
+// handleAgentMessage routes one message by its oneof payload. A typed payload
+// without content is ignored and does not count as a heartbeat.
+func (s *Server) handleAgentMessage(ctx context.Context, agentID string, msg *agentpb.AgentMessage) {
+	switch payload := msg.Payload.(type) {
+	case *agentpb.AgentMessage_CommandResult:
+		s.acceptCommandResult(agentID, payload.CommandResult)
+	case *agentpb.AgentMessage_TofuResult:
+		s.ignoreRetiredTofuResult(agentID, payload.TofuResult)
+	case *agentpb.AgentMessage_StackkitResult:
+		s.acceptStackKitResult(ctx, agentID, payload.StackkitResult)
+	case *agentpb.AgentMessage_LogEntry:
+		s.acceptAgentLogEntry(agentID, payload.LogEntry)
+	case *agentpb.AgentMessage_ServiceStatus:
+		s.logServiceStatus(agentID, payload.ServiceStatus)
+	default:
+		// Just a heartbeat message (no payload)
+		_ = s.UpdateHeartbeat(agentID, nil)
+	}
+}
+
+func (s *Server) acceptCommandResult(agentID string, reported *agentpb.CommandResult) {
+	if reported == nil {
+		return
+	}
+	result := &CommandResult{
+		CommandID:  reported.CommandId,
+		AgentID:    agentID,
+		ExitCode:   int(reported.ExitCode),
+		Stdout:     reported.Stdout,
+		Stderr:     reported.Stderr,
+		StartedAt:  time.Unix(reported.StartedAtUnix, 0),
+		FinishedAt: time.Unix(reported.FinishedAtUnix, 0),
+	}
+
+	select {
+	case s.resultQueue <- result:
+		s.log.Info("result_received", "cmd_id", result.CommandID, "agent_id", agentID)
+	default:
+		s.log.Warn("result_queue_full")
+	}
+}
+
+func (s *Server) ignoreRetiredTofuResult(agentID string, result *agentpb.TofuResult) {
+	if result == nil {
+		return
+	}
+	s.log.Warn("retired_tofu_result_ignored",
+		"cmd_id", result.CommandId,
+		"agent_id", agentID,
+	)
+}
+
+func (s *Server) acceptStackKitResult(ctx context.Context, agentID string, result *agentpb.StackKitResult) {
+	if result == nil {
+		return
+	}
+	if err := s.stackKitHandler.HandleResult(result, agentID); err != nil {
+		s.log.Warn(
+			"stackkit_result_rejected",
+			"error", err.Error(),
+			"cmd_id", result.CommandId,
+			"agent_id", agentID,
+		)
+		return
+	}
+	s.recordStackKitRoundTrip(ctx, agentID, result)
+	s.appendStackKitResultLogs(agentID, result)
+	s.log.Info(
+		"stackkit_result_received",
+		"cmd_id", result.CommandId,
+		"agent_id", agentID,
+		"success", result.Success,
+	)
+}
+
+func (s *Server) acceptAgentLogEntry(agentID string, reported *agentpb.LogEntry) {
+	if reported == nil {
+		return
+	}
+	entry := AgentLogEntry{
+		AgentID:   agentID,
+		Source:    "agent-grpc",
+		Timestamp: time.Unix(reported.TimestampUnix, 0),
+		Level:     reported.Level,
+		Message:   reported.Message,
+		Fields:    reported.Fields,
+	}
+	s.addAgentLog(agentID, entry)
+	entry = normalizeRuntimeLogEntry(entry, time.Now().UTC())
+	s.log.Info("agent_log",
+		"agent_id", agentID,
+		"level", entry.Level,
+		"message", entry.Message,
+		"stack_id", entry.StackID,
+		"job_id", entry.JobID,
+		"lease_id", entry.LeaseID,
+		"provider", entry.Provider,
+	)
+}
+
+func (s *Server) logServiceStatus(agentID string, update *agentpb.ServiceStatus) {
+	if update == nil {
+		return
+	}
+	s.log.Info("service_status",
+		"agent_id", agentID,
+		"service_id", update.ServiceId,
+		"state", update.State,
+		"healthy", update.Healthy,
+	)
 }
 
 func (s *Server) agentConnected(agentID string) bool {

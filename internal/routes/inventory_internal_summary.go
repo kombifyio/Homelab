@@ -194,6 +194,9 @@ func (h inventoryHandlers) configuredUseCases(e *httpx.Event, ctx context.Contex
 		httpx.RecordDependencyFailure(e, "runtime_summary.use_case_catalog", err)
 	}
 	workloads, specsKnown := h.ownerDesiredWorkloads(e, ctx, scope, homelab.ID)
+	if !specsKnown && h.homelabRemoved(e, ctx, scope, homelab.ID, wizard.LastRunID) {
+		return goals
+	}
 	for _, goal := range wizard.Goals {
 		if strings.TrimSpace(goal) == "" {
 			httpx.RecordDependencyFailure(e, "runtime_summary.homelab", errors.New("invalid wizard goal"))
@@ -240,6 +243,29 @@ func (h inventoryHandlers) configuredUseCases(e *httpx.Event, ctx context.Contex
 		goals = append(goals, item)
 	}
 	return goals
+}
+
+// homelabRemoved reports that the owner removed the homelab the saved goals
+// belong to, so none of them is desired any more. A choice saved after the
+// removal that still waits for its deployment counts again.
+func (h inventoryHandlers) homelabRemoved(e *httpx.Event, ctx context.Context, scope inventoryScope, homelabID, lastRunID string) bool {
+	if h.ownerStackSpecs == nil {
+		return false
+	}
+	removed, err := h.ownerStackSpecs.OwnerHomelabRemoved(ctx, scope.tenantID, scope.ownerID, homelabID)
+	if err != nil {
+		httpx.RecordDependencyFailure(e, "runtime_summary.removed_homelab", err)
+		return false
+	}
+	if !removed || h.wizardRuns == nil || lastRunID == "" {
+		return removed
+	}
+	run, err := h.wizardRuns.GetLatestWizardRunByOwner(ctx, scope.tenantID, scope.ownerID)
+	if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+		httpx.RecordDependencyFailure(e, "runtime_summary.wizard_run", err)
+		return false
+	}
+	return run == nil || run.ID != lastRunID || run.StackID != ""
 }
 
 func (h inventoryHandlers) ownerDesiredWorkloads(e *httpx.Event, ctx context.Context, scope inventoryScope, homelabID string) (map[string]map[string]bool, bool) {
@@ -597,7 +623,7 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		h.writeRuntimeSummaryError(e, err)
 		return
 	}
-	services, sources, withheld, err := app.allServiceSources(ctx, scope)
+	services, sources, withheld, err := app.allServiceSources(ctx, scope, "")
 	if err != nil {
 		h.writeRuntimeSummaryError(e, err)
 		return

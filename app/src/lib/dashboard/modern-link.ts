@@ -11,8 +11,8 @@ export interface ModernLinkLine {
   action?: string;
 }
 
-// The refusals only a new rollout clears: the link's binding, a node or the
-// pinned release changed, or a node lost its kernel link after a reboot.
+// A rollout can restore a changed binding, update a node or bring back a
+// kernel link after a reboot. Renewal itself never binds a new address.
 const ROLLOUT_AGAIN = new Set([
   "link_apply_required",
   "modern_node_mismatch",
@@ -29,6 +29,8 @@ function reasonText(link: KitDeploymentFederationLink): string {
         : tr("stack.link.help.other.step");
     case "lease_lapsed":
       return tr("stack.link.reason.leaseLapsed");
+    case "modern_cloud_no_public_address":
+      return tr("stack.link.reason.addressUnavailable");
     case "member_revoked":
       return tr("stack.link.reason.revoked");
   }

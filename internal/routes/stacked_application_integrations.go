@@ -1,7 +1,8 @@
 package routes
 
 // The two integrations an owner can choose when they "Stack it" an
-// application (D-2026-12-16-14, D-2026-12-16-15), both off unless chosen:
+// application (D-2026-12-16-14, D-2026-12-16-15) or in the document of one they
+// create, both off unless chosen:
 //
 //   - security observability: the Guard reads the operating-system package
 //     inventory of the stacked application's container (it admits only that
@@ -107,8 +108,14 @@ func (h workerRouteHandlers) observeStackedApplications(ctx context.Context, wor
 	if !ok {
 		return
 	}
+	reported := reportedByContainer(services)
+	if h.applicationCreations.carry(ctx, worker, nodeID, nodeRef, rows, apps, reported) {
+		if apps, rows, nodeRef, ok = stackedApplicationsOf(ctx, h.stackStore, store, strings.TrimSpace(worker.TenantID), strings.TrimSpace(worker.StackID), nodeID); !ok {
+			return
+		}
+	}
 	monitored := monitoredNames(apps)
-	kuma, stored := h.observeServerRows(ctx, worker, nodeID, rows, apps, reportedByContainer(services))
+	kuma, stored := h.observeServerRows(ctx, worker, nodeID, rows, apps, reported)
 	patch := map[string]any{}
 	if record, changed := h.reconcileMonitoringIfChanged(ctx, worker, nodeID, nodeRef, monitored, kuma, priorMonitoring); changed {
 		patch[workerMonitoringKey] = record

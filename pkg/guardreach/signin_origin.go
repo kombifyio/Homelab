@@ -139,23 +139,25 @@ func isManagedSignInOrAddressDomain(domain string) bool {
 	return isKombifyControlOrAddressDomain(d) || d == "kombifyid.com" || strings.HasSuffix(d, signInDomainSuffix)
 }
 
-// signInSiteForOwnerKey derives the key-bound h<24 hex>.kombifyid.com sign-in
-// site from the 43-character unpadded base64url Ed25519 Owner public key,
+// ownerSignInIdentity derives the key-bound sign-in site and enrollment pin
+// from the 43-character unpadded base64url Ed25519 Owner public key,
 // matching StackKits foundation.SignInSiteForEncodedOwnerKey.
-func signInSiteForOwnerKey(encoded string) (string, bool) {
+func ownerSignInIdentity(encoded string) (site, fingerprint string, ok bool) {
 	if !signInOwnerKeyPattern.MatchString(encoded) {
-		return "", false
+		return "", "", false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil || len(raw) != 32 || base64.RawURLEncoding.EncodeToString(raw) != encoded {
-		return "", false
+		return "", "", false
 	}
 	h := sha256.New()
 	h.Write([]byte(signInNameDerivationContext))
 	h.Write([]byte{0})
 	h.Write(raw)
 	sum := h.Sum(nil)
-	return signInSiteLabelPrefix + hex.EncodeToString(sum[:signInSiteDigestBytes]) + signInDomainSuffix, true
+	site = signInSiteLabelPrefix + hex.EncodeToString(sum[:signInSiteDigestBytes]) + signInDomainSuffix
+	pin := sha256.Sum256(raw)
+	return site, base64.RawURLEncoding.EncodeToString(pin[:]), true
 }
 
 // ControlPlaneSignInOrigins resolves a Guard server's public signin_origin
@@ -302,7 +304,7 @@ func stackSpecExplicitSignInOrigin(spec map[string]any) (specSignInOrigin, error
 		return specSignInOrigin{}, errSignInOriginConflict
 	}
 	if ownerKey != "" {
-		site, ok := signInSiteForOwnerKey(ownerKey)
+		site, _, ok := ownerSignInIdentity(ownerKey)
 		if !ok {
 			return specSignInOrigin{}, ErrSignInOriginInvalid
 		}

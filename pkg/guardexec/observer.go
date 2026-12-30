@@ -64,6 +64,11 @@ type backupSetup struct {
 	At     time.Time     `json:"at"`
 	Wait   time.Duration `json:"wait"`
 	Failed bool          `json:"failed"`
+	// Binary is the digest of the CLI that tried. Another one tries at once.
+	Binary string `json:"binary,omitempty"`
+	// Repair is the backup without a program the Guard began to repair, until
+	// the repaired one was read back from systemd.
+	Repair backupRepair `json:"repair,omitzero"`
 }
 
 // NewObserver returns an observer over the pinned StackKits runtime.
@@ -133,8 +138,9 @@ func (o *Observer) HostSecurityVerify(ctx context.Context) (Observation, error) 
 // Apply is older, or whose description the current release refuses, never gets
 // it: it has no repository, or one with old snapshots that nothing runs for. Its
 // observation runs the pinned CLI's `backup ensure` first and reports what holds
-// afterwards. The repository and its snapshots stay, and a schedule the owner
-// stopped stays stopped. A readable repository is observed together with the
+// afterwards; so it does when an update took the program of the backup away
+// (backupProgram). The repository and its snapshots stay, and a schedule the
+// owner stopped stays stopped. A readable repository is observed together with the
 // backup drive; a release without `stackkit drive` leaves that part out. The
 // second result says that the schedule was read and nothing about it is wrong.
 func (o *Observer) lookAtBackup(ctx context.Context) (Observation, bool, error) {
@@ -168,12 +174,14 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 		return o.observe(ctx, agentpkg.ReadOnlyRun{Dir: workspace, Args: append(args, "--json"), Timeout: timeout})
 	}
 	var runFailed bool
+	var signed stackkitcommand.SignedBackupSchedule
 	missing := func(status Observation) bool {
 		if status.ExitCode != 0 {
 			reason := stackkitcommand.BackupStatusRefusal(status.Stdout)
 			return reason == backupNotConfigured || reason == stackkitcommand.BackupConfigurationStale
 		}
 		schedule, err := run(backupReadTimeout, "schedule", "status")
+		signed = stackkitcommand.ReadSignedBackupSchedule(schedule.Stdout)
 		absent := err == nil && schedule.Supported && stackkitcommand.BackupScheduleMissing(status.Stdout, schedule.Stdout, time.Now())
 		var open bool
 		if open, runFailed = false, false; err == nil && schedule.ExitCode == 0 {
@@ -187,14 +195,40 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 	if err != nil || !status.Supported {
 		return status, false, err
 	}
-	if !missing(status) {
-		if status.ExitCode == 0 {
+	absent, program, repair := missing(status), programPresent, o.keptBackupRepair()
+	if status.ExitCode == 0 {
+		if signed.State == "disabled" && repair != (backupRepair{}) {
+			// The owner stopped it meanwhile. There is nothing left to repair.
 			o.recordBackupSetup(false)
+			repair = backupRepair{}
+		}
+		var found backupRepair
+		if program, found = o.backupProgram(ctx, workspace, status.Stdout, signed); program == programLost {
+			repair = found
+		}
+	}
+	if program == programWaits {
+		slog.Warn("backup_program_gone_not_repaired")
+		status.BackupSetupFailed = repair != (backupRepair{})
+		status.BackupRunFailed = runFailed
+		return status, false, nil
+	}
+	if !absent && program == programPresent {
+		if status.ExitCode == 0 {
+			// A repair that was cut off after its last step is read back here.
+			if repair == (backupRepair{}) || o.backupProgramRestored(ctx, workspace, signed.Program) {
+				o.recordBackupSetup(false)
+			} else {
+				status.BackupSetupFailed = true
+			}
 		}
 		status.BackupRunFailed = runFailed
-		return status, scheduled, nil
+		return status, scheduled && !status.BackupSetupFailed, nil
 	}
-	if (o.mayChange == nil || o.mayChange()) && o.stackKit.BackupEnsureSupported(ctx) && o.backupSetupDue() {
+	if (o.mayChange == nil || o.mayChange()) && !stackKitUpdateRuns() && o.stackKit.BackupEnsureSupported(ctx) && o.backupSetupDue(repair) {
+		if program == programLost {
+			slog.Info("backup_program_gone_repairing")
+		}
 		setup, setupErr := run(15*time.Minute, "ensure")
 		failed := setupErr != nil || setup.ExitCode != 0
 		if !failed {
@@ -202,10 +236,20 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 				// The setup itself worked; the next look judges the rest.
 				o.mu.Lock()
 				defer o.mu.Unlock()
-				o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait})
+				o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Binary: o.setup.Binary, Repair: o.setup.Repair})
 				return status, false, err
 			}
-			failed = missing(status)
+			failed = missing(status) || repair != (backupRepair{}) && !o.backupProgramRestored(ctx, workspace, signed.Program)
+		}
+		if failed && program == programLost && stackKitUpdateRuns() {
+			// An update that began meanwhile held the home. This try does
+			// not hold the next one back.
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			o.keepBackupSetup(backupSetup{Failed: true, Repair: repair})
+			slog.Info("backup_program_repair_waits_for_update")
+			status.BackupSetupFailed = true
+			return status, false, nil
 		}
 		if retry := o.recordBackupSetup(failed); failed {
 			slog.Warn("backup_setup_failed", "exit_code", setup.ExitCode, "retry_in", retry.String(),
@@ -217,7 +261,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	// One failure can be another command that holds the home, a rollout for example.
-	status.BackupSetupFailed = o.setup.Failed && o.setup.Wait > backupSetupRetry
+	status.BackupSetupFailed = o.setup.Failed && (o.setup.Wait > backupSetupRetry || o.setup.Repair != (backupRepair{}))
 	status.BackupRunFailed = runFailed
 	return status, scheduled, nil
 }
@@ -235,6 +279,13 @@ func (o *Observer) loadBackupSetup() {
 	}
 }
 
+// keptBackupRepair is the repair that has not been read back yet, if any.
+func (o *Observer) keptBackupRepair() backupRepair {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.setup.Repair
+}
+
 // keepBackupSetup stores a changed setup for the next process.
 func (o *Observer) keepBackupSetup(setup backupSetup) {
 	if o.setup == setup {
@@ -249,16 +300,22 @@ func (o *Observer) keepBackupSetup(setup backupSetup) {
 	}
 }
 
-// backupSetupDue bounds how often a setup that does not help is tried again. A
-// last try in the future comes from a wrong clock and holds nothing up.
-func (o *Observer) backupSetupDue() bool {
+// backupSetupDue bounds how often a setup that does not help is tried again with
+// the same CLI. A last try in the future comes from a wrong clock and holds
+// nothing up. It keeps the repair before the setup begins, so that the next look
+// can finish one that was cut off.
+func (o *Observer) backupSetupDue(repair backupRepair) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if since := time.Since(o.setup.At); since >= 0 && since < o.setup.Wait {
+	binary, wait := o.stackKit.PinnedBinarySHA256(), o.setup.Wait
+	if binary != o.setup.Binary {
+		wait = 0
+	}
+	if since := time.Since(o.setup.At); since >= 0 && since < wait {
 		return false
 	}
 	o.keepBackupSetup(backupSetup{
-		At: time.Now(), Wait: min(max(2*o.setup.Wait, backupSetupRetry), backupSetupMaxRetry), Failed: o.setup.Failed,
+		At: time.Now(), Wait: min(max(2*wait, backupSetupRetry), backupSetupMaxRetry), Failed: o.setup.Failed || repair != (backupRepair{}), Binary: binary, Repair: repair,
 	})
 	return true
 }
@@ -269,11 +326,24 @@ func (o *Observer) recordBackupSetup(failed bool) time.Duration {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if failed {
-		o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Failed: true})
+		o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Failed: true, Binary: o.setup.Binary, Repair: o.setup.Repair})
 	} else {
 		o.keepBackupSetup(backupSetup{})
 	}
 	return o.setup.Wait
+}
+
+// ConnectorStatus observes the kombify connector's service. The command belongs
+// to the server, not to a home, so it names no workspace. A release without it
+// is an observation gap; any other refusal stays a failed observation.
+func (o *Observer) ConnectorStatus(ctx context.Context) (Observation, error) {
+	observation, err := o.observe(ctx, agentpkg.ReadOnlyRun{Args: []string{"--no-log", "connector", "status", "--json"}, Timeout: time.Minute})
+	if err == nil && observation.Supported && observation.ExitCode != 0 {
+		if supported, known := o.stackKit.ConnectorSupported(ctx); known && !supported {
+			return Observation{Reason: ReasonCLIUnsupported}, nil
+		}
+	}
+	return observation, err
 }
 
 // HouseholdList observes the household identities of the node workspace. It

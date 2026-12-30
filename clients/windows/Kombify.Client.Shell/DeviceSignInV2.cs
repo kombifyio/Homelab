@@ -369,7 +369,8 @@ public static class DeviceSignInExchange
             {
                 try
                 {
-                    var proof = DeviceProof.Create(key, "POST", gateway, DateTimeOffset.UtcNow + skew, nonce);
+                    var sent = nonce;
+                    var proof = DeviceProof.Create(key, "POST", gateway, DateTimeOffset.UtcNow + skew, sent);
                     nonce = null; // single use
                     using var request = new HttpRequestMessage(HttpMethod.Post, serverRoute)
                     {
@@ -388,6 +389,9 @@ public static class DeviceSignInExchange
                         return new DeviceSignInTransfer(answer, cookies);
                     }
                     refusal = ReadRefusal(response, answer);
+                    // A busy lease is refused before the nonce is spent. The atomic exchange
+                    // limit can also refuse after it is spent, so only a busy lease can reuse it.
+                    if (refusal.Code == "device_exchange_running") nonce ??= sent;
                     if (refusal.Code == "device_proof_clock" && response.Headers.Date is { } date)
                         skew = date - DateTimeOffset.UtcNow;
                 }

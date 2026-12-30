@@ -193,24 +193,28 @@ func optionString(values map[string]interface{}, key string) string {
 }
 
 func createStackJobSpec(req normalizedCreateStackRequest) map[string]interface{} {
+	var spec map[string]interface{}
 	if req.UserConfig != nil {
-		spec := cloneMapForMutation(req.UserConfig)
+		spec = cloneMapForMutation(req.UserConfig)
 		mergeCreateOptions(spec, req.Options)
 		applyCanonicalProviderID(spec, req.ProviderID)
 		if bootstrap, ok := ownerBootstrapFromRequest(req); ok {
 			applyOwnerBootstrapToTransientSpec(spec, bootstrap)
 		}
-		return spec
-	}
-	if parsed, ok := parseRawUserConfigMap(req.UserConfigRaw); ok {
-		mergeCreateOptions(parsed, req.Options)
-		applyCanonicalProviderID(parsed, req.ProviderID)
+	} else if parsed, ok := parseRawUserConfigMap(req.UserConfigRaw); ok {
+		spec = parsed
+		mergeCreateOptions(spec, req.Options)
+		applyCanonicalProviderID(spec, req.ProviderID)
 		if bootstrap, ok := ownerBootstrapFromRequest(req); ok {
-			applyOwnerBootstrapToTransientSpec(parsed, bootstrap)
+			applyOwnerBootstrapToTransientSpec(spec, bootstrap)
 		}
-		return parsed
+	} else {
+		spec = map[string]interface{}{"raw": req.UserConfigRaw, "format": req.UserConfigFormat}
 	}
-	return map[string]interface{}{"raw": req.UserConfigRaw, "format": req.UserConfigFormat}
+	if meta := importCandidateValidationMetadata(req.importValidation, req.importInventorySHA256); meta != nil {
+		spec[stackConfigKeyImportCandidateValidation] = meta
+	}
+	return spec
 }
 
 func mergeCreateOptions(spec map[string]interface{}, options map[string]interface{}) {

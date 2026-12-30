@@ -47,13 +47,16 @@ const ROW_KEYS: Record<string, MessageKey> = {
   timezone_mount_dropped: "ui.stackIt.row.timezone_mount_dropped",
   resources_bounded: "ui.stackIt.row.resources_bounded",
   data_volume_replaced: "ui.stackIt.row.data_volume_replaced",
-  compose_single_service_adopted: "ui.stackIt.row.compose_single_service_adopted",
+  compose_single_service_adopted:
+    "ui.stackIt.row.compose_single_service_adopted",
   compose_project_adopted: "ui.stackIt.row.compose_project_adopted",
-  integration_security_observability: "ui.stackIt.row.integration_security_observability",
+  integration_security_observability:
+    "ui.stackIt.row.integration_security_observability",
   integration_monitoring: "ui.stackIt.row.integration_monitoring",
   refused_already_managed: "ui.stackIt.row.refused_already_managed",
   refused_compose_project: "ui.stackIt.row.refused_compose_project",
-  refused_compose_too_many_services: "ui.stackIt.row.refused_compose_too_many_services",
+  refused_compose_too_many_services:
+    "ui.stackIt.row.refused_compose_too_many_services",
   refused_shared_user_network: "ui.stackIt.row.refused_shared_user_network",
   refused_local_only_image: "ui.stackIt.row.refused_local_only_image",
   refused_image_reference: "ui.stackIt.row.refused_image_reference",
@@ -67,24 +70,29 @@ const ROW_KEYS: Record<string, MessageKey> = {
   refused_devices: "ui.stackIt.row.refused_devices",
   refused_shared_namespace: "ui.stackIt.row.refused_shared_namespace",
   refused_relaxed_security: "ui.stackIt.row.refused_relaxed_security",
+  refused_shared_data_mount: "ui.stackIt.row.refused_shared_data_mount",
   refused_volumes_from: "ui.stackIt.row.refused_volumes_from",
   refused_custom_runtime: "ui.stackIt.row.refused_custom_runtime",
   refused_legacy_links: "ui.stackIt.row.refused_legacy_links",
   refused_host_user_namespace: "ui.stackIt.row.refused_host_user_namespace",
   refused_docker_socket: "ui.stackIt.row.refused_docker_socket",
-  refused_bind_outside_data_roots: "ui.stackIt.row.refused_bind_outside_data_roots",
+  refused_bind_outside_data_roots:
+    "ui.stackIt.row.refused_bind_outside_data_roots",
   refused_mount_type: "ui.stackIt.row.refused_mount_type",
   refused_multiple_data_mounts: "ui.stackIt.row.refused_multiple_data_mounts",
   refused_image_volume: "ui.stackIt.row.refused_image_volume",
   refused_environment_entry: "ui.stackIt.row.refused_environment_entry",
   refused_multiline_environment: "ui.stackIt.row.refused_multiline_environment",
-  refused_environment_value_size: "ui.stackIt.row.refused_environment_value_size",
+  refused_environment_value_size:
+    "ui.stackIt.row.refused_environment_value_size",
   refused_environment_count: "ui.stackIt.row.refused_environment_count",
   refused_unknown_secret_env: "ui.stackIt.row.refused_unknown_secret_env",
   refused_http_port_ambiguous: "ui.stackIt.row.refused_http_port_ambiguous",
-  refused_http_service_ambiguous: "ui.stackIt.row.refused_http_service_ambiguous",
+  refused_http_service_ambiguous:
+    "ui.stackIt.row.refused_http_service_ambiguous",
   refused_name: "ui.stackIt.row.refused_name",
-  refused_existing_application_volume: "ui.stackIt.row.refused_existing_application_volume",
+  refused_existing_application_volume:
+    "ui.stackIt.row.refused_existing_application_volume",
   refused_data_unmeasurable: "ui.stackIt.row.refused_data_unmeasurable",
   refused_data_disk_space: "ui.stackIt.row.refused_data_disk_space",
   refused_contract: "ui.stackIt.row.refused_contract",
@@ -112,7 +120,9 @@ const reported = new Set<string>();
  * The localized explanation of one plan row from its code and values. Byte
  * counts are shown as sizes; a missing value reads as "?".
  */
-export function stackItRowText(row: Pick<StackItPlanRow, "code" | "values">): string {
+export function stackItRowText(
+  row: Pick<StackItPlanRow, "code" | "values">,
+): string {
   const values: Record<string, string> = { ...row.values };
   for (const key of ["bytes", "freeBytes"]) {
     if (values[key] !== undefined) values[key] = byteSize(values[key]);
@@ -174,6 +184,12 @@ const REASON_CODES: Record<string, MessageKey> = {
   application_source_changed: "ui.stackIt.error.changed",
   application_intent_changed: "ui.stackIt.error.changed",
   service_locked: "ui.stackIt.error.locked",
+  adoption_profile_missing: "ui.services.adoptionProfileMissing",
+  adoption_profile_not_executable: "ui.services.adoptionProfileMissing",
+  installation_type_not_operable: "ui.services.adoptionProfileMissing",
+  installation_type_not_proven: "ui.services.adoptionProfileMissing",
+  application_adopted_in_place: "ui.stackIt.error.refused",
+  application_part_of_known: "ui.services.adoptionPartOfKnown",
 };
 
 /**
@@ -195,7 +211,9 @@ export function stackItFailure(error: unknown): string {
     return tr("ui.stackIt.error.failed");
   }
   if (error instanceof StackItJobError) {
-    const reason = error.reasonCode ? REASON_CODES[error.reasonCode] : undefined;
+    const reason = error.reasonCode
+      ? REASON_CODES[error.reasonCode]
+      : undefined;
     if (reason) return tr(reason);
     const outcome = OUTCOMES[error.outcome];
     if (outcome) {

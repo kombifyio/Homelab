@@ -9,8 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -42,6 +45,9 @@ const (
 	// restores. Both must return inside the command authority window, so a
 	// move larger than this budget needs a detached transfer (not yet built).
 	stackKitRelocationTransferTimeout = 12 * time.Minute
+	// relocationResumeStatusWindow bounds the source read, its result grace
+	// included, between the destination's abort and the source's resume.
+	relocationResumeStatusWindow = 3 * time.Minute
 )
 
 // A transfer step and its result grace end inside its command authority
@@ -343,6 +349,19 @@ func WorkloadRelocationHandler(cfg StackKitLifecycleConfig) JobHandler {
 	}
 }
 
+// ErrRelocationCommandChannelUnfenced refuses a move on a command channel that
+// does not enforce the execution fence, with the reason code
+// NativeMoveCommandChannelReasonCode: such a move could stop the source and
+// then be neither resolved nor aborted.
+var ErrRelocationCommandChannelUnfenced = errors.New("moving workloads needs a StackKits command channel that enforces the execution fence")
+
+// RelocationCommandChannelFenced reports whether sender enforces an execution
+// fence bound to the context. A move starts, resolves and aborts only then.
+func RelocationCommandChannelFenced(sender StackKitCommandSender) bool {
+	fenced, ok := sender.(agentcontrol.FencedSender)
+	return ok && fenced.EnforcesExecutionFence()
+}
+
 func runWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req WorkloadRelocationRequest, release stackkitrelease.Release) error {
 	req.TransferID = job.ID
 	outcome := map[string]interface{}{
@@ -366,6 +385,14 @@ func runWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfig, job
 		}
 		return NewPermanentError(err)
 	}
+	if !RelocationCommandChannelFenced(cfg.Sender) {
+		// The start refuses this too; a move queued around it ends here.
+		outcome["reason_code"], outcome["state"] = NativeMoveCommandChannelReasonCode, RelocationStatePreflightFailed
+		return finish(ErrRelocationCommandChannelUnfenced)
+	}
+	// Every command of the move, the rollback's included, is enqueued only
+	// while this job holds its execution: a recovery may follow its loss.
+	ctx = agentcontrol.WithExecutionFence(ctx, agentcontrol.ExecutionFence{TenantID: req.TenantID, JobID: job.ID, OwnerID: controlplane.ProcessExecutionOwnerID()})
 	for _, node := range []WorkloadRelocationNode{req.Source, req.Destination} {
 		if version := AddressedStackKitVersion(ctx, req.TenantID, node.AgentID, release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWorkloadRelocationRelease) {
 			outcome["reason_code"] = "stackkits_release_too_old"
@@ -382,7 +409,11 @@ func runWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfig, job
 		base.RelocationTransferID = "" // Delivery has its own operation-bound command vocabulary.
 		base.WalletItemID, base.WalletItemRotate = req.WalletItemID, req.WalletItemRotate
 		delivered := map[string]interface{}{}
-		target, version, err := deliverWalletItem(ctx, cfg, job, q, base, release, delivered, nil)
+		// Both servers take the same steps, and a command id names one command.
+		target, version, err := deliverWalletItemToNode(ctx, cfg, job.ID+"-"+side.name, base, release, delivered, func(step string, percent int, message string) {
+			job.setStep(step)
+			q.UpdateProgress(job.ID, percent, message)
+		}, nil)
 		outcome[side.name+"_wallet_delivery"] = delivered
 		if err != nil {
 			return finish(fmt.Errorf("the move's Wallet item did not reach the %s server: %w", side.name, err))
@@ -496,7 +527,7 @@ func verifyWorkloadRelocation(ctx context.Context, sender StackKitCommandSender,
 		step := req.step(side.node, stackKitStepRelocateStatus)
 		step.RelocationPlanJSON = plan
 		var command *agentpb.StackKitCommand
-		result, _, err := dispatchManagedDelivery(ctx, sender, NewID()+"-"+side.name, step, release, &command)
+		result, _, err := dispatchManagedDelivery(ctx, sender, relocationRecoveryCommandID(transferID, side.name), step, release, &command)
 		if err != nil {
 			return proof, err
 		}
@@ -635,11 +666,18 @@ func relocationOriginalRelease(ctx context.Context, req WorkloadRelocationReques
 	}
 	return release, nil
 }
+
+// relocationRecoveryCommandID is a fresh command id under the move's job id:
+// the reclaim finds, withdraws and waits for the commands of a job by it.
+func relocationRecoveryCommandID(jobID, purpose string) string {
+	return jobID + "-" + purpose + "-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+}
+
 func relocationNodeStatus(ctx context.Context, sender StackKitCommandSender, req WorkloadRelocationRequest, node WorkloadRelocationNode, release stackkitrelease.Release, plan []byte, operation string) (stackkitcommand.RelocationStatusEvidence, error) {
 	step := req.step(node, operation)
 	step.RelocationPlanJSON = plan
 	var command *agentpb.StackKitCommand
-	result, _, err := dispatchManagedDelivery(ctx, sender, NewID()+"-recovery", step, release, &command)
+	result, _, err := dispatchManagedDelivery(ctx, sender, relocationRecoveryCommandID(req.TransferID, "recovery"), step, release, &command)
 	if err != nil {
 		return stackkitcommand.RelocationStatusEvidence{}, err
 	}
@@ -664,8 +702,17 @@ func AbortWorkloadRelocation(ctx context.Context, sender StackKitCommandSender, 
 	if err != nil {
 		return nil, err
 	}
-	authority := stackkitcommand.RelocationResumeAuthority{APIVersion: "stackkit.relocation-resume/v1", TransferID: id, PlanJSON: string(plan), Destination: destination, SourceOwnerRef: req.Source.OwnerRef, SourceNodeRef: req.Source.NodeRef, DestinationOwnerRef: req.Destination.OwnerRef, DestinationNodeRef: req.Destination.NodeRef, ExpiresAt: time.Now().UTC().Add(4 * time.Minute)}
-	if source, statusErr := relocationNodeStatus(ctx, sender, req, req.Source, *release, plan, stackKitStepRelocateStatus); statusErr == nil {
+	if destination.Receipt.Phase != "aborted" {
+		// A valid receipt of any other phase (the data already arrived) proves
+		// no exclusion: the source gets no command and stays stopped.
+		return nil, fmt.Errorf("destination did not verify that this transfer is excluded")
+	}
+	authority := stackkitcommand.RelocationResumeAuthority{APIVersion: "stackkit.relocation-resume/v1", TransferID: id, PlanJSON: string(plan), Destination: destination, SourceOwnerRef: req.Source.OwnerRef, SourceNodeRef: req.Source.NodeRef, DestinationOwnerRef: req.Destination.OwnerRef, DestinationNodeRef: req.Destination.NodeRef}
+	// The source refuses an abort observation older than five minutes, so the
+	// read in between may take only part of that time.
+	statusCtx, cancel := context.WithTimeout(ctx, relocationResumeStatusWindow)
+	defer cancel()
+	if source, statusErr := relocationNodeStatus(statusCtx, sender, req, req.Source, *release, plan, stackKitStepRelocateStatus); statusErr == nil {
 		var v struct {
 			Archive string `json:"archive_sha256"`
 		}
@@ -674,6 +721,7 @@ func AbortWorkloadRelocation(ctx context.Context, sender StackKitCommandSender, 
 		}
 		authority.ArchiveSHA256 = v.Archive
 	}
+	authority.ExpiresAt = time.Now().UTC().Add(4 * time.Minute)
 	envelope, err := json.Marshal(authority)
 	if err != nil {
 		return nil, err

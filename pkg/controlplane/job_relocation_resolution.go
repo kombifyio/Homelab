@@ -9,21 +9,32 @@ import (
 	"time"
 )
 
+// relocationRecoveryStep is the step of a job row that a recovery holds.
+const relocationRecoveryStep = "stackkit_relocation_recovery"
+
 type WorkloadRelocationResolution struct {
 	TenantID, OwnerID, JobID, PlanSHA256 string
 	Outcome                              string
 	Proof                                map[string]any
 	At                                   time.Time
+	// ClaimID is the claim the proof was obtained under. Only that claim, while
+	// it is unexpired, may resolve the move.
+	ClaimID string
 }
 type WorkloadRelocationResolutionStore interface {
 	ResolveWorkloadRelocation(context.Context, WorkloadRelocationResolution) (*Job, error)
-	ClaimWorkloadRelocationRecovery(context.Context, WorkloadRelocationResolution) error
-	RenewWorkloadRelocationRecovery(context.Context, string, string) error
-	FailWorkloadRelocationRecovery(context.Context, string, string, string) error
+	// ClaimWorkloadRelocationRecovery returns the id of this one claim. Every
+	// later call and every command of the recovery is bound to it.
+	ClaimWorkloadRelocationRecovery(context.Context, WorkloadRelocationResolution) (string, error)
+	RenewWorkloadRelocationRecovery(ctx context.Context, tenantID, jobID, claimID string) error
+	// FailWorkloadRelocationRecovery gives the claim back and withdraws its
+	// queued commands. While a Guard still runs one of them, the claim stays
+	// until it expires and the reclaim, which waits for that command, ends it.
+	FailWorkloadRelocationRecovery(ctx context.Context, tenantID, jobID, claimID, message string) error
 }
 
 func resolveRelocationResult(job *Job, input WorkloadRelocationResolution) error {
-	if job.Type != "workload_relocation" || job.Payload["owner_id"] != input.OwnerID || input.PlanSHA256 == "" || len(input.Proof) == 0 || (job.State == jobStateRunning && job.Step != "stackkit_relocation_recovery") {
+	if job.Type != "workload_relocation" || job.Payload["owner_id"] != input.OwnerID || input.PlanSHA256 == "" || len(input.Proof) == 0 || input.ClaimID == "" || job.State != jobStateRunning || job.Step != relocationRecoveryStep {
 		return ErrConflict
 	}
 	outcome, ok := job.Result["workload_relocation"].(map[string]any)
@@ -70,11 +81,14 @@ func (s *PostgresStore) ResolveWorkloadRelocation(ctx context.Context, input Wor
 		if err := lockExecutionTargetsTx(ctx, tx, input.TenantID, targets); err != nil {
 			return err
 		}
-		if job.State == jobStateRunning {
-			var valid bool
-			if err := tx.QueryRowContext(ctx, `SELECT execution_owner_id=$3 AND execution_lease_expires_at>clock_timestamp() FROM jobs WHERE tenant_id=$1 AND id=$2`, input.TenantID, input.JobID, processExecutionOwnerID).Scan(&valid); err != nil || !valid {
-				return ErrConflict
-			}
+		// A reclaimed row holds no claim: whatever its state is now, the proof
+		// of an earlier claim no longer releases the nodes.
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(state='running' AND execution_owner_id=$3 AND execution_lease_expires_at>clock_timestamp(),false) FROM jobs WHERE tenant_id=$1 AND id=$2`, input.TenantID, input.JobID, input.ClaimID).Scan(&held); err != nil {
+			return err
+		}
+		if !held {
+			return ErrConflict
 		}
 		if err := resolveRelocationResult(&job, input); err != nil {
 			return err
@@ -100,11 +114,8 @@ func (s *MemoryStore) ResolveWorkloadRelocation(_ context.Context, input Workloa
 		return nil, ErrNotFound
 	}
 	job = *cloneJob(job)
-	if job.State == jobStateRunning {
-		lease := s.jobLeases[job.ID]
-		if lease.OwnerID != processExecutionOwnerID || !lease.ExpiresAt.After(s.now()) {
-			return nil, ErrConflict
-		}
+	if lease := s.jobLeases[job.ID]; lease.OwnerID != input.ClaimID || !lease.ExpiresAt.After(s.now()) {
+		return nil, ErrConflict
 	}
 	if err := resolveRelocationResult(&job, input); err != nil {
 		return nil, err
@@ -116,8 +127,14 @@ func (s *MemoryStore) ResolveWorkloadRelocation(_ context.Context, input Workloa
 
 // Recovery reuses this same durable job row, node admission locks and existing
 // execution lease. No concurrent recovery may release a live operation fence.
-func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v WorkloadRelocationResolution) error {
-	return s.withTenant(ctx, v.TenantID, func(tx *sql.Tx) error {
+//
+// A claim starts a new attempt of the row (started_at): the progress sync of
+// the move's own handler is bound to the attempt it started, so it can neither
+// renew nor end the claim.
+func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v WorkloadRelocationResolution) (string, error) {
+	claimID := newExecutionClaimID()
+	commandRunning := false
+	err := s.withTenant(ctx, v.TenantID, func(tx *sql.Tx) error {
 		var j Job
 		var p, r []byte
 		j.ID = v.JobID
@@ -132,6 +149,15 @@ func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v W
 		o, _ := j.Result["workload_relocation"].(map[string]any)
 		if j.Type != "workload_relocation" || j.Payload["owner_id"] != v.OwnerID || j.State == "running" || o["plan_sha256"] != v.PlanSHA256 || !relocationHoldsExecution(j) {
 			return ErrConflict
+		}
+		// The move may have ended (shutdown, timeout) while a Guard still runs
+		// one of its commands. A queued one is withdrawn for good, also when a
+		// running one refuses this claim: the ended move waits for neither.
+		if err := withdrawRelocationCommandsTx(ctx, tx, v.TenantID, v.JobID, relocationRecoveryStartWithdrawal); err != nil {
+			return err
+		}
+		if err := tx.QueryRowContext(ctx, `SELECT `+fmt.Sprintf(jobNodeCommandRunning, "$3"), v.TenantID, v.JobID, int(reclaimNodeCommandSettleGrace/time.Second)).Scan(&commandRunning); err != nil || commandRunning {
+			return err
 		}
 		targets, err := jobExecutionTargets(j)
 		if err != nil {
@@ -148,13 +174,20 @@ func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v W
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE jobs SET state='running',step='stackkit_relocation_recovery',updated_at=clock_timestamp(),execution_owner_id=$3,execution_lease_expires_at=clock_timestamp()+interval '90 seconds' WHERE tenant_id=$1 AND id=$2`, v.TenantID, v.JobID, processExecutionOwnerID)
+		_, err = tx.ExecContext(ctx, `UPDATE jobs SET state='running',step=$4,started_at=clock_timestamp(),updated_at=clock_timestamp(),execution_owner_id=$3,execution_lease_expires_at=clock_timestamp()+interval '90 seconds' WHERE tenant_id=$1 AND id=$2`, v.TenantID, v.JobID, claimID, relocationRecoveryStep)
 		return err
 	})
+	if err != nil {
+		return "", err
+	}
+	if commandRunning {
+		return "", fmt.Errorf("%w: a command of this move still runs on a server", ErrConflict)
+	}
+	return claimID, nil
 }
-func (s *PostgresStore) RenewWorkloadRelocationRecovery(ctx context.Context, tenant, id string) error {
+func (s *PostgresStore) RenewWorkloadRelocationRecovery(ctx context.Context, tenant, id, claimID string) error {
 	return s.withTenant(ctx, tenant, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, `UPDATE jobs SET execution_lease_expires_at=clock_timestamp()+interval '90 seconds',updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND state='running' AND step='stackkit_relocation_recovery' AND execution_owner_id=$3 AND execution_lease_expires_at>clock_timestamp()`, tenant, id, processExecutionOwnerID)
+		r, err := tx.ExecContext(ctx, `UPDATE jobs SET execution_lease_expires_at=clock_timestamp()+interval '90 seconds',updated_at=clock_timestamp() WHERE tenant_id=$1 AND id=$2 AND state='running' AND step='stackkit_relocation_recovery' AND execution_owner_id=$3 AND execution_lease_expires_at>clock_timestamp()`, tenant, id, claimID)
 		if err != nil {
 			return err
 		}
@@ -165,10 +198,24 @@ func (s *PostgresStore) RenewWorkloadRelocationRecovery(ctx context.Context, ten
 		return err
 	})
 }
-func (s *PostgresStore) FailWorkloadRelocationRecovery(ctx context.Context, tenant, id, message string) error {
+func (s *PostgresStore) FailWorkloadRelocationRecovery(ctx context.Context, tenant, id, claimID, message string) error {
 	return s.withTenant(ctx, tenant, func(tx *sql.Tx) error {
+		// The row lock orders this with a fenced send (FOR SHARE) and with the
+		// reclaim, as in prepareRelocationReclaimTx.
+		var held int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE tenant_id=$1 AND id=$2 AND state='running' AND step=$3 AND execution_owner_id=$4 FOR UPDATE`, tenant, id, relocationRecoveryStep, claimID).Scan(&held)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := withdrawRelocationCommandsTx(ctx, tx, tenant, id, relocationRecoveryWithdrawal); err != nil {
+			return err
+		}
 		job, err := scanJob(tx.QueryRowContext(ctx, `UPDATE jobs SET state='failed',error=$4,updated_at=clock_timestamp(),execution_owner_id=NULL,execution_lease_expires_at=NULL WHERE tenant_id=$1 AND id=$2 AND state='running' AND step='stackkit_relocation_recovery' AND execution_owner_id=$3
-			RETURNING id, tenant_id, instance_id, stack_id, type, state, priority, progress, step, message, error, error_details, logs_json::text, result_json::text, scheduled_for, started_at, completed_at, created_at, updated_at`, tenant, id, processExecutionOwnerID, message))
+			AND NOT `+fmt.Sprintf(jobNodeCommandRunning, "$5")+`
+			RETURNING id, tenant_id, instance_id, stack_id, type, state, priority, progress, step, message, error, error_details, logs_json::text, result_json::text, scheduled_for, started_at, completed_at, created_at, updated_at`, tenant, id, claimID, message, int(reclaimNodeCommandSettleGrace/time.Second)))
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -179,58 +226,73 @@ func (s *PostgresStore) FailWorkloadRelocationRecovery(ctx context.Context, tena
 		return nil
 	})
 }
-func (s *MemoryStore) ClaimWorkloadRelocationRecovery(_ context.Context, v WorkloadRelocationResolution) error {
+func (s *MemoryStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v WorkloadRelocationResolution) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, ok := s.jobs[v.JobID]
 	if !ok || j.TenantID != v.TenantID {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	o, _ := j.Result["workload_relocation"].(map[string]any)
 	if j.Type != "workload_relocation" || j.Payload["owner_id"] != v.OwnerID || j.State == "running" || o["plan_sha256"] != v.PlanSHA256 || !relocationHoldsExecution(j) {
-		return ErrConflict
+		return "", ErrConflict
 	}
 	targets, err := jobExecutionTargets(j)
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, other := range s.jobs {
 		if other.ID != j.ID && other.TenantID == j.TenantID && (other.State == "running" || relocationFencesExecution(other)) && executionTargetsOverlap(targets, existingJobExecutionTargets(other)) {
-			return ErrStackExecutionBusy
+			return "", ErrStackExecutionBusy
 		}
 	}
 	for _, target := range targets {
 		if s.memoryNodeUnderMaintenanceLocked(v.TenantID, target.AgentID, target.StackID) {
-			return ErrNodeUnderMaintenance
+			return "", ErrNodeUnderMaintenance
+		}
+	}
+	if s.relocationReclaimHook != nil {
+		// The hook must not call back into the store: s.mu is held.
+		if err := s.relocationReclaimHook(ctx, v.TenantID, v.JobID); err != nil {
+			return "", err
 		}
 	}
 	j.State = "running"
-	j.Step = "stackkit_relocation_recovery"
+	j.Step = relocationRecoveryStep
 	j.UpdatedAt = s.now()
+	started := j.UpdatedAt
+	j.StartedAt = &started
 	s.jobs[j.ID] = j
-	s.issueJobExecutionLeaseLocked(j.ID, j.UpdatedAt)
-	return nil
+	claimID := newExecutionClaimID()
+	s.issueJobExecutionLeaseToLocked(j.ID, claimID, j.UpdatedAt)
+	return claimID, nil
 }
-func (s *MemoryStore) RenewWorkloadRelocationRecovery(_ context.Context, tenant, id string) error {
+func (s *MemoryStore) RenewWorkloadRelocationRecovery(_ context.Context, tenant, id, claimID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, ok := s.jobs[id]
 	lease := s.jobLeases[id]
-	if !ok || j.TenantID != tenant || j.State != "running" || j.Step != "stackkit_relocation_recovery" || lease.OwnerID != processExecutionOwnerID || !lease.ExpiresAt.After(s.now()) {
+	if !ok || j.TenantID != tenant || j.State != "running" || j.Step != relocationRecoveryStep || lease.OwnerID != claimID || !lease.ExpiresAt.After(s.now()) {
 		return ErrConflict
 	}
 	s.renewJobExecutionLeaseLocked(id, s.now())
 	return nil
 }
-func (s *MemoryStore) FailWorkloadRelocationRecovery(_ context.Context, tenant, id, message string) error {
+func (s *MemoryStore) FailWorkloadRelocationRecovery(ctx context.Context, tenant, id, claimID, message string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, ok := s.jobs[id]
 	if !ok || j.TenantID != tenant {
 		return ErrNotFound
 	}
-	if j.State != "running" || j.Step != "stackkit_relocation_recovery" || s.jobLeases[id].OwnerID != processExecutionOwnerID {
+	if j.State != "running" || j.Step != relocationRecoveryStep || s.jobLeases[id].OwnerID != claimID {
 		return ErrConflict
+	}
+	if s.relocationReclaimHook != nil {
+		// The hook must not call back into the store: s.mu is held.
+		if err := s.relocationReclaimHook(ctx, tenant, id); err != nil {
+			return err
+		}
 	}
 	j.State = "failed"
 	j.Error = message

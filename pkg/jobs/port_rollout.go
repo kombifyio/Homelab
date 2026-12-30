@@ -58,8 +58,15 @@ func (r *deployRollout) runPortGovernedLifecycle(ctx context.Context) (applied b
 		// asks the Guard for inventory and reserves a generation, and an active
 		// one goes straight to verify.
 		if err := r.admitModernRollout(ctx); err != nil {
-			captureJobError(ctx, err, map[string]interface{}{stepField: StepRolloutRunner, stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
+			breadcrumbStep(ctx, StepRolloutRunner, "StackKits rollout failed", map[string]interface{}{stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
 			return false, wrapProvisionCause(StepRolloutRunner, fmt.Errorf("StackKits rollout failed: %w", err), rolloutFailureDetails(err))
+		}
+	}
+	if apply {
+		// Listener admission needs a complete inventory, and a stopped Docker
+		// gives none.
+		if err := r.admitContainerRuntime(ctx); err != nil {
+			return false, err
 		}
 	}
 	if err := r.admitRuntimeListeners(ctx, apply); err != nil {
@@ -76,14 +83,18 @@ func (r *deployRollout) runPortGovernedLifecycle(ctx context.Context) (applied b
 	// An already active listener generation of this plan goes straight to
 	// verify, except for a Modern rollout: its resume and its new lease come
 	// first, so the rollout always runs.
-	if r.portActivated && r.modernSeam == nil {
-		if err := r.runVerify(ctx); err != nil {
+	verifyOnly := r.portActivated && r.modernSeam == nil
+	// An approval the job carries is spent on every way: once the home counts as
+	// set up, nobody may still take it back.
+	if !verifyOnly || r.job.Snapshot().Payload[FirstSetupApprovalField] != nil {
+		if err := r.admitFirstSetup(ctx); err != nil {
+			return false, err
+		}
+	}
+	if !verifyOnly {
+		if err := r.runRollout(ctx); err != nil {
 			return true, err
 		}
-		return true, nil
-	}
-	if err := r.runRollout(ctx); err != nil {
-		return true, err
 	}
 	if err := r.runVerify(ctx); err != nil {
 		return true, err

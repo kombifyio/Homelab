@@ -2,35 +2,40 @@
   import type { OwnerSlice } from "#lib/creation/core/index.js";
   import { tr } from "#lib/i18n.svelte.js";
   import { useWizardField } from "#lib/wizard/validation-context.js";
-  let { config }: { config: OwnerSlice } = $props();
+  let { config, onedit }: {
+    config: OwnerSlice;
+    onedit: (field: "email" | "displayName", value: string) => void;
+  } = $props();
   const emailField = useWizardField("owner-email");
 </script>
 
 <div class="owner-fields">
-  <label for="owner-email"
-    ><span>{tr("wizard.login.profile.email")}</span>
+  <div class="email-field">
+    <label for="owner-email">{tr("wizard.login.profile.email")}</label>
     <input
       id="owner-email"
       type="email"
-      bind:value={config.owner.email}
+      value={config.owner.email}
+      oninput={(event) => onedit("email", event.currentTarget.value)}
       autocomplete="email"
       required
       aria-invalid={emailField.invalid ? "true" : undefined}
       aria-describedby={emailField.describedBy("owner-email-guidance")}
       placeholder="you@example.com"
     />
-  </label>
-  {#if emailField.invalid}
-    <p id={emailField.errorId} class="field-error" data-testid="owner-email-error">
-      {emailField.message}
-    </p>
-  {/if}
+    {#if emailField.invalid}
+      <span id={emailField.errorId} role="alert" class="field-error" data-testid="owner-email-error">
+        {emailField.message}
+      </span>
+    {/if}
+  </div>
   <label for="owner-display-name"
     ><span>{tr("wizard.login.profile.name")}</span>
     <input
       id="owner-display-name"
       type="text"
-      bind:value={config.owner.displayName}
+      value={config.owner.displayName}
+      oninput={(event) => onedit("displayName", event.currentTarget.value)}
       autocomplete="name"
     />
   </label>
@@ -43,8 +48,9 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     gap: 14px 22px;
     max-width: 850px;
+    align-items: start;
   }
-  label {
+  label, .email-field {
     display: grid;
     gap: 8px;
     font-size: 13px;
@@ -69,6 +75,9 @@
   }
   .field-error {
     color: var(--destructive);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.5;
   }
   p {
     grid-column: 1 / -1;

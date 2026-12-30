@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/privatefs"
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/guardexec"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
@@ -23,6 +25,193 @@ import (
 // errEnrollmentNotHosted: this server belongs to a Homelab without a kombify
 // account, or to one on the person's own address.
 var errEnrollmentNotHosted = errors.New("this server is not paired with the hosted control plane")
+
+// errHostAuthorityDenied: the hosted control plane rejected this host's RIL
+// identity bootstrap with HTTP 403 (for example, an unleased VM).
+var errHostAuthorityDenied = errors.New("RIL host authority denied")
+
+const (
+	defaultRILBootstrapStateDir = "/var/lib/homelab-guard-executor"
+	rilBootstrapBackoffFile     = "ril-host-bootstrap-backoff.json"
+	rilBootstrapBaseBackoff     = time.Minute
+	rilBootstrapMaxBackoff      = 6 * time.Hour
+)
+
+type rilBootstrapBackoffState struct {
+	ConsecutiveDenials int       `json:"consecutive_denials"`
+	LastDeniedAt       time.Time `json:"last_denied_at"`
+	NextAttemptAfter   time.Time `json:"next_attempt_after"`
+}
+
+func rilBootstrapBackoffDuration(consecutiveDenials int) time.Duration {
+	if consecutiveDenials <= 1 {
+		return rilBootstrapBaseBackoff
+	}
+	delay := rilBootstrapBaseBackoff
+	for i := 1; i < consecutiveDenials; i++ {
+		if delay >= rilBootstrapMaxBackoff/2 {
+			return rilBootstrapMaxBackoff
+		}
+		delay *= 2
+	}
+	if delay > rilBootstrapMaxBackoff {
+		return rilBootstrapMaxBackoff
+	}
+	return delay
+}
+
+func (s rilBootstrapBackoffState) active(now time.Time) (bool, time.Duration) {
+	if s.ConsecutiveDenials <= 0 || s.NextAttemptAfter.IsZero() {
+		return false, 0
+	}
+	remaining := s.NextAttemptAfter.Sub(now)
+	maxAllowed := rilBootstrapBackoffDuration(s.ConsecutiveDenials) + time.Minute
+	if remaining <= 0 || remaining > maxAllowed {
+		return false, 0
+	}
+	return true, remaining
+}
+
+func loadRILBootstrapBackoff(stateDir string) (rilBootstrapBackoffState, bool, error) {
+	if stateDir == "" {
+		stateDir = defaultRILBootstrapStateDir
+	}
+	if _, err := os.Lstat(filepath.Join(stateDir, rilBootstrapBackoffFile)); errors.Is(err, os.ErrNotExist) {
+		return rilBootstrapBackoffState{}, false, nil
+	} else if err != nil {
+		return rilBootstrapBackoffState{}, false, err
+	}
+	root, err := privatefs.Open(stateDir)
+	if err != nil {
+		return rilBootstrapBackoffState{}, false, err
+	}
+	defer root.Close()
+	raw, err := privatefs.ReadFile(root, rilBootstrapBackoffFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return rilBootstrapBackoffState{}, false, nil
+	}
+	if err != nil {
+		return rilBootstrapBackoffState{}, false, err
+	}
+	var state rilBootstrapBackoffState
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return rilBootstrapBackoffState{}, false, nil
+	}
+	return state, true, nil
+}
+
+func saveRILBootstrapBackoff(stateDir string, state rilBootstrapBackoffState) error {
+	if stateDir == "" {
+		stateDir = defaultRILBootstrapStateDir
+	}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	root, err := privatefs.Open(stateDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return privatefs.Replace(root, rilBootstrapBackoffFile, encoded, 0o600)
+}
+
+func clearRILBootstrapBackoff(stateDir string) error {
+	if stateDir == "" {
+		stateDir = defaultRILBootstrapStateDir
+	}
+	if _, err := os.Lstat(filepath.Join(stateDir, rilBootstrapBackoffFile)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	root, err := privatefs.Open(stateDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Remove(rilBootstrapBackoffFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// bootstrapHostedRILWithBackoff runs hosted RIL host-identity bootstrap with
+// persistent exponential backoff on HTTP 403 denials so unleased hosts do not
+// hammer Gateway on every 20s timer tick while still recovering automatically
+// if a lease is later re-established.
+//
+// Returns readyToRefresh=true only when bootstrap succeeded; non-hosted and
+// authority-denied states stay fail-closed (readyToRefresh=false, err=nil).
+func bootstrapHostedRILWithBackoff(
+	ctx context.Context,
+	stateDir string,
+	now time.Time,
+	log *slog.Logger,
+	bootstrap func(context.Context) error,
+	disableTimer func(context.Context) error,
+) (bool, error) {
+	now = now.UTC()
+	state, hasState, err := loadRILBootstrapBackoff(stateDir)
+	if err != nil {
+		return false, err
+	}
+	if hasState {
+		if active, remaining := state.active(now); active {
+			log.Debug("ril_keys_bootstrap_backoff_active",
+				"consecutive_denials", state.ConsecutiveDenials,
+				"next_attempt_after", state.NextAttemptAfter.UTC().Format(time.RFC3339),
+				"retry_in_seconds", int64(remaining.Seconds()),
+			)
+			return false, nil
+		}
+	}
+	err = bootstrap(ctx)
+	if err == nil {
+		if clearErr := clearRILBootstrapBackoff(stateDir); clearErr != nil {
+			log.Warn("ril_keys_bootstrap_backoff_clear_failed", "error", clearErr.Error())
+		}
+		return true, nil
+	}
+	if errors.Is(err, errEnrollmentNotHosted) {
+		_ = clearRILBootstrapBackoff(stateDir)
+		// Nothing to refresh here, so nothing starts this program every few
+		// seconds either. A pairing with the hosted control plane starts the
+		// timer again.
+		log.Info("ril_keys_refresh_not_applicable", "reason", err.Error())
+		if disableTimer != nil {
+			if disableErr := disableTimer(ctx); disableErr != nil {
+				log.Warn("ril_keys_timer_still_running", "error", disableErr.Error())
+			}
+		}
+		return false, nil
+	}
+	if errors.Is(err, errHostAuthorityDenied) {
+		nextConsecutive := state.ConsecutiveDenials + 1
+		if !hasState || nextConsecutive < 1 {
+			nextConsecutive = 1
+		}
+		delay := rilBootstrapBackoffDuration(nextConsecutive)
+		nextState := rilBootstrapBackoffState{
+			ConsecutiveDenials: nextConsecutive,
+			LastDeniedAt:       now,
+			NextAttemptAfter:   now.Add(delay),
+		}
+		if saveErr := saveRILBootstrapBackoff(stateDir, nextState); saveErr != nil {
+			log.Warn("ril_keys_bootstrap_backoff_save_failed", "error", saveErr.Error())
+			return false, saveErr
+		}
+		log.Warn("ril_keys_bootstrap_authority_denied",
+			"consecutive_denials", nextState.ConsecutiveDenials,
+			"backoff_seconds", int64(delay.Seconds()),
+			"next_attempt_after", nextState.NextAttemptAfter.UTC().Format(time.RFC3339),
+			"reason", err.Error(),
+		)
+		return false, nil
+	}
+	return false, err
+}
 
 // setRILKeysTimer enables or disables the key refresh timer of an installed
 // Guard, now and for the next boot. Before the Guard is laid out there is none.
@@ -90,17 +279,19 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 			return err
 		}
 		if _, err := os.Stat("/etc/homelab/ril-hosted-enrollment"); errors.Is(err, os.ErrNotExist) {
-			if err := bootstrapExistingHostedRIL(ctx); errors.Is(err, errEnrollmentNotHosted) {
-				// Nothing to refresh here, so nothing starts this program every few
-				// seconds either. A pairing with the hosted control plane starts the
-				// timer again.
-				opts.Log.Info("ril_keys_refresh_not_applicable", "reason", err.Error())
-				if err := setRILKeysTimer(ctx, "disable"); err != nil {
-					opts.Log.Warn("ril_keys_timer_still_running", "error", err.Error())
-				}
-				return nil
-			} else if err != nil {
+			ready, err := bootstrapHostedRILWithBackoff(
+				ctx,
+				opts.StateDir,
+				time.Now(),
+				opts.Log,
+				bootstrapExistingHostedRIL,
+				func(ctx context.Context) error { return setRILKeysTimer(ctx, "disable") },
+			)
+			if err != nil {
 				return err
+			}
+			if !ready {
+				return nil
 			}
 		} else if err != nil {
 			return err

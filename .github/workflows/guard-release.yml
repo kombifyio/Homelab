@@ -34,7 +34,7 @@ name: Guard release
 # GitHub creates on first use does not pass.
 #
 # A release becomes live only when the control plane image is built with
-# GUARD_RELEASE_VERSION=<version> or its default, the source's .kombify/VERSION
+# GUARD_RELEASE_VERSION=<version> or its default, the version the image is built as
 # (see Dockerfile, stage guard-release); the
 # running control plane then refreshes the manifest of that version from this
 # release (internal/routes/workers_release_refresh.go). Merging or publishing
@@ -165,7 +165,7 @@ jobs:
               history="$(git rev-list --first-parent --max-count=10001 "$GITHUB_SHA" --not "${source_sha}^@")"
               test "$(printf '%s\n' "$history" | wc -l)" -le 10000
               grep -qx "$source_sha" <<<"$history"
-              test -z "$(git rev-list --first-parent "${source_sha}..${GITHUB_SHA}" -- '.kombify/VERSION' '.kombify/version-policy.json')"
+              test -z "$(git rev-list --first-parent "${source_sha}..${GITHUB_SHA}" -- '.kombify/version-policy.json')"
               source_version="$(node scripts/release-version.mjs resolve "$source_sha")"
               test "${source_version%%.*}" = 0
               reuse_private=true
@@ -194,10 +194,10 @@ jobs:
               [[ "$product_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
               version="${product_tag#v}"
             else
-              version="$(tr -d '[:space:]' < .kombify/VERSION)"
+              version="$(node scripts/release-version.mjs resolve)"
             fi
             [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-              echo '::error::Manifest refresh requires a numeric product version in .kombify/VERSION.' >&2
+              echo '::error::Manifest refresh requires a numeric product version.' >&2
               exit 1
             }
           fi

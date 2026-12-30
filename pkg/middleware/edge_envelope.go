@@ -86,6 +86,8 @@ func ReverifyEdgeEnvelope(envelope *VerifiedEdgeEnvelope, cfg *config.Config) (c
 	if envelope == nil || cfg == nil || !cfg.DeploymentMode.IsSaaS() || !strings.HasPrefix(envelope.RequestURI, "/") || strings.HasPrefix(envelope.RequestURI, "//") {
 		return nil, errors.New("signed Gateway envelope required")
 	}
+	// The envelope carries headers only. Its body belongs to the process that
+	// received the request, so this path alone says so (bodyVerifiedOnReceipt).
 	r, err := http.NewRequestWithContext(context.Background(), envelope.Method, "https://gateway.invalid"+envelope.RequestURI, nil)
 	if err != nil {
 		return nil, err
@@ -95,7 +97,9 @@ func ReverifyEdgeEnvelope(envelope *VerifiedEdgeEnvelope, cfg *config.Config) (c
 	r.Header = cloneEdgeEnvelope(r).Header
 	recorder := httptest.NewRecorder()
 	e := &httpx.Event{Request: r, Response: recorder}
-	if err := EdgeIdentityMiddlewareFromConfig(cfg)(e); err != nil {
+	identity := edgeIdentityConfigFrom(cfg, localEdgeReplayGuard)
+	identity.bodyVerifiedOnReceipt = true
+	if err := edgeIdentityMiddleware(identity)(e); err != nil {
 		return nil, err
 	}
 	if recorder.Code == http.StatusServiceUnavailable && recorder.Header().Get(commonedgeauth.HeaderErrorCode) == commonedgeauth.ErrorCodeEdgeHopUnverifiable {

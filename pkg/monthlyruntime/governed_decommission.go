@@ -17,12 +17,15 @@ import (
 // A governed decommission tears down a managed lease as system work, without
 // its owner. It is the owner decommission with a different admission: the
 // same generation claim, kombify.me address removal, native provider-control
-// teardown and cleanup readback. No human request reaches it. It has two
-// callers, each with its own reason:
+// teardown and cleanup readback. No human request reaches it. Its callers each
+// carry their own reason:
 //
 //   - account_erasure: the Cloud data-subject coordinator delivers a confirmed
 //     account erasure, service authenticated; it reaches only leases owned by
 //     the erased user (subject kind user).
+//   - product_reset: the Cloud data-subject coordinator delivers a Homelab
+//     product reset, service authenticated; it reaches only leases owned by
+//     that user (subject kind user) and never writes an account_erasure proof.
 //   - billing_export_window_expired: the day-30 sweep (billing_export_sweep.go)
 //     removes a billing-suspended server whose terms 17.2 export window ended;
 //     it reaches user- and organization-owned managed leases alike.
@@ -34,7 +37,11 @@ const (
 	// GovernedReasonAccountErasure: the owner's confirmed account erasure
 	// reached Homelab, which removes provider resources before erasing.
 	GovernedReasonAccountErasure GovernedReason = "account_erasure"
-	GovernedReasonRunExpired     GovernedReason = "managed_run_expired"
+	// GovernedReasonProductReset: the owner's Homelab product reset reached
+	// Homelab. A reset is never confirmed account erasure and carries its own
+	// journal reason and request evidence.
+	GovernedReasonProductReset GovernedReason = "product_reset"
+	GovernedReasonRunExpired   GovernedReason = "managed_run_expired"
 	// GovernedReasonBillingExportWindowExpired: the terms 17.2 export window
 	// of a billing-suspended server ended, so the day-30 cleanup sweep removes
 	// the stopped server (billing_export_sweep.go).
@@ -54,6 +61,7 @@ const (
 	OperationEventGovernedDecommission = "governed_decommission"
 
 	governedEvidenceErasurePrefix = "datasubject_erase_request:"
+	governedEvidenceResetPrefix   = "datasubject_reset_request:"
 	governedEvidenceBillingPrefix = "billing_export_window_ends_at:"
 )
 
@@ -84,6 +92,8 @@ type governedDecommissionRequest struct {
 	Reason GovernedReason
 	// ErasureRequestID is the data-subject request id (account erasure).
 	ErasureRequestID string
+	// ResetRequestID is the data-subject request id (Homelab product reset).
+	ResetRequestID string
 	// ExportWindowEndsAt is the ended export window of the billing hold
 	// (billing export window expiry).
 	ExportWindowEndsAt time.Time
@@ -118,8 +128,8 @@ func (g *governedAdmission) metadata(current map[string]string) map[string]strin
 
 // authorize replaces canAccessLease for a governed request: the lease must be
 // the named owner's lease in the named tenant, and the request must be a plain
-// decommission (no internal continuation, no force). An account_erasure
-// admission additionally requires a user-owned lease; a
+// decommission (no internal continuation, no force). An account_erasure or
+// product_reset admission additionally requires a user-owned lease; a
 // billing_export_window_expired admission accepts a user- or organization-owned
 // lease.
 func (g *governedAdmission) authorize(lease vmlease.Lease, req ActionRequest, tenantID string) error {
@@ -133,9 +143,9 @@ func (g *governedAdmission) authorize(lease vmlease.Lease, req ActionRequest, te
 	if g.reason == GovernedReasonRunExpired && (lease.Metadata[vmlease.MetadataRunID] == "" || lease.ValidUntil.IsZero() || g.admittedAt.Before(lease.ValidUntil) || g.evidence != "managed_run_expires_at:"+lease.ValidUntil.UTC().Format(time.RFC3339)) {
 		return ErrGovernedRequestInvalid
 	}
-	// An account erasure names a user; a billing hold may stand on any
-	// managed server of the account, including an organization's.
-	if g.reason == GovernedReasonAccountErasure && lease.Subject.Kind != vmlease.SubjectUser {
+	// An account erasure or product reset names a user; a billing hold may stand
+	// on any managed server of the account, including an organization's.
+	if (g.reason == GovernedReasonAccountErasure || g.reason == GovernedReasonProductReset) && lease.Subject.Kind != vmlease.SubjectUser {
 		return ErrGovernedOwnerMismatch
 	}
 	return nil
@@ -188,6 +198,12 @@ func (s *Service) admitGoverned(req governedDecommissionRequest) (*governedAdmis
 			return nil, ErrGovernedRequestInvalid
 		}
 		admission.evidence = governedEvidenceErasurePrefix + erasureRequestID
+	case GovernedReasonProductReset:
+		resetRequestID := strings.ToLower(strings.TrimSpace(req.ResetRequestID))
+		if !governedRequestIDPattern.MatchString(resetRequestID) {
+			return nil, ErrGovernedRequestInvalid
+		}
+		admission.evidence = governedEvidenceResetPrefix + resetRequestID
 	case GovernedReasonRunExpired:
 		if req.RunExpiresAt.IsZero() || admission.admittedAt.Before(req.RunExpiresAt) {
 			return nil, ErrGovernedRequestInvalid
@@ -304,6 +320,18 @@ func erasureRefusalReason(state vmleases.LeaseAuthorityState, err error) string 
 // returns the admitted lease ids and every per-lease refusal joined, so one
 // failing lease never hides the others.
 func (s *Service) DecommissionErasedSubjectLeases(ctx context.Context, tenantID, subjectID, actor, erasureRequestID string) ([]string, error) {
+	return s.decommissionSubjectLeases(ctx, tenantID, subjectID, actor, GovernedReasonAccountErasure, erasureRequestID)
+}
+
+// DecommissionResetSubjectLeases is the Homelab product-reset cascade: it
+// admits the governed decommission of every managed lease the subject still
+// owns in one tenant with GovernedReasonProductReset so a product reset never
+// records an account_erasure journal proof.
+func (s *Service) DecommissionResetSubjectLeases(ctx context.Context, tenantID, subjectID, actor, resetRequestID string) ([]string, error) {
+	return s.decommissionSubjectLeases(ctx, tenantID, subjectID, actor, GovernedReasonProductReset, resetRequestID)
+}
+
+func (s *Service) decommissionSubjectLeases(ctx context.Context, tenantID, subjectID, actor string, reason GovernedReason, requestID string) ([]string, error) {
 	if s == nil || s.Leases == nil {
 		return nil, vmleases.ErrEnrollmentRequired
 	}
@@ -328,10 +356,19 @@ func (s *Service) DecommissionErasedSubjectLeases(ctx context.Context, tenantID,
 			lease.DesiredState == vmlease.DesiredStateArchived {
 			continue
 		}
-		if err := s.governedDecommission(ctx, governedDecommissionRequest{
+		req := governedDecommissionRequest{
 			TenantID: tenantID, LeaseID: lease.ID, OwnerSubjectID: subjectID,
-			Actor: actor, Reason: GovernedReasonAccountErasure, ErasureRequestID: erasureRequestID,
-		}); err != nil {
+			Actor: actor, Reason: reason,
+		}
+		switch reason {
+		case GovernedReasonAccountErasure:
+			req.ErasureRequestID = requestID
+		case GovernedReasonProductReset:
+			req.ResetRequestID = requestID
+		default:
+			return nil, ErrGovernedRequestInvalid
+		}
+		if err := s.governedDecommission(ctx, req); err != nil {
 			refusals = append(refusals, &ErasureLeaseRefusal{
 				LeaseID: lease.ID, reason: erasureRefusalReason(record.AuthorityState, err), err: err,
 			})

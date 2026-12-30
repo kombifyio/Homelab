@@ -6,6 +6,7 @@
 import type { Component } from "svelte";
 import AccessStep from "#lib/components/wizard/steps/AccessStep.svelte";
 import GoalsStep from "#lib/components/wizard/steps/GoalsStep.svelte";
+import { connectedServerId } from "#lib/wizard/connected-server.js";
 import LoginStep from "#lib/components/wizard/steps/LoginStep.svelte";
 import ServerStep from "#lib/components/wizard/steps/ServerStep.svelte";
 import UsersStep from "#lib/components/wizard/steps/UsersStep.svelte";
@@ -69,7 +70,8 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         onGoalChange: frame.setGoal,
         onSettingChange: frame.setUseCaseSetting,
         recommendationState: frame.recommendationState,
-        lanReachable: frame.lanReachable,
+        setupDefaults: frame.setupDefaults,
+        hardware: frame.setupHardware,
         onFitRecovery: frame.applyFitRecovery,
         detectedExistingApps: frame.detectedExistingApps,
         onAdoptExistingApp: frame.adoptExistingApp,
@@ -78,9 +80,13 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         onCapacitySize: frame.useCapacitySize,
         onCapacityOmit: frame.leaveOutForCapacity,
         useCaseCatalog: frame.useCaseCatalog,
+        blueprintProfiles: frame.blueprintProfiles,
+        blueprintStackId: frame.options.layoutStackId,
+        blueprintServerId: frame.options.targetServerId || connectedServerId(frame.config),
         catalogState: frame.catalogState,
         onCatalogReload: frame.reloadCatalog,
         focusGoal: frame.process.focusGoal,
+        installedGoals: frame.options.installedGoals,
         // One use case on a homelab whose access it inherits: its own reach
         // and people are decided here.
         asksUseCaseAccess: Boolean(
@@ -88,9 +94,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
           frame.process.focusGoal &&
           frame.process.inactive.access,
         ),
-        bareMode:
-          String(frame.config.kit) === "bare" ||
-          String(frame.config.serverProvisioning?.stackkitFoundation) === "bare",
+        bareMode: frame.setupDefaults.bare,
         // Homelab-wide answers the use-case cards start from: the setup
         // depth (a new stack only) and where the homelab is managed.
         asksSetupDepth: frame.process.asksSetupDepth,
@@ -122,6 +126,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
           homelab.servers.find((server) => server.id === homelab.selected)
             ?.name ?? ""
         );
+      if (homelab?.loading || homelab?.selectionRequired) return "";
       const server = config.serverProvisioning;
       if (server.mode === "connect-remote" && server.remote.host.trim())
         return server.remote.host.trim();
@@ -153,6 +158,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         fitEnabled: frame.context.features.isEnabled("server_hardware_fit"),
         recommendationState: frame.recommendationState,
         detectedExistingApps: frame.detectedExistingApps,
+        smartHomeExistingConflict: frame.smartHomeExistingConflict,
         onAdoptExistingApp: frame.adoptExistingApp,
         onOverrideExistingApp: frame.overrideExistingApp,
         onFitRecovery: frame.applyFitRecovery,

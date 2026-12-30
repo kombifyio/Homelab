@@ -157,7 +157,7 @@ func (h *Host) terminalEngineSupported(ctx context.Context) bool {
 	if h.cfg.TerminalEngine != nil {
 		return h.cfg.TerminalEngine(ctx)
 	}
-	engine, err := newMobyTerminalEngine()
+	engine, err := newMobyTerminalEngine(ctx)
 	if err != nil {
 		return false
 	}

@@ -14,6 +14,7 @@ type CatalogDelivery struct {
 	Goals    map[string]string
 	Statuses map[string]string
 	Known    bool
+	bindings map[string]workloadModuleBinding
 }
 
 // CatalogDeliveryForRelease reads both delivery and status from one manifest,
@@ -32,7 +33,7 @@ func CatalogDeliveryForRelease(release stackkitrelease.UseCaseCatalogRelease) (C
 	if version == "" || release.Tag != "v"+version {
 		return CatalogDelivery{}, fmt.Errorf("specv2: StackKits catalog has inconsistent release identity")
 	}
-	goals, _, err := goalMetadata(manifest, version)
+	goals, bindings, err := goalMetadata(manifest, version)
 	if err != nil {
 		return CatalogDelivery{}, err
 	}
@@ -40,5 +41,5 @@ func CatalogDeliveryForRelease(release stackkitrelease.UseCaseCatalogRelease) (C
 		(release.PublicSourceSHA != "" && release.PublicSourceSHA != manifest.Release.PublicSourceSHA) {
 		return CatalogDelivery{}, fmt.Errorf("specv2: StackKits catalog and compatibility manifest have different source revisions")
 	}
-	return CatalogDelivery{Goals: goals, Statuses: goalDeliveryStatuses(manifest), Known: true}, nil
+	return CatalogDelivery{Goals: goals, Statuses: goalDeliveryStatuses(manifest), Known: true, bindings: bindings}, nil
 }

@@ -10,6 +10,8 @@ import { getCurrentHomelabIdentity } from "#lib/api/homelabIdentity.js";
 import { loadPeople } from "#lib/dashboard/people.js";
 import {
   storedDashboardSurface,
+  storedSetup,
+  type SavedSetup,
   storedHomelabAccess,
   storedUseCaseAccess,
 } from "#lib/wizard/stored-decisions.js";
@@ -34,6 +36,7 @@ export interface HomelabAccessFacts {
   mode?: "local" | "remote-private";
   audience?: "owner" | "household";
   saved: Record<string, UseCaseAccessChoice>;
+  setup?: SavedSetup;
   /** Where the homelab is managed, as saved; unset before its first run. */
   dashboardSurface?: DashboardSurface;
 }
@@ -49,6 +52,7 @@ export async function loadHomelabAccess(): Promise<HomelabAccessFacts> {
   return {
     ...storedHomelabAccess(view?.homelab),
     saved: storedUseCaseAccess(view?.homelab),
+    setup: storedSetup(view?.homelab),
     dashboardSurface: storedDashboardSurface(view?.homelab),
   };
 }

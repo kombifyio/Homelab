@@ -81,7 +81,9 @@ type StackAppliedState struct {
 // ScopeNodeRef names the one node a node-scoped job ran on (its row is written
 // even when no workload was placed there). An empty ScopeNodeRef means the
 // result covers the whole deployment: every other row of the deployment
-// becomes unverified. FromVerify marks a Verify of persisted Apply evidence:
+// becomes unverified. OnlyNode says the deployment has one server and one node: rows
+// under other names (older versions used the server's host name) are about the
+// same node, so this newer proof replaces them. FromVerify marks a Verify of persisted Apply evidence:
 // it only re-verifies an existing row whose recorded release equals Release,
 // because the Verify names its own release, not the one that applied.
 type AppliedStateVerification struct {
@@ -96,6 +98,7 @@ type AppliedStateVerification struct {
 	PlanHash        string
 	ApplyResultHash string
 	AppliedAt       *time.Time
+	OnlyNode        bool
 	FromVerify      bool
 	SourceJobID     string
 	SourceOperation string
@@ -141,9 +144,14 @@ type AppliedStateReader interface {
 	ListStackAppliedStates(ctx context.Context, tenantID, stackID string) ([]StackAppliedState, error)
 	// StackChangeSince returns the newest job that can change what nodeRef
 	// of the deployment runs, with its state, or "" when there is none. It
-	// counts a job that started after since (a typed lifecycle job only for
-	// its own node or when it names none, and never its operations in
-	// unchanged), a drift check after since that found drift, any unfinished
+	// counts a job that started after since, still runs, or ended after since
+	// without being the source of a row of the deployment (a typed lifecycle
+	// job only for its own node, for the agent of the server that holds the
+	// node (its job may name the host instead) or when it names none, and for
+	// every node when nodeRef is empty; never an operation in unchanged, a
+	// refusal whose reason is in unchanged, or a change of the home's address
+	// that left it as it was),
+	// a drift check after since that found drift, any unfinished
 	// destroy, and jobs that name the deployment as an execution target
 	// (a relocation into it). It covers what the terminal observer cannot
 	// have recorded: a running job, and a job that ended without reaching the
@@ -261,6 +269,19 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 					source_job_id = EXCLUDED.source_job_id, source_operation = EXCLUDED.source_operation,
 					observed_at = EXCLUDED.observed_at, updated_at = now()
 				WHERE `+appliedStateNewer, args...); err != nil {
+				return err
+			}
+		}
+		if v.OnlyNode && !v.FromVerify {
+			covered, err := json.Marshal(refs)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM stack_applied_states
+				WHERE tenant_id = $1 AND stack_id = $2 AND observed_at <= $4
+					AND node_ref NOT IN (SELECT jsonb_array_elements_text($3::jsonb))`,
+				tenantID, stackID, string(covered), now); err != nil {
 				return err
 			}
 		}
@@ -399,20 +420,27 @@ func (s *PostgresStore) StackChangeSince(ctx context.Context, tenantID, stackID,
 	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
 	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		scanErr := tx.QueryRowContext(ctx, `
+			WITH own AS (
+				SELECT worker_id FROM servers
+				WHERE tenant_id = $1 AND stack_id = $2 AND decommissioned_at IS NULL AND btrim(metadata_json->>'spec_node_id') = $5),
+			recorded AS (SELECT source_job_id FROM stack_applied_states WHERE tenant_id = $1 AND stack_id = $2 AND source_job_id IS NOT NULL)
 			SELECT id, state FROM jobs
 			WHERE tenant_id = $1 AND (
 				(stack_id = $2 AND type = 'destroy' AND state IN ('pending', 'running'))
-				OR (stack_id = $2 AND started_at IS NOT NULL AND started_at > $3 AND (
+				OR (stack_id = $2 AND started_at IS NOT NULL AND (started_at > $3 OR state = 'running' OR (completed_at > $3 AND id NOT IN (SELECT source_job_id FROM recorded))) AND (
 					type IN ('deploy', 'destroy', 'drift_resolve', 'workload_relocation', 'workload_relocation_unwind', 'support_ionos_memory_replacement')
 					OR (type = 'stackkit_lifecycle'
 						AND COALESCE(payload_json->>'operation', '') NOT IN (SELECT jsonb_array_elements_text($4::jsonb))
 						AND COALESCE(payload_json->>'dry_run', 'false') <> 'true'
-						AND COALESCE(payload_json->>'node_ref', '') IN ('', $5))
+						AND NOT (state = 'failed' AND COALESCE(result_json->>'reason_code', '') IN (SELECT jsonb_array_elements_text($4::jsonb)))
+						AND NOT (state NOT IN ('pending', 'running') AND payload_json->>'operation' = 'home_reach_change'
+							AND COALESCE(result_json->'home_reach'->>'state', '') = 'not_changed')
+						AND ($5 = '' OR COALESCE(payload_json->>'node_ref', '') IN ('', $5) OR payload_json->>'agent_id' IN (SELECT worker_id FROM own)))
 					OR (type = 'drift_check' AND (result_json->>'status' = 'drifted' OR result_json->'drift_report'->>'has_drift' = 'true'))
 					OR (type = 'stackkit_lifecycle' AND payload_json->>'operation' = 'drift_detect'
-						AND COALESCE(payload_json->>'node_ref', '') IN ('', $5)
+						AND ($5 = '' OR COALESCE(payload_json->>'node_ref', '') IN ('', $5) OR payload_json->>'agent_id' IN (SELECT worker_id FROM own))
 						AND (result_json->'drift_report'->>'has_drift' = 'true' OR result_json->'drift_report'->>'status' = 'drifted'))))
-				OR (COALESCE(stack_id, '') <> $2 AND started_at IS NOT NULL AND started_at > $3
+				OR (COALESCE(stack_id, '') <> $2 AND started_at IS NOT NULL AND (started_at > $3 OR state = 'running' OR (completed_at > $3 AND id NOT IN (SELECT source_job_id FROM recorded)))
 					AND jsonb_typeof(payload_json->'execution_targets') = 'array'
 					AND EXISTS (SELECT 1 FROM jsonb_array_elements(payload_json->'execution_targets') target WHERE target->>'stack_id' = $2)))
 			ORDER BY COALESCE(started_at, created_at) DESC LIMIT 1`,

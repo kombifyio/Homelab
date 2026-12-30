@@ -34,10 +34,63 @@ func serverNeverAsked(err error) bool {
 		errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch) && errors.Is(err, context.DeadlineExceeded)
 }
 
-// isExpectedServerState reports a failure that is no fault of Homelab: the
-// server's own preflight refused, it is off or not connected, or its own work
-// kept it busy until the wait for it ended.
-func isExpectedServerState(err error) bool {
-	var expected *expectedServerStateError
-	return isOwnerHostRefusal(err) || errors.As(err, &expected) || errors.Is(err, errStackKitServerBusy)
+// jobFailureForReporting omits expected states of an owner's server. Preserve
+// the original job result and error tree for the queue and the owner.
+func jobFailureForReporting(err error) error {
+	failure, _ := omitExpectedState(err, nil)
+	return failure
+}
+
+// Keep a separate reconciliation, registration or cleanup failure even if it
+// was joined before the host refusal was classified. Returning the original
+// wrapper in that case would also send the owner's preflight text to Sentry.
+func omitExpectedState(err error, refusal *typedStackKitOperationError) (error, bool) {
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		switch e := current.(type) {
+		case *expectedServerStateError:
+			return nil, true
+		case *ownerHostRefusalError:
+			return omitExpectedState(e.Err, e.refusal)
+		case *ProvisionError:
+			if e.Cause != nil {
+				fault, filtered := omitExpectedState(e.Cause, refusal)
+				if filtered {
+					if fault == nil {
+						return nil, true
+					}
+					// Keep the outer step but rebuild the text from the remaining
+					// fault. The original message and details can contain the refusal.
+					return wrapProvisionCause(e.Step, fault, ""), true
+				}
+				return err, false
+			}
+		case *typedStackKitOperationError:
+			if e == refusal {
+				return nil, true
+			}
+		case interface{ Unwrap() []error }:
+			var faults []error
+			omitted := false
+			for _, cause := range e.Unwrap() {
+				// These markers describe the accompanying cause. In particular,
+				// a busy server stays expected in a restore drill or Verify.
+				if _, marker := cause.(*restoreCheckBlockedError); marker || cause == errRolloutIncomplete {
+					continue
+				}
+				fault, filtered := omitExpectedState(cause, refusal)
+				omitted = omitted || filtered
+				if fault != nil {
+					faults = append(faults, fault)
+				}
+			}
+			if omitted {
+				return errors.Join(faults...), true
+			}
+			return err, false
+		}
+	}
+	if errors.Is(err, errStackKitServerBusy) {
+		return nil, true
+	}
+	return err, false
 }

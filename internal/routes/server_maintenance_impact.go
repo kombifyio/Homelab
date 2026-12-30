@@ -40,7 +40,7 @@ func (h serverRuntimeHandlers) maintenanceImpact(e *httpx.Event) error {
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	view := serverMaintenanceImpactView{ServerMaintenanceImpact: impact, RestorePoint: h.restorePointOf(e.Request.Context(), *server)}
 	if action == controlplane.ServerMaintenanceActionUpdate {
-		requirement := agentUpdateRestorePoint(view.RestorePoint)
+		requirement := agentRestorePoint(view.RestorePoint)
 		view.AgentRestorePoint = &requirement
 	}
 	return httpx.Success(e, http.StatusOK, view)

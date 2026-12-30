@@ -173,11 +173,17 @@ type Store interface {
 }
 
 // SubjectDecommissioner admits the governed decommission of the managed leases
-// an erased subject still owns in one tenant and returns the admitted lease
-// ids. Provider teardown completes asynchronously; the erasure stays blocked
-// until the store no longer counts a live resource.
+// a subject still owns in one tenant and returns the admitted lease ids.
+// Provider teardown completes asynchronously; the request stays blocked until
+// the store no longer counts a live resource. accountEnds is true only for the
+// confirmed erasure of the account. A Homelab product reset comes here with
+// accountEnds false: it leaves backup stores and access alone, sets no
+// reset-derived deadline, neither shortens nor extends any existing download
+// window (confirmed home or contract end is a separate event), releases no Home
+// Assistant copy, and never records an account_erasure proof in the lease
+// journal.
 type SubjectDecommissioner interface {
-	DecommissionErasedSubject(ctx context.Context, p Principal, requestID string) ([]string, error)
+	DecommissionSubject(ctx context.Context, p Principal, requestID string, accountEnds bool) ([]string, error)
 }
 
 // SubjectWithdrawer takes back what a third party still publishes for the
@@ -316,7 +322,7 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 		all = append(all, held{p, inv})
 	}
 	if len(live) > 0 {
-		e.decommissionLive(ctx, live, requestID)
+		e.decommissionLive(ctx, live, requestID, true)
 		return Outcome{}, BlockedError{Reason: ReasonLiveResources}
 	}
 
@@ -393,22 +399,26 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 // decommissionLive admits the governed decommission for every principal that
 // still holds live resources. Refusals are logged and leave the erasure
 // blocked; the next redelivery tries again.
-func (e *StoreExecutor) decommissionLive(ctx context.Context, live []Principal, requestID string) {
+func (e *StoreExecutor) decommissionLive(ctx context.Context, live []Principal, requestID string, accountEnds bool) {
 	if e.Decommissioner == nil {
 		return
 	}
+	event := "datasubject_reset_decommission_"
+	if accountEnds {
+		event = "datasubject_erase_decommission_"
+	}
 	for i, p := range live {
-		admitted, err := e.Decommissioner.DecommissionErasedSubject(ctx, p, requestID)
+		admitted, err := e.Decommissioner.DecommissionSubject(ctx, p, requestID, accountEnds)
 		if err != nil {
 			// The tenant id of a personal tenant embeds the subject, so it is
 			// never logged; the request id and the principal's position in
 			// the directory order correlate.
-			slog.Error("datasubject_erase_decommission_refused",
+			slog.Error(event+"refused",
 				"request_id", requestID, "principal", i, "admitted", len(admitted),
 				"refusals", refusalReasons(err), "error_class", failureClass(err))
 			continue
 		}
-		slog.Info("datasubject_erase_decommission_admitted",
+		slog.Info(event+"admitted",
 			"request_id", requestID, "principal", i, "admitted", len(admitted))
 	}
 }
@@ -431,11 +441,15 @@ func (e *StoreExecutor) withdraw(ctx context.Context, i int, p Principal, reques
 
 // Reset deletes the subject's Homelab content and keeps the account: the
 // binding, ownership and audit rows (accountBindingTables) and the provider
-// evidence an erase keeps too. Live provider resources block it exactly as
-// they block an erase, including the governed decommission admission. Kept
-// binding rows are reported as datasets with action "kept"; evidence and
-// backup/log copies are reported as retained. Redelivery is safe: a finished
-// reset leaves nothing deletable and resolves to nothing held.
+// evidence an erase keeps too. Live provider resources and unwiped backup
+// stores block it until they are gone, admitting governed decommission with
+// accountEnds false so a reset leaves backup stores and personal download
+// access alone (confirmed home or contract end starts the 30-day window
+// separately), releases no Home Assistant copy, and records product_reset
+// instead of account_erasure in the lease journal. Kept binding rows are
+// reported as datasets with action "kept"; evidence and backup/log copies are
+// reported as retained. Redelivery is safe: a finished reset leaves nothing
+// deletable and resolves to nothing held.
 func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string) (Outcome, error) {
 	if e.EvidenceRetention <= 0 {
 		return Outcome{}, BlockedError{Reason: ReasonEvidenceRetention}
@@ -462,7 +476,7 @@ func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string)
 		all = append(all, held{p, inv})
 	}
 	if len(live) > 0 {
-		e.decommissionLive(ctx, live, requestID)
+		e.decommissionLive(ctx, live, requestID, false)
 		return Outcome{}, BlockedError{Reason: ReasonLiveResources}
 	}
 	if len(all) == 0 {

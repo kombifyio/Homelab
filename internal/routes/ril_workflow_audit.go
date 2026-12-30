@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,8 +71,16 @@ func (h workflowAuditHandler) get(e *httpx.Event) error {
 		return writeWorkflowAuditError(e, err)
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
+	projected := projectWorkflowRun(run)
+	if inventoryOwnerInPerson(e) {
+		projected.RollbackGap = workflow.ExtractRollbackGapAudit(run)
+	} else {
+		events = slices.DeleteFunc(slices.Clone(events), func(event workflow.AuditEvent) bool {
+			return strings.HasPrefix(event.Action, "ril.workflow.compensation.gap_")
+		})
+	}
 	return httpx.Success(e, http.StatusOK, workflowAuditResponse{
-		Run:     projectWorkflowRun(run),
+		Run:     projected,
 		Steps:   projectWorkflowSteps(steps),
 		Events:  events,
 		Receipt: receipt,
@@ -92,16 +101,17 @@ func (h workflowAuditHandler) cardReceipt(ctx context.Context, tenantID, ownerID
 }
 
 type workflowRunAudit struct {
-	RunID       string             `json:"run_id"`
-	Type        workflow.RunType   `json:"type"`
-	Status      workflow.RunStatus `json:"status"`
-	CurrentStep int                `json:"current_step"`
-	ServerID    string             `json:"server_id,omitempty"`
-	CardID      string             `json:"card_id,omitempty"`
-	StartedAt   *time.Time         `json:"started_at,omitempty"`
-	FinishedAt  *time.Time         `json:"finished_at,omitempty"`
-	CreatedAt   time.Time          `json:"created_at"`
-	UpdatedAt   time.Time          `json:"updated_at"`
+	RunID       string                     `json:"run_id"`
+	Type        workflow.RunType           `json:"type"`
+	Status      workflow.RunStatus         `json:"status"`
+	CurrentStep int                        `json:"current_step"`
+	ServerID    string                     `json:"server_id,omitempty"`
+	CardID      string                     `json:"card_id,omitempty"`
+	RollbackGap *workflow.RollbackGapAudit `json:"rollback_gap,omitempty"`
+	StartedAt   *time.Time                 `json:"started_at,omitempty"`
+	FinishedAt  *time.Time                 `json:"finished_at,omitempty"`
+	CreatedAt   time.Time                  `json:"created_at"`
+	UpdatedAt   time.Time                  `json:"updated_at"`
 }
 
 type workflowStepAudit struct {
@@ -130,8 +140,8 @@ func workflowRunTenant(run *workflow.Run) string {
 func projectWorkflowRun(run *workflow.Run) workflowRunAudit {
 	return workflowRunAudit{
 		RunID: run.RunID, Type: run.Type, Status: run.Status, CurrentStep: run.CurrentStep,
-		ServerID: run.ServerID, CardID: run.CardID, StartedAt: run.StartedAt,
-		FinishedAt: run.FinishedAt, CreatedAt: run.Created, UpdatedAt: run.Updated,
+		ServerID: run.ServerID, CardID: run.CardID,
+		StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, CreatedAt: run.Created, UpdatedAt: run.Updated,
 	}
 }
 

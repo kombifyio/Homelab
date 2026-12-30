@@ -157,6 +157,9 @@ func (h serverRuntimeHandlers) hostOpsServer(e *httpx.Event, mutating bool, capa
 			return nil, writeInventoryHTTPError(e, authErr)
 		}
 	}
+	if mutating && ops.actionCards != nil && ops.actionCards.ChannelUnsupported {
+		return nil, refuseCommandChannel(e)
+	}
 	reason, reasonErr := ops.hostOpsEligibility(ctx, *server, h.now().UTC(), capability)
 	if reasonErr != nil {
 		return nil, httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Server host operations are unavailable", map[string]any{"reason_code": hostOpsReasonUnavailable})

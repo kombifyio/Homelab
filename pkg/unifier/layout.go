@@ -65,7 +65,7 @@ func ComputeLayout(ctx context.Context, catalog stackkitrelease.UseCaseCatalog, 
 	if planner == nil {
 		planner = layout.BestFit{}
 	}
-	snapshot := layout.SealSnapshot(layoutSnapshot(input))
+	snapshot := layout.SealSnapshot(LayoutSnapshot(input))
 	footprints, err := selectedFootprints(catalog, input.Goals, input.ComputeProfile, input.Settings, input.Capabilities)
 	if err != nil {
 		return LayoutComputation{}, err
@@ -160,7 +160,8 @@ func primaryNodeID(snapshot layout.Snapshot) string {
 	return ""
 }
 
-func layoutSnapshot(input LayoutInput) layout.Snapshot {
+// LayoutSnapshot projects the owner-scoped worker facts shared by layout planning and blueprint previews.
+func LayoutSnapshot(input LayoutInput) layout.Snapshot {
 	snapshot := layout.Snapshot{Scope: input.Scope, StackID: input.StackID, Components: input.Existing, InFlight: input.InFlight, Source: "worker-registry"}
 	for index, worker := range input.Workers {
 		node := layoutNodeFromWorker(worker, index, input.OwnerID)
@@ -212,8 +213,11 @@ func layoutNodeFromWorker(worker core.Worker, index int, ownerID string) layout.
 		// Quantized so heartbeat noise does not change the snapshot digest.
 		// Root usage is not package data once that data lives on a larger volume.
 		usageStorage := float64(worker.Usage.Disk)
+		node.UsageObserved = worker.UsageObserved
 		if volume, ok := placedDataVolume(worker.Capabilities); ok {
 			usageStorage = externalVolumeUsedGB(volume)
+			// Without a usable free figure the volume's usage is unknown.
+			node.UsageObserved = node.UsageObserved && volume.FreeGB > 0 && volume.FreeGB <= volume.SizeGB
 		}
 		node.Usage = &layout.Resources{
 			CPUCores:  quantize(float64(worker.Usage.CPU), 0.25),
@@ -241,6 +245,9 @@ func layoutNodeFromWorker(worker core.Worker, index int, ownerID string) layout.
 			FilesystemClass:   sc.FilesystemClass,
 			SupportsOwnership: sc.SupportsOwnership,
 		}
+	}
+	if system := worker.ObservedOS; system != nil {
+		node.ObservedOS = &layout.ObservedOS{Family: system.Family, Distribution: system.Distribution, Version: system.Version}
 	}
 	if availability := worker.Availability; availability != nil && availability.Class != "" {
 		node.Availability = layout.Availability{Class: availability.Class, Source: availability.Source, Confirmed: availability.Confirmed}

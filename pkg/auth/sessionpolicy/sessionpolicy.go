@@ -11,7 +11,9 @@ package sessionpolicy
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -481,4 +483,19 @@ func (b *Browser) DeviceSessionMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// CreationScope is a comparison value for a browser that can use a separate
+// Gateway sign-in for data requests. It grants no access. Keep the actual
+// account and tenant names out of request URLs.
+func CreationScope(tenantID, ownerID string) string {
+	tenantID, ownerID = strings.TrimSpace(tenantID), strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return ""
+	}
+	if tenantID == "" {
+		tenantID = ownerID
+	}
+	input := fmt.Sprintf("homelab.creation/v1:%d:%s:%s", len(tenantID), tenantID, ownerID)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(input)))
 }

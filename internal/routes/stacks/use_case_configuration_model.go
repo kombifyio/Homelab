@@ -3,9 +3,11 @@ package stacks
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
+	"strings"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -17,12 +19,45 @@ type configurationProfileView struct {
 	Current string   `json:"current,omitempty"`
 	Options []string `json:"options"`
 }
+
+// configurationSettingView is one released owner setting with the value the
+// application runs with: the chosen one, or the release default while unset.
 type configurationSettingView struct {
-	Key     string `json:"key"`
-	Type    string `json:"type"`
-	Label   string `json:"label"`
-	Current any    `json:"current,omitempty"`
-	Options []any  `json:"options,omitempty"`
+	Key          string            `json:"key"`
+	Type         string            `json:"type"`
+	Label        string            `json:"label"`
+	Help         string            `json:"help,omitempty"`
+	Current      any               `json:"current,omitempty"`
+	Default      any               `json:"default,omitempty"`
+	Options      []any             `json:"options,omitempty"`
+	OptionLabels map[string]string `json:"option_labels,omitempty"`
+	Min          *float64          `json:"min,omitempty"`
+	Max          *float64          `json:"max,omitempty"`
+	Step         *float64          `json:"step,omitempty"`
+	Unit         string            `json:"unit,omitempty"`
+	MaxLength    int               `json:"max_length,omitempty"`
+	Pattern      string            `json:"pattern,omitempty"`
+	Format       string            `json:"format,omitempty"`
+	Widens       string            `json:"widens,omitempty"`
+}
+
+func newConfigurationSettingView(setting stackkitrelease.UseCaseConfigurationSetting, chosen any) configurationSettingView {
+	view := configurationSettingView{
+		Key: setting.Key, Type: setting.Type, Label: setting.Label, Help: setting.Help, Current: setting.Default, Default: setting.Default,
+		Options: setting.Options, OptionLabels: setting.OptionLabels, Min: setting.Min, Max: setting.Max, Step: setting.Step, Unit: setting.Unit,
+		MaxLength: setting.MaxLength, Pattern: setting.Pattern, Format: setting.Format, Widens: setting.Widens,
+	}
+	if configurationSettingMatchesType(setting.Type, chosen) {
+		view.Current = chosen
+	}
+	return view
+}
+
+func (view configurationSettingView) check(value any) error {
+	return stackkitrelease.UseCaseConfigurationSetting{
+		Type: view.Type, Options: view.Options, Min: view.Min, Max: view.Max, Step: view.Step, Unit: view.Unit,
+		MaxLength: view.MaxLength, Pattern: view.Pattern, Format: view.Format,
+	}.CheckValue(value)
 }
 
 func configurationSettingMatchesType(settingType string, value any) bool {
@@ -55,11 +90,14 @@ type configurationWorkloadView struct {
 		Storage     configurationProfileView `json:"storage"`
 		Accelerator configurationProfileView `json:"accelerator"`
 	} `json:"profiles"`
-	Settings        []configurationSettingView `json:"settings"`
-	SecretRefs      []configurationSecretView  `json:"secret_refs"`
-	RemovalEligible bool                       `json:"removal_eligible"`
-	Eligible        bool                       `json:"eligible"`
-	ReasonCode      string                     `json:"reason_code,omitempty"`
+	Settings []configurationSettingView `json:"settings"`
+	// NoSettingsReason is the release's answer for an application whose owner
+	// changes everything inside the application itself.
+	NoSettingsReason string                    `json:"no_settings_reason,omitempty"`
+	SecretRefs       []configurationSecretView `json:"secret_refs"`
+	RemovalEligible  bool                      `json:"removal_eligible"`
+	Eligible         bool                      `json:"eligible"`
+	ReasonCode       string                    `json:"reason_code,omitempty"`
 }
 type configurationUseCaseView struct {
 	ID        string                      `json:"id"`
@@ -155,11 +193,10 @@ func configurationView(catalog stackkitrelease.UseCaseCatalog, stackID string, s
 				if setting.Type != "string" && setting.Type != "number" && setting.Type != "boolean" {
 					continue
 				}
-				value := settings[setting.Key]
-				if !configurationSettingMatchesType(setting.Type, value) {
-					value = nil
-				}
-				item.Settings = append(item.Settings, configurationSettingView{Key: setting.Key, Type: setting.Type, Label: setting.Label, Current: value, Options: setting.Options})
+				item.Settings = append(item.Settings, newConfigurationSettingView(setting, settings[setting.Key]))
+			}
+			if descriptor.NotApplicable != nil {
+				item.NoSettingsReason = descriptor.NotApplicable.Reason
 			}
 			for _, key := range descriptor.SecretRefs {
 				current, _ := refs[key].(string)
@@ -195,6 +232,27 @@ func configurationSelection(view useCaseConfigurationView, workload string) (con
 	return configurationWorkloadView{}, false
 }
 
+// configurationSettingRefusal names the refused setting and the rule it broke.
+type configurationSettingRefusal struct{ key, reason string }
+
+func (refusal configurationSettingRefusal) Error() string {
+	return fmt.Sprintf("The setting %q %s", refusal.key, refusal.reason)
+}
+
+// opensSetting returns the setting of a change that opens the application
+// beyond its safe default, such as self sign-up. The owner decides that, so the
+// change carries owner_approved.
+func opensSetting(configuration stackkitcommand.UseCaseConfiguration, selection configurationWorkloadView) (configurationSettingView, bool) {
+	for _, field := range selection.Settings {
+		var value any
+		raw, changed := configuration.Settings[field.Key]
+		if field.Widens != "" && changed && json.Unmarshal(raw, &value) == nil && value == true && field.Current != true {
+			return field, true
+		}
+	}
+	return configurationSettingView{}, false
+}
+
 func validateCatalogConfiguration(configuration stackkitcommand.UseCaseConfiguration, selection configurationWorkloadView) error {
 	if !selection.Eligible {
 		return fmt.Errorf("%s", selection.ReasonCode)
@@ -214,32 +272,21 @@ func validateCatalogConfiguration(configuration stackkitcommand.UseCaseConfigura
 			return fmt.Errorf("module profile is not offered by the native catalog")
 		}
 	}
-	for key, raw := range configuration.Settings {
+	for _, key := range slices.Sorted(maps.Keys(configuration.Settings)) {
 		var value any
-		if json.Unmarshal(raw, &value) != nil {
+		if json.Unmarshal(configuration.Settings[key], &value) != nil {
 			return fmt.Errorf("invalid public setting")
 		}
-		found := false
-		for _, field := range selection.Settings {
-			if field.Key != key {
-				continue
+		index := slices.IndexFunc(selection.Settings, func(field configurationSettingView) bool { return field.Key == key })
+		if index < 0 {
+			known := make([]string, len(selection.Settings))
+			for position, field := range selection.Settings {
+				known[position] = field.Key
 			}
-			found = true
-			if !configurationSettingMatchesType(field.Type, value) {
-				return fmt.Errorf("public setting differs from the native catalog type")
-			}
-			if len(field.Options) > 0 {
-				offered := false
-				for _, option := range field.Options {
-					offered = offered || reflect.DeepEqual(value, option)
-				}
-				if !offered {
-					return fmt.Errorf("public setting names no native catalog option")
-				}
-			}
+			return configurationSettingRefusal{key, fmt.Sprintf("is not a setting of %s; its settings are: %s", selection.Alternative, strings.Join(known, ", "))}
 		}
-		if !found {
-			return fmt.Errorf("public setting has no native Configure descriptor")
+		if err := selection.Settings[index].check(value); err != nil {
+			return configurationSettingRefusal{key, err.Error()}
 		}
 	}
 	for key, ref := range configuration.SecretRefs {

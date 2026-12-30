@@ -399,7 +399,7 @@ const CSRF_HEADER_NAME = "X-CSRF-Token";
  * caches a token that no longer matches; the cached token is dropped, a fresh
  * one fetched and the request replayed once.
  */
-const CSRF_INVALID_TOKEN_CODE = "csrf_token_invalid";
+export const CSRF_INVALID_TOKEN_CODE = "csrf_token_invalid";
 let csrfToken: string | null = null;
 let csrfTokenInFlight: Promise<string> | null = null;
 
@@ -596,6 +596,11 @@ export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
   /** Internal: set on the single automatic replay of an idempotent 429. */
   rateLimitReplay?: boolean;
+  /**
+   * Never send this request a second time, also not after a renewed session or
+   * a refused CSRF token. For answers that hold only for the state a person saw.
+   */
+  once?: boolean;
 }
 
 const DEFAULT_READ_RETRY_AFTER_MS = 1_000;
@@ -654,6 +659,7 @@ export async function fetchApi<T>(
   const {
     timeoutMs = 10_000,
     rateLimitReplay = false,
+    once = false,
     ...fetchOptions
   } = options;
 
@@ -738,7 +744,9 @@ export async function fetchApi<T>(
     };
     try {
       if (method !== "GET") {
-        return await (method === "HEAD" ? sendTimed() : countedWrite(sendTimed));
+        return await (method === "HEAD"
+          ? sendTimed()
+          : countedWrite(sendTimed));
       }
       // A read with its own headers, abort signal or cache rule is not equal
       // to another read of the same address.
@@ -782,7 +790,7 @@ export async function fetchApi<T>(
     const response = await sendOnce();
     if (!(await isCSRFRefusal(response))) return response;
     csrfToken = null;
-    return sendOnce();
+    return once ? response : sendOnce();
   };
 
   // The shared session renewal layer: a request whose session needs renewal
@@ -793,6 +801,7 @@ export async function fetchApi<T>(
     url,
     method,
     pendingMessage: tr("sessionRenewal.pending"),
+    once,
   });
 
   if (!response.ok) {
@@ -800,6 +809,17 @@ export async function fetchApi<T>(
       action: "Request failed",
       method,
     });
+    if (
+      response.status === 409 &&
+      (error.details as { reason_code?: unknown } | null)?.reason_code ===
+        "creation_account_changed"
+    ) {
+      const { recoverCreationAccount } =
+        await import("#lib/auth/account-change.svelte.js");
+      // An unavailable cookie check cannot turn this refusal into a retry.
+      await recoverCreationAccount();
+      error.message = tr("ui.homeAssistantMove.accountUnverified");
+    }
     if (
       response.status === 429 &&
       !rateLimitReplay &&

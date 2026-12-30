@@ -26,7 +26,8 @@ import (
 //  2. stops the managed server in place through the ledgered power reconcile.
 //     A stop never deletes: the server, its data disk and its off-site backups
 //     stay for the whole export window;
-//  3. keeps the window open for 30 days after the contract end. The owner reads
+//  3. keeps the window open for 30 days after the contract end; a dispute on a
+//     contract that has not ended keeps it open without a date. The owner reads
 //     the window and requests the export bundle; bundle bytes are delivered
 //     only from object storage, never through this control plane.
 //
@@ -137,14 +138,34 @@ type BillingHoldRecord struct {
 	SuspendedAt          string `json:"suspended_at,omitempty"`
 	EndedAt              string `json:"ended_at,omitempty"`
 	ExportWindowEndsAt   string `json:"export_window_ends_at,omitempty"`
-	ChangedAt            string `json:"changed_at,omitempty"`
-	ChangedBy            string `json:"changed_by,omitempty"`
-	ExportRequestedAt    string `json:"export_requested_at,omitempty"`
-	ExportRequestedBy    string `json:"export_requested_by,omitempty"`
+	// ContractEnded reports that Cloud supplied EndedAt as the contract end.
+	// Holds written before this field existed do not have it.
+	ContractEnded     bool   `json:"contract_ended,omitempty"`
+	ChangedAt         string `json:"changed_at,omitempty"`
+	ChangedBy         string `json:"changed_by,omitempty"`
+	ExportRequestedAt string `json:"export_requested_at,omitempty"`
+	ExportRequestedBy string `json:"export_requested_by,omitempty"`
 }
 
 // Held reports whether the record forbids an owner start.
 func (r BillingHoldRecord) Held() bool { return r.State == BillingHoldStateSuspended }
+
+// awaitsContractEnd reports a payment dispute without a confirmed contract end.
+// The bank may take months to decide and the contract may go on, so such a hold
+// has no deadline: a date it carries from before ContractEnded existed may be
+// the start of the dispute or of the hold and never ends the window.
+func (r BillingHoldRecord) awaitsContractEnd() bool {
+	return r.Held() && r.Reason == BillingReasonChargebackDispute && !r.ContractEnded
+}
+
+// exportOpen reports whether the owner may still export at now.
+func (r BillingHoldRecord) exportOpen(now time.Time) bool {
+	if r.awaitsContractEnd() {
+		return true
+	}
+	end, ok := r.windowEnd()
+	return r.Held() && ok && now.Before(end)
+}
 
 // billingExportTerminal reports whether the day-30 export cleanup has taken
 // the lease over: the cleanup completed (its idempotency marker) or the
@@ -179,8 +200,9 @@ type BillingSuspendRequest struct {
 	LeaseID        vmlease.LeaseID
 	OwnerSubjectID string
 	Reason         string
-	// EndedAt is the contract end (or dispute start) from Cloud; zero means
-	// now. The export window ends ExportWindowDuration after it.
+	// EndedAt is the contract end from Cloud. The export window ends
+	// ExportWindowDuration after it. Zero means no known end: a dispute then
+	// waits for one, any other reason counts from now.
 	EndedAt   time.Time
 	Reference string
 	// Operator is the authenticated caller recorded in the journal.
@@ -348,8 +370,8 @@ func (s *Service) suspendLease(ctx context.Context, tenantID string, lease vmlea
 		State: BillingHoldStateSuspended, Reason: reason, Reference: reference,
 		ResourceGenerationID: vmleases.ResourceGenerationID(lease),
 		SuspendedAt:          now.Format(time.RFC3339), EndedAt: endedAt.Format(time.RFC3339),
-		ExportWindowEndsAt: windowEnd.Format(time.RFC3339),
-		ChangedAt:          now.Format(time.RFC3339), ChangedBy: operator,
+		ExportWindowEndsAt: windowEnd.Format(time.RFC3339), ContractEnded: endedAtSupplied,
+		ChangedAt: now.Format(time.RFC3339), ChangedBy: operator,
 	}
 	if previous.Held() {
 		// Replay or a later cause (a dispute followed by the contract end):
@@ -363,6 +385,9 @@ func (s *Service) suspendLease(ctx context.Context, tenantID string, lease vmlea
 		if earlier, ok := previous.windowEnd(); ok && (!endedAtSupplied || earlier.After(windowEnd)) {
 			record.EndedAt, record.ExportWindowEndsAt = previous.EndedAt, previous.ExportWindowEndsAt
 		}
+	}
+	if record.awaitsContractEnd() {
+		record.EndedAt, record.ExportWindowEndsAt = "", ""
 	}
 	if err := s.BillingHolds.RecordBillingHold(ctx, tenantID, string(lease.ID), record); err != nil {
 		out.Error = "hold_not_recorded"
@@ -608,12 +633,15 @@ func (s *Service) ExportWindow(ctx context.Context, tenantID, userID string, lea
 }
 
 func (s *Service) fillExportWindow(ctx context.Context, tenantID string, lease vmlease.Lease, record BillingHoldRecord, out *ExportWindowStatus) {
+	if record.awaitsContractEnd() {
+		record.EndedAt, record.ExportWindowEndsAt = "", ""
+	}
 	out.Reason, out.EndedAt = record.Reason, record.EndedAt
 	out.ExportWindowEndsAt, out.ExportRequestedAt = record.ExportWindowEndsAt, record.ExportRequestedAt
 	out.State = ExportWindowStateClosed
 	// A lease the day-30 cleanup took over is closed even when a skewed clock
 	// still reads inside the window: its server and backups are being retired.
-	if end, ok := record.windowEnd(); ok && time.Now().Before(end) && record.Held() && !billingExportTerminal(lease) {
+	if record.exportOpen(time.Now()) && !billingExportTerminal(lease) {
 		out.State = ExportWindowStateOpen
 	}
 	if out.State != ExportWindowStateOpen {
@@ -679,7 +707,7 @@ func (s *Service) RequestExport(ctx context.Context, tenantID, userID string, le
 	if !record.Held() {
 		return nil, ErrExportWindowNotOpen
 	}
-	if end, ok := record.windowEnd(); !ok || !time.Now().Before(end) {
+	if !record.exportOpen(time.Now()) {
 		return nil, ErrExportWindowClosed
 	}
 	journal := s.billingJournal(ctx, tenantID, lease.ID, userID)

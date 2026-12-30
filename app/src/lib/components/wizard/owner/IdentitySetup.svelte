@@ -78,6 +78,8 @@
   let editUncertain = $state(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let polls = 0;
+  let observingReturn = false;
+  let lastReturnCheck = 0;
   let destroyed = false;
 
   let check = 0;
@@ -101,7 +103,7 @@
     status = next;
     if (next.owner.status === "active" || next.owner.status === "expired") {
       activationUrl = null;
-      if (timer) clearInterval(timer);
+      stopObservingActivation();
     }
   }
 
@@ -166,16 +168,41 @@
     if (busy) pendingTimer = setTimeout(askAgain, 5000);
     else void refresh();
   }
+  function onActivationReturn() {
+    if (destroyed || busy || loading || !activationUrl) return;
+    if (document.visibilityState !== "visible") return;
+    const now = Date.now();
+    if (now - lastReturnCheck < 1500) return;
+    lastReturnCheck = now;
+    void refresh();
+  }
+  function stopObservingActivation() {
+    if (timer) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    if (observingReturn) {
+      document.removeEventListener("visibilitychange", onActivationReturn);
+      window.removeEventListener("focus", onActivationReturn);
+      observingReturn = false;
+    }
+  }
   function observeActivation() {
-    if (timer) clearInterval(timer);
+    stopObservingActivation();
     polls = 0;
     timer = setInterval(() => {
       if (++polls > 12 || destroyed) {
-        clearInterval(timer);
+        if (timer) {
+          clearInterval(timer);
+          timer = undefined;
+        }
         return;
       }
       if (document.visibilityState === "visible" && !loading) void refresh();
     }, 10_000);
+    document.addEventListener("visibilitychange", onActivationReturn);
+    window.addEventListener("focus", onActivationReturn);
+    observingReturn = true;
   }
   async function activate() {
     // A check that began before this change must not answer after it.
@@ -185,6 +212,7 @@
     busy = true;
     error = "";
     activationUrl = null;
+    stopObservingActivation();
     // Open synchronously from the user gesture, so enrollment can continue
     // without replacing the wizard or depending on an unblocked async popup.
     const popup = window.open("about:blank", "_blank");
@@ -210,6 +238,7 @@
         return;
       }
       activationUrl = target;
+      lastReturnCheck = Date.now();
       if (popup) popup.location.replace(target);
       observeActivation();
     } catch {
@@ -331,7 +360,7 @@
   onDestroy(() => {
     destroyed = true;
     clearTimeout(pendingTimer);
-    if (timer) clearInterval(timer);
+    stopObservingActivation();
     activationUrl = null;
     if (expiration) clearTimeout(expiration);
     invitations = {};
@@ -373,6 +402,9 @@
                 ? "wizard.identity.addressUnavailable"
                 : "wizard.identity.addressMissing",
         )}
+      </p>
+    {:else if activationUrl}<p data-testid="identity-activation-return-hint">
+        {tr("wizard.identity.activationOpened")}
       </p>
     {:else}<p>
         {tr(

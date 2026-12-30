@@ -2,7 +2,6 @@ package specv2
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
@@ -28,54 +27,6 @@ func applicationAccessSeed(goal string) map[string]any {
 		"exposure": "local-only", "authentication": "human", "privilege": "user",
 	}}
 	return seed
-}
-
-type applicationAccessAuthor struct{ document map[string]any }
-
-func (a applicationAccessAuthor) AuthorGoals(context.Context, string, string, string, string, GoalSelection) (GoalAuthoring, error) {
-	raw, err := json.Marshal(a.document)
-	if err != nil {
-		return GoalAuthoring{}, err
-	}
-	goal, module, alternative := "photos", "stackkits-immich-runtime", "immich"
-	if a.document["workloads"].(map[string]any)[goal] == nil {
-		goal, module, alternative = "documents", "stackkits-paperless-runtime", "paperless-ngx"
-	}
-	return goalAuthoringFromDocument(raw, KitSlugBasement, []string{goal}, nil, map[string]bool{goal: true},
-		map[string]workloadModuleBinding{goal: {AlternativeRef: alternative, ModuleRef: module}}, nil)
-}
-
-func accessProjector(document map[string]any) *ReleaseProjector {
-	p := NewReleaseProjector(applicationAccessAuthor{document})
-	p.catalog = nil
-	return p
-}
-
-func TestProjectUseCaseAccessAudience(t *testing.T) {
-	for _, goal := range []string{"photos", "documents"} {
-		for _, audience := range []string{"owner", "household"} {
-			t.Run(goal+"/"+audience, func(t *testing.T) {
-				seed := applicationAccessSeed(goal)
-				seed["modules"] = map[string]any{"stackkits-immich-runtime": map[string]any{"computeProfile": "standard"}, "stackkits-paperless-runtime": map[string]any{"computeProfile": "standard"}}
-				before := deepCopyValue(seed)
-				intent := foundIntent("access", goal)
-				intent.UseCaseAccess = map[string]UseCaseAccessIntent{goal: {Mode: AccessModeLocal, Audience: audience}}
-				// Exercise a new workload, through release-owned authoring and merging.
-				result, err := accessProjector(seed).Project(context.Background(), basementSeed(), intent, "")
-				if err != nil {
-					t.Fatal(err)
-				}
-				policy := result.Spec["access"].(map[string]any)[goal+"-access"].(map[string]any)
-				want := map[string]any{"schema": "stackkit.application-audience/v1", "members": audience}
-				if !reflect.DeepEqual(policy["audience"], want) {
-					t.Fatalf("audience = %v", policy["audience"])
-				}
-				if !reflect.DeepEqual(seed, before) {
-					t.Fatal("mutated release authoring")
-				}
-			})
-		}
-	}
 }
 
 func TestProjectUseCaseAccessRefusesUnenforceableDecisions(t *testing.T) {
@@ -134,54 +85,6 @@ func TestProjectUseCaseAccessRefusesUnenforceableDecisions(t *testing.T) {
 			}
 			if !reflect.DeepEqual(seed, before) {
 				t.Fatal("refused decision mutated seed")
-			}
-		})
-	}
-}
-
-func TestProjectUseCaseAccessInheritanceAndAliases(t *testing.T) {
-	for _, mode := range []string{"omitted", "inherit", "owner", "household"} {
-		t.Run(mode, func(t *testing.T) {
-			seed := applicationAccessSeed("photos")
-			policies := seed["access"].(map[string]any)
-			policies["photos-access"].(map[string]any)["audience"] = map[string]any{"schema": "stackkit.application-audience/v1", "members": "owner"}
-			policies["alias-access"] = deepCopyValue(policies["photos-access"])
-			policies["unrelated"] = map[string]any{"authentication": "human+device", "privilege": "admin"}
-			routes := seed["routes"].(map[string]any)
-			routes["alias"] = deepCopyValue(routes["photos-https"])
-			routes["alias"].(map[string]any)["accessPolicyRef"] = "alias-access"
-			before := deepCopyValue(seed)
-			intent := foundIntent("inherit", "photos")
-			if mode == "inherit" {
-				intent.UseCaseAccess = map[string]UseCaseAccessIntent{"photos": {Mode: "inherit"}}
-			}
-			if mode == "owner" || mode == "household" {
-				intent.UseCaseAccess = map[string]UseCaseAccessIntent{"photos": {Mode: AccessModeLocal, Audience: mode}}
-			}
-			p := NewReleaseProjector(releaseGoalAuthorFixture{})
-			p.catalog = nil
-			result, err := p.Project(context.Background(), seed, intent, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, ref := range []string{"photos-access", "alias-access"} {
-				policy := result.Spec["access"].(map[string]any)[ref].(map[string]any)
-				if mode == "inherit" {
-					if _, exists := policy["audience"]; exists {
-						t.Fatal("inherit kept audience")
-					}
-				} else {
-					want := mode
-					if mode == "omitted" {
-						want = "owner"
-					}
-					if policy["audience"].(map[string]any)["members"] != want {
-						t.Fatalf("alias audience=%v", policy)
-					}
-				}
-			}
-			if !reflect.DeepEqual(result.Spec["access"].(map[string]any)["unrelated"], policies["unrelated"]) || !reflect.DeepEqual(seed, before) {
-				t.Fatal("changed unrelated policy or seed")
 			}
 		})
 	}

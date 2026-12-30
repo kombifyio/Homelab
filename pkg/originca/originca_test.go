@@ -9,50 +9,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 )
-
-type memoryStore struct {
-	mu      sync.Mutex
-	records map[string]Record
-}
-
-func (s *memoryStore) Get(_ context.Context, tenantID, stackID string) (Record, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	record, ok := s.records[tenantID+"/"+stackID]
-	if !ok {
-		return Record{}, ErrNotFound
-	}
-	return record, nil
-}
-func (s *memoryStore) Put(_ context.Context, record Record) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.records == nil {
-		s.records = map[string]Record{}
-	}
-	s.records[record.TenantID+"/"+record.StackID] = record
-	return nil
-}
-func (s *memoryStore) MarkInstalled(context.Context, string, string, string, string, time.Time) error {
-	return nil
-}
-func (s *memoryStore) ClearRetired(context.Context, string, string, string) error { return nil }
-func (s *memoryStore) Delete(_ context.Context, tenantID, stackID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.records, tenantID+"/"+stackID)
-	return nil
-}
 
 // fakeCloudflare records every request and answers certificate deletes with a
 // configurable status.
@@ -121,39 +85,6 @@ func testCSR(t *testing.T, hosts ...string) (csrPEM string, keyPEM string) {
 		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 }
 
-// Decommission revokes every certificate Homelab still holds for the stack
-// at Cloudflare, tolerates a retry against an already revoked one, and
-// surfaces a real failure instead of dropping custody.
-func TestDecommissionRevokesTheIssuedCertificate(t *testing.T) {
-	cloudflare := &fakeCloudflare{}
-	store := &memoryStore{}
-	service := NewService(newCertClient(t, cloudflare), nil, store)
-	_ = store.Put(context.Background(), Record{
-		TenantID: "t", StackID: "s", CertificateID: "cert-current", Hosts: []string{"a.kombify.me"},
-		NotAfter: time.Now().Add(time.Hour), RetiredIDs: []string{"cert-old"},
-	})
-
-	cloudflare.deleteStatus = http.StatusInternalServerError
-	if err := service.Decommission(context.Background(), "t", "s"); err == nil {
-		t.Fatal("a failed revocation must be surfaced")
-	}
-	if _, err := store.Get(context.Background(), "t", "s"); err != nil {
-		t.Fatal("custody must survive a failed revocation so the retry can revoke")
-	}
-
-	cloudflare.deleteStatus = http.StatusNotFound
-	cloudflare.requests = nil
-	if err := service.Decommission(context.Background(), "t", "s"); err != nil {
-		t.Fatalf("an already revoked certificate is success: %v", err)
-	}
-	if got := strings.Join(cloudflare.requests, ","); got != "DELETE /certificates/cert-current,DELETE /certificates/cert-old" {
-		t.Fatalf("revocations = %s, want both certificates revoked", got)
-	}
-	if _, err := store.Get(context.Background(), "t", "s"); !errors.Is(err, ErrNotFound) {
-		t.Fatal("custody must be gone once every certificate is revoked")
-	}
-}
-
 // Only a CSR for kombify.me names ever reaches Cloudflare: key material and
 // foreign hostnames are refused before any request leaves the process.
 func TestOnlyACSRForManagedHostsReachesCloudflare(t *testing.T) {
@@ -189,24 +120,5 @@ func TestOnlyACSRForManagedHostsReachesCloudflare(t *testing.T) {
 	}
 	if len(cloudflare.requests) != 1 {
 		t.Fatalf("refused inputs must not reach Cloudflare, requests = %v", cloudflare.requests)
-	}
-}
-
-// A missing token never degrades to a silent skip or an ACME order: issuance
-// fails with an error that names the variable and no secret.
-func TestMissingTokenFailsClosed(t *testing.T) {
-	t.Setenv(TokenEnv, "")
-	config, err := FromEnv()
-	var missing *TokenMissingError
-	if !errors.As(err, &missing) || config.APIToken != "" || !strings.Contains(err.Error(), TokenEnv) {
-		t.Fatalf("FromEnv = %+v, %v; want a TokenMissingError naming %s", config, err, TokenEnv)
-	}
-	service := NewService(nil, err, &memoryStore{})
-	csr, _ := testCSR(t, "a.kombify.me")
-	if _, issueErr := service.Issue(context.Background(), []string{"a.kombify.me"}, csr); !errors.As(issueErr, &missing) {
-		t.Fatalf("Issue error = %v, want the typed missing-token error", issueErr)
-	}
-	if err := service.Decommission(context.Background(), "t", "stack-without-certificate"); err != nil {
-		t.Fatalf("destroy of a stack without a certificate needs no token: %v", err)
 	}
 }

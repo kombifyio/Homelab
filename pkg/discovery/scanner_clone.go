@@ -7,6 +7,10 @@ func cloneScanResultLocked(in *ScanResult) *ScanResult {
 		return nil
 	}
 	out := *in
+	if in.CompletedAt != nil {
+		completedAt := *in.CompletedAt
+		out.CompletedAt = &completedAt
+	}
 	if in.Errors != nil {
 		out.Errors = append([]string(nil), in.Errors...)
 	}

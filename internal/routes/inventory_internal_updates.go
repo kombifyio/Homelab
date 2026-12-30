@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
@@ -58,7 +59,8 @@ type runtimeUpdatesOS struct {
 // managed service whose update is its stack's StackKits release), and
 // UpdateMode says how it is applied: `stackkit_upgrade` is the service
 // `update` action (the governed stack upgrade with automatic rollback),
-// `adopt_required` needs the service adopted first.
+// `adopt_required` needs the service adopted first, and `own_application` is
+// the reviewed tag update of an own application with LatestTag.
 //
 // For a StackKits-managed application the facts of the verified application
 // release feed ride along (D-2026-11-12-06): `application_update` is a newer
@@ -78,6 +80,7 @@ type runtimeServiceUpdate struct {
 	Name           string                      `json:"name"`
 	Current        string                      `json:"current,omitempty"`
 	Latest         string                      `json:"latest"`
+	LatestTag      string                      `json:"latest_tag,omitempty"`
 	Source         string                      `json:"source,omitempty"`
 	UpdateMode     string                      `json:"update_mode"`
 	UpdateSetting  string                      `json:"update_setting,omitempty"`
@@ -273,9 +276,12 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 			continue
 		}
 		summary := &response.Servers[position].Services
-		versionService := service
+		versionService, name := service, safeLabel(service.Name, 256)
 		if ownApplicationNameOf(versionService) != "" {
 			versionService.ManagementState = string(serviceregistry.ManagementManaged)
+			if jobs.OwnApplicationEntryRow(service) {
+				name = resolveServiceApplication(service).DisplayName
+			}
 		}
 		version := versions.serviceVersionFor(ctx, versionService, &servers[position], false)
 		if version != nil && version.EvidenceStatus == appreleases.EvidenceNotVerified {
@@ -283,7 +289,7 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 		}
 		if version != nil && len(version.Advisories) > 0 && !version.UpdateAvailable {
 			summary.Vulnerable = append(summary.Vulnerable, runtimeServiceAdvisories{
-				ServiceID: safeLabel(service.ID, 256), Name: safeLabel(service.Name, 256),
+				ServiceID: safeLabel(service.ID, 256), Name: name,
 				Current: safeLabel(version.Current, 128), Advisories: version.Advisories,
 			})
 		}
@@ -291,7 +297,7 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 		// (its `available` entry then names the StackKits release).
 		if current, source := version.installedApplication(); current != "" {
 			summary.Installed = append(summary.Installed, runtimeServiceInstalled{
-				ServiceID: safeLabel(service.ID, 256), Name: safeLabel(service.Name, 256),
+				ServiceID: safeLabel(service.ID, 256), Name: name,
 				Current: safeLabel(current, 128), Source: source,
 			})
 		}
@@ -306,8 +312,8 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 				supportedUntil = version.Database.SupportedUntil
 			}
 			summary.Available = append(summary.Available, runtimeServiceUpdate{
-				ServiceID: safeLabel(service.ID, 256), Name: safeLabel(service.Name, 256),
-				Current: safeLabel(version.Current, 128), Latest: safeLabel(version.Latest, 128),
+				ServiceID: safeLabel(service.ID, 256), Name: name,
+				Current: safeLabel(version.Current, 128), Latest: safeLabel(version.Latest, 128), LatestTag: safeLabel(version.LatestTag, 128),
 				Source: version.Source, UpdateMode: version.UpdateMode, UpdateSetting: version.UpdateSetting,
 				Tested: version.Tested, LatestDigest: version.LatestDigest, Recommendation: version.Recommendation, NewerVersions: version.NewerVersions,
 				SupportedUntil: supportedUntil,

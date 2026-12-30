@@ -20,6 +20,7 @@
     mintExtendWizardIdempotencyKey,
     clearExtendWizardIdempotencyKey,
   } from "#lib/wizard/idempotency-keys.js";
+  import { appName } from "#lib/components/wizard/blueprint/names.js";
   import Button from "#lib/components/ui/Button.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
@@ -191,7 +192,11 @@
   <a
     href="/services?tab=use-cases"
     class="inline-flex items-center gap-2 text-sm text-primary hover:underline"
-    ><ArrowLeft size={16} aria-hidden="true" />{tr("removeUseCase.back")}</a
+    ><ArrowLeft
+      size={16}
+      class="rtl:rotate-180"
+      aria-hidden="true"
+    />{tr("removeUseCase.back")}</a
   >
   <header class="space-y-2">
     <h1 class="text-2xl font-semibold tracking-tight text-foreground">
@@ -292,7 +297,8 @@
               data-testid="remove-workload"
             >
               {#each group.workloads as member (member.workload_ref)}<option
-                  value={member.workload_ref}>{member.workload_ref}</option
+                  value={member.workload_ref}
+                    >{appName(member.workload_ref, group.id)}</option
                 >{/each}
             </select>
           </label>
@@ -307,7 +313,7 @@
               data-testid="remove-selected-member"
               data-workload-ref={member.workload_ref}
             >
-              {member.workload_ref}
+              {appName(member.workload_ref)}
             </li>{/each}
         </ul>
         <p class="text-sm text-muted-foreground">

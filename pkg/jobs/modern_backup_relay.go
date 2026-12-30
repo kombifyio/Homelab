@@ -50,7 +50,6 @@ func countersignModernMemberRecipient(ctx context.Context, sender StackKitComman
 	request.AdvancedTrustBundle = nil
 	request.remoteCopy = nil
 	request.managedBackupDelivery = nil
-	request.replacementBackupCustody = nil
 	result, err := dispatchModernHandoff(ctx, sender, jobID+"-member-recipient", request, release)
 	if err != nil {
 		return nil, err

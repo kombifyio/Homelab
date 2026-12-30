@@ -113,7 +113,7 @@ func ResolveLinuxRuntimeMetadata(dir string) (Release, error) {
 	}
 
 	return Release{receiptPath: pinPath, advancedOperations: catalog, verifyExpectedPlan: binary.verifyExpectedPlan,
-		restartOwnerStop: binary.restartOwnerStop, rilPrimitiveHashes: binary.rilPrimitiveHashes, receipt: Receipt{
+		restartOwnerStop: binary.restartOwnerStop, candidateValidation: binary.candidateValidation, confirmAccess: binary.confirmAccess, rilPrimitiveHashes: binary.rilPrimitiveHashes, receipt: Receipt{
 			SchemaVersion: PinSchemaVersion, Kit: pin.Kit, Version: pin.Version,
 			Channel: channelForVersion(pin.Version), Platform: pin.Platform,
 			ArchiveSHA256: pin.ArchiveSHA256, IndexSHA256: pin.IndexSHA256,

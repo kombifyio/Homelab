@@ -130,125 +130,178 @@ func isManagedLeaseProvider(provider string) bool {
 	return providercatalog.IsCanonicalProviderID(provider)
 }
 
-//nolint:goconst,gocyclo // Runtime projection accepts several legacy and StackKit wire keys.
+// runtimeSelection is the server placement read from a stack config, before and
+// after defaulting.
+type runtimeSelection struct {
+	serverMode             string
+	runtimeLane            string
+	providerID             string
+	stackKitRef            string
+	serverProvisioningMode string
+	serverConnectionMode   string
+	providerRegion         string
+	ionosDatacenter        string
+}
+
+//nolint:goconst // Runtime projection accepts several legacy and StackKit wire keys.
 func runtimeFieldsFromConfig(config map[string]interface{}) map[string]any {
+	selection := readRuntimeSelection(config)
+	selection.applyServerDefaults()
+	selection.alignIONOSDatacenter()
+	selection.applyStackKitDefault()
+
 	fields := map[string]any{}
-	setString := func(field, value string) {
-		value = strings.TrimSpace(value)
-		if value != "" {
-			fields[field] = value
-		}
-	}
-	setBool := func(field string, value bool, present bool) {
-		if present {
-			fields[field] = value
-		}
-	}
+	setSelectedRuntimeFields(fields, selection)
+	setConfiguredRuntimeFields(fields, config)
+	setServerAccessFlags(fields, config, selection.serverProvisioningMode)
+	return fields
+}
 
-	serverMode := runtimeStringFromConfig(config, "server_mode")
-	runtimeLane := runtimeStringFromConfig(config, "runtime_lane")
-	providerID := runtimeStringFromConfig(config, providercatalog.ProviderIDField)
-	stackKitRef := firstNonEmpty(
-		runtimeStringFromConfig(config, "stackkit_foundation"),
-		runtimeStringFromConfig(config, "stackkit_catalog_ref"),
-		runtimeStringFromConfig(config, "stackkit"),
-		runtimeStringFromConfig(config, "kit"),
-	)
-	serverProvisioningMode := runtimeStringFromConfig(config, "server_provisioning_mode")
-	serverConnectionMode := runtimeStringFromConfig(config, "server_connection_mode")
-	providerRegion := runtimeStringFromConfig(config, "provider_region")
-	ionosDatacenter := runtimeStringFromConfig(config, "ionos_datacenter")
-
-	if serverMode == "" && providerID != "" {
-		serverMode = runtimeModeMonthlyRuntime
+func readRuntimeSelection(config map[string]interface{}) runtimeSelection {
+	return runtimeSelection{
+		serverMode:  runtimeStringFromConfig(config, "server_mode"),
+		runtimeLane: runtimeStringFromConfig(config, "runtime_lane"),
+		providerID:  runtimeStringFromConfig(config, providercatalog.ProviderIDField),
+		stackKitRef: firstNonEmpty(
+			runtimeStringFromConfig(config, "stackkit_foundation"),
+			runtimeStringFromConfig(config, "stackkit_catalog_ref"),
+			runtimeStringFromConfig(config, "stackkit"),
+			runtimeStringFromConfig(config, "kit"),
+		),
+		serverProvisioningMode: runtimeStringFromConfig(config, "server_provisioning_mode"),
+		serverConnectionMode:   runtimeStringFromConfig(config, "server_connection_mode"),
+		providerRegion:         runtimeStringFromConfig(config, "provider_region"),
+		ionosDatacenter:        runtimeStringFromConfig(config, "ionos_datacenter"),
 	}
-	switch strings.ToLower(strings.TrimSpace(serverProvisioningMode)) {
+}
+
+// applyServerDefaults fills server mode, lane, provisioning and connection mode.
+// The order matters: later defaults read the earlier ones.
+func (s *runtimeSelection) applyServerDefaults() {
+	if s.serverMode == "" && s.providerID != "" {
+		s.serverMode = runtimeModeMonthlyRuntime
+	}
+	s.applyUserOwnedDefaults()
+	if s.runtimeLane == "" && s.serverMode == runtimeModeMonthlyRuntime {
+		s.runtimeLane = runtimeModeMonthlyRuntime
+	}
+	if s.serverProvisioningMode == "" && s.serverMode == runtimeModeMonthlyRuntime {
+		s.serverProvisioningMode = runtimeModeKombifyCloud
+	}
+	if s.serverConnectionMode == "" && s.serverProvisioningMode == runtimeModeKombifyCloud {
+		s.serverConnectionMode = "managed-subscription"
+	}
+}
+
+// applyUserOwnedDefaults covers the provisioning modes for a server the user owns.
+func (s *runtimeSelection) applyUserOwnedDefaults() {
+	connectionMode := ""
+	switch strings.ToLower(strings.TrimSpace(s.serverProvisioningMode)) {
 	case "hypervisor":
-		if serverMode == "" {
-			serverMode = runtimeModeUserOwned
-		}
-		if serverConnectionMode == "" {
-			serverConnectionMode = "substrate-guard"
-		}
+		connectionMode = "substrate-guard"
 	case runtimeProvisioningConnectRemote:
-		if serverMode == "" {
-			serverMode = runtimeModeUserOwned
-		}
-		if serverConnectionMode == "" {
-			serverConnectionMode = "remote-ssh"
-		}
+		connectionMode = "remote-ssh"
 	case runtimeProvisioningInstall:
-		if serverMode == "" {
-			serverMode = runtimeModeUserOwned
-		}
-		if serverConnectionMode == "" {
-			serverConnectionMode = "agent-oneliner"
-		}
+		connectionMode = "agent-oneliner"
+	default:
+		return
 	}
-	if runtimeLane == "" && serverMode == runtimeModeMonthlyRuntime {
-		runtimeLane = runtimeModeMonthlyRuntime
+	if s.serverMode == "" {
+		s.serverMode = runtimeModeUserOwned
 	}
-	if serverProvisioningMode == "" && serverMode == runtimeModeMonthlyRuntime {
-		serverProvisioningMode = runtimeModeKombifyCloud
+	if s.serverConnectionMode == "" {
+		s.serverConnectionMode = connectionMode
 	}
-	if serverConnectionMode == "" && serverProvisioningMode == runtimeModeKombifyCloud {
-		serverConnectionMode = "managed-subscription"
+}
+
+func (s *runtimeSelection) alignIONOSDatacenter() {
+	if s.providerID != providercatalog.ProviderIONOS {
+		return
 	}
-	if providerID == providercatalog.ProviderIONOS {
-		ionosDatacenter = monthlyruntime.NormalizeIONOSDatacenter(firstNonEmpty(ionosDatacenter, providerRegion))
-		providerRegion = ionosDatacenter
+	ordered := firstNonEmpty(s.ionosDatacenter, s.providerRegion)
+	if _, err := monthlyruntime.CanonicalOrderRegion(s.providerID, ordered); err != nil {
+		// Kept as ordered, so that the admission refuses it instead of the
+		// server being built somewhere else.
+		s.ionosDatacenter, s.providerRegion = ordered, ordered
+		return
 	}
+	s.ionosDatacenter = monthlyruntime.NormalizeIONOSDatacenter(ordered)
+	s.providerRegion = s.ionosDatacenter
+}
+
+// applyStackKitDefault normalizes the requested kit, or picks the kit that fits
+// the placement.
+func (s *runtimeSelection) applyStackKitDefault() {
 	defaultStackKit := "basement-kit"
-	if serverProvisioningMode == runtimeModeKombifyCloud || serverMode == runtimeModeMonthlyRuntime || isManagedLeaseProvider(providerID) {
+	if s.serverProvisioningMode == runtimeModeKombifyCloud || s.serverMode == runtimeModeMonthlyRuntime || isManagedLeaseProvider(s.providerID) {
 		defaultStackKit = "cloud-kit"
 	}
-	stackKitRef = normalizeRuntimeStackKitRef(stackKitRef, defaultStackKit)
-	if stackKitRef == "" {
-		stackKitRef = defaultStackKit
+	s.stackKitRef = normalizeRuntimeStackKitRef(s.stackKitRef, defaultStackKit)
+	if s.stackKitRef == "" {
+		s.stackKitRef = defaultStackKit
 	}
+}
 
-	setString("runtime_phase", runtimeStringFromConfig(config, "runtime_phase"))
-	setString("server_mode", serverMode)
-	setString("runtime_lane", runtimeLane)
-	setString("runtime_offering_id", runtimeStringFromConfig(config, "runtime_offering_id"))
-	setString(providercatalog.ProviderIDField, providerID)
-	setString("provider_region", providerRegion)
-	setString("ionos_datacenter", ionosDatacenter)
-	setString("lease_id", runtimeStringFromConfig(config, "lease_id"))
-	setString("simulate_node_lifecycle", runtimeStringFromConfig(config, "simulate_node_lifecycle"))
-	setString("desired_state", runtimeStringFromConfig(config, "desired_state"))
-	setString("billing_mode", runtimeStringFromConfig(config, "billing_mode"))
-	setString("billing_cadence", runtimeStringFromConfig(config, "billing_cadence"))
-	setString("stackkit_catalog_ref", stackKitRef)
-	setString("verification_status", runtimeStringFromConfig(config, "verification_status"))
-	setString("server_provisioning_mode", serverProvisioningMode)
-	setString("server_connection_mode", serverConnectionMode)
-	setString("server_remote_auth_method", runtimeStringFromConfig(config, "server_remote_auth_method"))
-	setString("server_remote_credential_ref", firstNonEmpty(
+func setRuntimeString(fields map[string]any, field, value string) {
+	value = strings.TrimSpace(value)
+	if value != "" {
+		fields[field] = value
+	}
+}
+
+func setSelectedRuntimeFields(fields map[string]any, selection runtimeSelection) {
+	setRuntimeString(fields, "server_mode", selection.serverMode)
+	setRuntimeString(fields, "runtime_lane", selection.runtimeLane)
+	setRuntimeString(fields, providercatalog.ProviderIDField, selection.providerID)
+	setRuntimeString(fields, "provider_region", selection.providerRegion)
+	setRuntimeString(fields, "ionos_datacenter", selection.ionosDatacenter)
+	setRuntimeString(fields, "stackkit_catalog_ref", selection.stackKitRef)
+	setRuntimeString(fields, "server_provisioning_mode", selection.serverProvisioningMode)
+	setRuntimeString(fields, "server_connection_mode", selection.serverConnectionMode)
+}
+
+// setConfiguredRuntimeFields copies the values that take no defaulting.
+func setConfiguredRuntimeFields(fields map[string]any, config map[string]interface{}) {
+	for _, key := range []string{
+		"runtime_phase",
+		"runtime_offering_id",
+		"lease_id",
+		"simulate_node_lifecycle",
+		"desired_state",
+		"billing_mode",
+		"billing_cadence",
+		"verification_status",
+		"server_remote_auth_method",
+	} {
+		setRuntimeString(fields, key, runtimeStringFromConfig(config, key))
+	}
+	setRuntimeString(fields, "server_remote_credential_ref", firstNonEmpty(
 		runtimeStringFromConfig(config, "server_remote_credential_ref"),
 		runtimeStringFromConfig(config, "server_remote_ssh_key_label"),
 	))
+}
 
-	if value, present := runtimeBoolFromConfig(config, "server_remote_host_present"); present {
-		setBool("server_remote_host_present", value, true)
-	} else if strings.TrimSpace(runtimeStringFromConfig(config, "server_remote_host")) != "" {
-		setBool("server_remote_host_present", true, true)
-	}
-	if value, present := runtimeBoolFromConfig(config, "server_remote_user_present"); present {
-		setBool("server_remote_user_present", value, true)
-	} else if strings.TrimSpace(runtimeStringFromConfig(config, "server_remote_user")) != "" {
-		setBool("server_remote_user_present", true, true)
-	}
+func setServerAccessFlags(fields map[string]any, config map[string]interface{}, provisioningMode string) {
+	setServerPresenceFlag(fields, config, "server_remote_host_present", "server_remote_host")
+	setServerPresenceFlag(fields, config, "server_remote_user_present", "server_remote_user")
 	if value, present := runtimeBoolFromConfig(config, "server_remote_use_sudo"); present {
-		setBool("server_remote_use_sudo", value, true)
+		fields["server_remote_use_sudo"] = value
 	}
 	if value, present := runtimeBoolFromConfig(config, "server_install_command_required"); present {
-		setBool("server_install_command_required", value, true)
-	} else if serverProvisioningMode == runtimeProvisioningInstall {
-		setBool("server_install_command_required", true, true)
+		fields["server_install_command_required"] = value
+	} else if provisioningMode == runtimeProvisioningInstall {
+		fields["server_install_command_required"] = true
 	}
+}
 
-	return fields
+// setServerPresenceFlag prefers an explicit flag and otherwise records that the
+// value itself was supplied.
+func setServerPresenceFlag(fields map[string]any, config map[string]interface{}, flagKey, valueKey string) {
+	if value, present := runtimeBoolFromConfig(config, flagKey); present {
+		fields[flagKey] = value
+	} else if strings.TrimSpace(runtimeStringFromConfig(config, valueKey)) != "" {
+		fields[flagKey] = true
+	}
 }
 
 func runtimeStringFromConfig(config map[string]interface{}, key string) string {

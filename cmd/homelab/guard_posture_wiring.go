@@ -11,6 +11,7 @@ import (
 	"time"
 
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
+	"github.com/kombifyio/homelab/internal/routes"
 	"github.com/kombifyio/homelab/pkg/grpcserver"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardposture"
@@ -70,6 +71,9 @@ func bootGuardPosture(ctx context.Context, v2 *v2Boot, orch *orchestrator.Orches
 	// A Guard's local repair runs on the release a managed Guard is admitted
 	// to run; without one no local repair grant is issued.
 	cfg.LocalRelease = guardLocalRepairRelease
+	if canonicalStore := controlPlanePostgresStore(v2); canonicalStore != nil {
+		cfg.AdmitHost = routes.HostSecurityRepairAuthorizer(canonicalStore, canonicalStore, canonicalStore, canonicalStore)
+	}
 	service, err := guardposture.NewService(cfg)
 	if err != nil {
 		log.Warn("guard_posture_disabled", "reason", err.Error())

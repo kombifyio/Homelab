@@ -2,7 +2,9 @@
   import { onMount } from "svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import InfoTip from "./InfoTip.svelte";
-  import type { StackConfig } from "#lib/wizard/types.js";
+  import { invalidSubstrateGuestField, type StackConfig } from "#lib/wizard/types.js";
+  import { useWizardField } from "#lib/wizard/validation-context.js";
+  import WizardFieldError from "./WizardFieldError.svelte";
   import type { DiscoveredDevice } from "#lib/discovery/types.js";
   import {
     listSubstrates,
@@ -46,6 +48,17 @@
   let destroyed = false;
   let scanTimer: ReturnType<typeof setTimeout> | undefined;
   const guest = $derived(config.serverProvisioning.substrate);
+  const guestField = useWizardField("hypervisor-guest");
+  const missing = $derived(
+    guestField.invalid
+      ? inventory && profile ? invalidSubstrateGuestField(guest) : "serverId"
+      : undefined,
+  );
+  function validationFor(field: NonNullable<typeof missing>) {
+    return missing === field
+      ? { "aria-invalid": "true" as const, "aria-describedby": guestField.errorId }
+      : {};
+  }
   // The catalog says whether a selected use case needs a GPU; the node's Guard
   // says which GPU a guest can get. Together they fill the placement in, so
   // nobody types a PCI address.
@@ -62,8 +75,8 @@
   const wantsAppliance = $derived(
     config.goals?.["smart-home"] &&
       config.useCaseSettings?.["smart-home"]?.["operating-form"] === "haos" &&
-      config.useCaseSettings?.["smart-home"]?.["instance-origin"] !==
-        "existing",
+      config.useCaseSettings?.["smart-home"]?.["instance-origin"] ===
+        "new",
   );
   const hasApplianceStagingStorage = $derived(
     inventory?.storage.some(
@@ -311,10 +324,20 @@
       disabled={loading}>{tr("wizard.server.hypervisor.refresh")}</button
     >
   </div>
-  {#if error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
+  {#if error}
+    <p
+      role="alert"
+      id={missing === "serverId" ? guestField.errorId : undefined}
+      tabindex="-1"
+      class="text-sm text-destructive"
+    >{error}</p>
+  {/if}
   {#if needsGpu && !inventory}<p role="status" class="text-sm text-muted-foreground">
       {tr("wizard.server.hypervisor.gpuNeeded")}
     </p>{/if}
+  {#if !guest && !error && missing === "serverId"}
+    <WizardFieldError field={guestField} message={tr("wizard.validation.guestHost")} />
+  {/if}
   {#if guest}
     <label class="block text-sm" for="hypervisor-server"
       >{tr("wizard.server.hypervisor.host")}</label
@@ -322,6 +345,7 @@
     <select
       id="hypervisor-server"
       class="w-full rounded-lg border border-border bg-input p-2"
+      {...validationFor("serverId")}
       value={guest.serverId}
       onchange={(event) => void choose(event.currentTarget.value)}
       disabled={loading || !profile}
@@ -339,6 +363,12 @@
             : ""}</option
         >{/each}
     </select>
+    {#if !error && missing === "serverId"}
+      <WizardFieldError
+        field={guestField}
+        message={guest.serverId ? guestField.message : tr("wizard.validation.guestHost")}
+      />
+    {/if}
     {#each connections.filter((host) => host.connected && !host.enabled) as host (host.server_id)}
       <button
         type="button"
@@ -363,24 +393,33 @@
           <select
             id="hypervisor-guest-storage"
             class="mt-1 w-full rounded-lg border border-border bg-input p-2"
+            {...validationFor("storage")}
             bind:value={guest.storage}
             ><option value="">{tr("wizard.server.hypervisor.select")}</option
             >{#each storage as item}<option value={item.storage}
                 >{tr("ui.hypervisor.storageAvail", { name: item.storage, size: Math.floor(item.avail / 1073741824) })}</option
               >{/each}</select
           >
+          {#if missing === "storage"}
+            <WizardFieldError field={guestField} message={tr("wizard.validation.guestStorage")} />
+          {/if}
         </div>
-        <label class="text-sm"
-          >{tr("wizard.server.hypervisor.bridge")}
+        <div class="text-sm">
+          <label for="hypervisor-guest-bridge">{tr("wizard.server.hypervisor.bridge")}</label>
           <select
+            id="hypervisor-guest-bridge"
             class="mt-1 w-full rounded-lg border border-border bg-input p-2"
+            {...validationFor("bridge")}
             bind:value={guest.bridge}
             ><option value="">{tr("wizard.server.hypervisor.select")}</option
             >{#each bridges as bridge}<option value={bridge.iface}
                 >{bridge.iface}</option
               >{/each}</select
           >
-        </label>
+          {#if missing === "bridge"}
+            <WizardFieldError field={guestField} message={tr("wizard.validation.guestBridge")} />
+          {/if}
+        </div>
       </div>
       <div class="grid gap-4 sm:grid-cols-3">
         <div class="text-sm">
@@ -396,28 +435,46 @@
             min={profile.min_cpu}
             max={inventory.cpu}
             step="1"
+            {...validationFor("cpu")}
             bind:value={guest.cpu}
           />
+          {#if missing === "cpu"}
+            <WizardFieldError field={guestField} message={tr("wizard.validation.guestMinimum", { min: profile.min_cpu })} />
+          {/if}
         </div>
-        <label class="text-sm"
-          >{tr("ui.hypervisorSelection.ramMib")}<input
+        <div class="text-sm">
+          <label for="hypervisor-guest-memory">{tr("ui.hypervisorSelection.ramMib")}</label>
+          <input
+            id="hypervisor-guest-memory"
             class="mt-1 w-full rounded-lg border border-border bg-input p-2"
             type="number"
             min={profile.min_memory_mib}
             max={Math.floor(inventory.memory_available / 1048576)}
             step="1024"
+            {...validationFor("memoryMiB")}
             bind:value={guest.memoryMiB}
-          /></label
-        >
-        <label class="text-sm"
-          >{tr("ui.hypervisor.diskGiB", { label: tr("wizard.server.hypervisor.disk") })}<input
+          />
+          {#if missing === "memoryMiB"}
+            <WizardFieldError field={guestField} message={tr("wizard.validation.guestMinimum", { min: profile.min_memory_mib })} />
+          {/if}
+        </div>
+        <div class="text-sm">
+          <label for="hypervisor-guest-disk">
+            {tr("ui.hypervisor.diskGiB", { label: tr("wizard.server.hypervisor.disk") })}
+          </label>
+          <input
+            id="hypervisor-guest-disk"
             class="mt-1 w-full rounded-lg border border-border bg-input p-2"
             type="number"
             min={profile.min_disk_gib}
             step="1"
+            {...validationFor("diskGiB")}
             bind:value={guest.diskGiB}
-          /></label
-        >
+          />
+          {#if missing === "diskGiB"}
+            <WizardFieldError field={guestField} message={tr("wizard.validation.guestMinimum", { min: profile.min_disk_gib })} />
+          {/if}
+        </div>
       </div>
       {#if !storage.length || !bridges.length}<p
           role="status"
@@ -426,7 +483,7 @@
           {tr("wizard.server.hypervisor.resourcesMissing")}
         </p>{/if}
       {#if needsGpu}
-        {#if gpu?.proposed}
+        {#if gpu?.proposed?.address}
           <div role="status" class="text-sm text-muted-foreground">
             <p>
               {tr("wizard.server.hypervisor.gpuProposed", {
@@ -440,7 +497,12 @@
               </ul>{/if}
           </div>
         {:else}
-          <div role="alert" class="text-sm text-destructive">
+          <div
+            role="alert"
+            id={missing === "accelerator" ? guestField.errorId : undefined}
+            tabindex="-1"
+            class="text-sm text-destructive"
+          >
             <p>
               {gpu
                 ? tr("wizard.server.hypervisor.gpuMissing")

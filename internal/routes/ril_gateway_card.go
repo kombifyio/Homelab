@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -73,6 +74,10 @@ func RegisterRILGatewayCardRoute(r *httpx.Router, authority actions.Authority) {
 					return
 				}
 				card, proposal, execution, err = reader.ReadFrozenDecision(request.Context(), tenant, owner, body.CardID, body.Requester)
+			}
+			if errors.Is(err, actions.ErrAdmissionUnavailable) {
+				http.Error(w, "proposal unavailable", http.StatusServiceUnavailable)
+				return
 			}
 			if err != nil || card == nil || proposal == nil {
 				http.Error(w, "proposal unavailable", http.StatusConflict)

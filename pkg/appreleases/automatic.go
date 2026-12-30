@@ -24,6 +24,9 @@ func (s Status) AutomaticUpdate(image, label string, node QualificationContext, 
 		return best, false
 	}
 	app, ok := s.Application(image)
+	// An incomplete feed row cannot authorize a dispatch. The display
+	// slug is required for the row, while qualificationFor matches only
+	// the measured CatalogModule against the signed receipt.
 	if !ok || app.Status != EvidenceVerified || app.Module == "" {
 		return best, false
 	}

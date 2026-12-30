@@ -53,10 +53,12 @@ func (h *Hub) needsAfter() time.Duration {
 	return h.needsOperatorAfter
 }
 
-// UnresolvedOutcome is one outcome_unknown command that still fences its worker.
+// UnresolvedOutcome reports a command whose effects still need verification.
 type UnresolvedOutcome struct {
-	CommandID string `json:"command_id"`
-	Operation string `json:"operation"`
+	// Only the personal outcome list attaches the run needing verification.
+	RollbackRunID string `json:"rollback_run_id,omitempty"`
+	CommandID     string `json:"command_id"`
+	Operation     string `json:"operation"`
 	// State is OutcomeReconciling or OutcomeNeedsOperator.
 	State string `json:"state"`
 	// Revision is the committed revision an operator resolution must supersede.

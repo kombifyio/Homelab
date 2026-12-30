@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -282,7 +283,9 @@ func retainCommittedStackSpecs(stack Stack, proposed map[string]any, target *Com
 		}
 		catalog.Targets[key] = *target
 	}
-	catalog.prune()
+	if err := catalog.prune(); err != nil {
+		return nil, err
+	}
 	config := cloneMap(proposed)
 	if config == nil {
 		config = map[string]any{}
@@ -306,7 +309,7 @@ func (catalog *committedStackSpecs) retain(digest string, raw json.RawMessage) {
 	catalog.Specs[digest] = raw
 }
 
-func (catalog *committedStackSpecs) prune() {
+func (catalog *committedStackSpecs) prune() error {
 	if excess := len(catalog.TargetOrder) - maxCommittedStackSpecTargets; excess > 0 {
 		for _, key := range catalog.TargetOrder[:excess] {
 			delete(catalog.Targets, key)
@@ -319,7 +322,11 @@ func (catalog *committedStackSpecs) prune() {
 	}
 	// The document with the home's sign-in key outlives every later change, and
 	// so does the source that marks it as reported by the node.
-	if signIn := catalog.signInDigest(); signIn != "" {
+	signIn, err := catalog.signInDigest()
+	if err != nil {
+		return err
+	}
+	if signIn != "" {
 		keep[signIn] = true
 		for source, digests := range catalog.Canonicals {
 			if slices.Contains(digests, signIn) {
@@ -356,6 +363,7 @@ func (catalog *committedStackSpecs) prune() {
 		}
 		catalog.Canonicals[source] = retained
 	}
+	return nil
 }
 
 // A missing source does not prevent deployment; it cannot grant attribution.
@@ -394,15 +402,61 @@ func CommittedStackSpecByHash(config map[string]any, specHash string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	raw, ok := catalog.Specs[digest]
-	if !ok {
-		return nil, nil
-	}
-	actual, err := CommittedStackSpecDigest(raw)
-	if err != nil || actual != digest {
+	if err := catalog.validateIntegrity(); err != nil {
 		return nil, err
 	}
-	return append([]byte(nil), raw...), nil
+	if raw, ok := catalog.Specs[digest]; ok {
+		return append([]byte(nil), raw...), nil
+	}
+	// A home saved before 0.64.11 could hold capabilities.enable in an unsorted
+	// order while StackKits keeps the list sorted on the server.
+	for i := len(catalog.Order) - 1; i >= 0; i-- {
+		key := catalog.Order[i]
+		raw := catalog.Specs[key]
+		sortedDigest, err := committedStackSpecDigestWithSortedCapabilities(raw)
+		if err != nil {
+			return nil, err
+		}
+		if sortedDigest == digest {
+			return append([]byte(nil), raw...), nil
+		}
+	}
+	return nil, nil
+}
+
+// committedStackSpecDigestWithSortedCapabilities mirrors
+// specv2.WithSortedCapabilities locally because pkg/specv2 imports
+// pkg/controlplane.
+func committedStackSpecDigestWithSortedCapabilities(raw []byte) (string, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		raw = []byte(`{}`)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return "", err
+	}
+	if spec == nil {
+		return "", errors.New("committed StackSpec must be an object")
+	}
+	if capabilities, ok := spec["capabilities"].(map[string]any); ok {
+		if enabled, ok := capabilities["enable"].([]any); ok && len(enabled) >= 2 {
+			sorted := slices.Clone(enabled)
+			slices.SortStableFunc(sorted, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+			capabilities["enable"] = sorted
+		}
+	}
+	generation, _ := spec["generation"].(map[string]any)
+	if generation == nil {
+		generation = map[string]any{}
+	}
+	generation["target"] = "terramate"
+	spec["generation"] = generation
+	canonical, err := json.Marshal(spec)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // CommittedSignInSpec returns the saved document of this stack that names the
@@ -414,41 +468,93 @@ func CommittedSignInSpec(config map[string]any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if digest := catalog.signInDigest(); digest != "" {
+	digest, err := catalog.signInDigest()
+	if err != nil {
+		return nil, err
+	}
+	if digest != "" {
 		return append([]byte(nil), catalog.Specs[digest]...), nil
 	}
 	return nil, nil
 }
 
+// validateIntegrity verifies that Order and Specs hold the exact same set of
+// digests (without duplicates), every Canonicals source and canonical digest
+// exists in Specs, and every stored document matches its digest.
+func (catalog committedStackSpecs) validateIntegrity() error {
+	seen := make(map[string]struct{}, len(catalog.Order))
+	for _, digest := range catalog.Order {
+		if _, duplicate := seen[digest]; duplicate {
+			return ErrConflict
+		}
+		raw, ok := catalog.Specs[digest]
+		if !ok {
+			return ErrConflict
+		}
+		actual, err := CommittedStackSpecDigest(raw)
+		if err != nil {
+			return err
+		}
+		if actual != digest {
+			return ErrConflict
+		}
+		seen[digest] = struct{}{}
+	}
+	if len(seen) != len(catalog.Specs) {
+		return ErrConflict
+	}
+	for source, digests := range catalog.Canonicals {
+		if _, ok := catalog.Specs[source]; !ok {
+			return ErrConflict
+		}
+		for _, digest := range digests {
+			if _, ok := catalog.Specs[digest]; !ok {
+				return ErrConflict
+			}
+		}
+	}
+	return nil
+}
+
 // signInDigest prefers what the node reported over a setup that may never have
-// reached it.
-func (catalog committedStackSpecs) signInDigest() string {
+// reached it, failing closed if the catalog has inconsistent membership,
+// dangling canonical references, corrupted JSON, or digest mismatches.
+func (catalog committedStackSpecs) signInDigest() (string, error) {
+	if err := catalog.validateIntegrity(); err != nil {
+		return "", err
+	}
 	reported := map[string]bool{}
 	for _, digests := range catalog.Canonicals {
 		for _, digest := range digests {
 			reported[digest] = true
 		}
 	}
-	newest := ""
+	reportedDigest, newest := "", ""
 	for i := len(catalog.Order) - 1; i >= 0; i-- {
 		digest := catalog.Order[i]
-		if newest != "" && !reported[digest] {
-			continue
-		}
+		raw := catalog.Specs[digest]
 		var spec struct {
 			Identity struct {
 				SignInOwnerKey string `json:"signInOwnerKey"`
 			} `json:"identity"`
 		}
-		if json.Unmarshal(catalog.Specs[digest], &spec) != nil || spec.Identity.SignInOwnerKey == "" {
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return "", err
+		}
+		if spec.Identity.SignInOwnerKey == "" {
 			continue
 		}
-		if reported[digest] {
-			return digest
+		if reported[digest] && reportedDigest == "" {
+			reportedDigest = digest
 		}
-		newest = digest
+		if newest == "" {
+			newest = digest
+		}
 	}
-	return newest
+	if reportedDigest != "" {
+		return reportedDigest, nil
+	}
+	return newest, nil
 }
 
 // Only native representations explicitly bound to this exact committed source.
@@ -472,6 +578,36 @@ func CommittedStackSpecCanonicals(config map[string]any, source []byte) ([][]byt
 			return nil, err
 		}
 		if actual != canonical {
+			return nil, ErrConflict
+		}
+		out = append(out, append([]byte(nil), raw...))
+	}
+	return out, nil
+}
+
+// CommittedStackSpecSources returns the saved setups that this exact native
+// representation is bound to, the newest first: the reverse of
+// CommittedStackSpecCanonicals.
+func CommittedStackSpecSources(config map[string]any, canonical []byte) ([][]byte, error) {
+	catalog, err := readCommittedStackSpecs(config)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := CommittedStackSpecDigest(canonical)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for _, source := range slices.Backward(catalog.Order) {
+		raw, ok := catalog.Specs[source]
+		if !ok || !slices.Contains(catalog.Canonicals[source], digest) {
+			continue
+		}
+		actual, err := CommittedStackSpecDigest(raw)
+		if err != nil {
+			return nil, err
+		}
+		if actual != source {
 			return nil, ErrConflict
 		}
 		out = append(out, append([]byte(nil), raw...))

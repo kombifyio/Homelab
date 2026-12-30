@@ -46,8 +46,8 @@ func activeConnectorService(service controlplane.ServiceRuntime) bool {
 	return projection["status"] == "active" && !service.MutationLock.Locked()
 }
 
-// homeGraphTargetService chooses the one service that runs the owner's home
-// graph syncs: the smart-home service with an active connector that has the
+// homeGraphTargetService selects the default for an unbound space. It picks
+// the smart-home service with an active connector that has the
 // lowest service ID across the owner's stacks. The choice ignores the mutation
 // lock, so it does not flip while a lock is held; a locked target is fenced.
 // The POST path and the reconcile path both use it, so two nodes never race.
@@ -96,7 +96,14 @@ func (o *Orchestrator) EnqueueHomeGraphSync(ctx context.Context, tenantID, owner
 	if store == nil {
 		return "", ErrStackKitLifecycleUnavailable
 	}
-	target, err := o.homeGraphTargetService(ctx, tenantID, ownerID)
+	state, err := store.GetHomeGraph(ctx, tenantID, ownerID, spaceID)
+	if err != nil {
+		return "", err
+	}
+	target, err := o.homeGraphAdoptionTarget(ctx, tenantID, ownerID, state.ServiceID)
+	if errors.Is(err, controlplane.ErrNotFound) {
+		return "", ErrHomeGraphNoConnector
+	}
 	if err != nil {
 		return "", err
 	}
@@ -117,11 +124,11 @@ func (o *Orchestrator) EnqueueHomeGraphSync(ctx context.Context, tenantID, owner
 
 // HasHomeGraphConnector reports whether the owner has a service with an active
 // Home Assistant connector (the sync status is "none" without one).
-func (o *Orchestrator) HasHomeGraphConnector(ctx context.Context, tenantID, ownerID string) bool {
+func (o *Orchestrator) HasHomeGraphConnector(ctx context.Context, tenantID, ownerID, serviceID string) bool {
 	if o == nil {
 		return false
 	}
-	target, err := o.homeGraphTargetService(ctx, tenantID, ownerID)
+	target, err := o.homeGraphAdoptionTarget(ctx, tenantID, ownerID, serviceID)
 	return err == nil && target != nil
 }
 
@@ -129,6 +136,9 @@ func (o *Orchestrator) enqueueHomeGraphSyncForService(ctx context.Context, store
 	state, err := store.GetHomeGraph(ctx, tenantID, ownerID, spaceID)
 	if err != nil {
 		return "", err
+	}
+	if state.ServiceID != "" && serviceID != state.ServiceID {
+		return "", controlplane.ErrConflict
 	}
 	runtimeStore, ok := o.cfg.StackStore.(interface {
 		controlplane.ServiceRuntimeStore
@@ -147,7 +157,12 @@ func (o *Orchestrator) enqueueHomeGraphSyncForService(ctx context.Context, store
 	if err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256(state.Restore)
+	waiting := []byte(state.Installation + "\x00" + state.ServiceID + "\x00" + state.AdoptionDigest + "\x00")
+	waiting = append(waiting, state.Restore...)
+	if len(state.RemoveAreaRefs) > len("[]") {
+		waiting = append(waiting, state.RemoveAreaRefs...)
+	}
+	digest := sha256.Sum256(waiting)
 	req, err := jobs.ApplicationHomeGraphSyncRequestForStack(ctx, original, head.Service, spaceID, state.GraphRevision, hex.EncodeToString(digest[:8]), time.Now())
 	if err != nil {
 		return "", err
@@ -172,7 +187,7 @@ func (o *Orchestrator) enqueueHomeGraphSyncForService(ctx context.Context, store
 	if err != nil {
 		return "", err
 	}
-	_ = store.MarkHomeGraphAttempt(ctx, tenantID, ownerID, spaceID)
+	_ = store.MarkHomeGraphAttempt(ctx, tenantID, ownerID, spaceID, state.GraphRevision, state.Target())
 	return id, nil
 }
 
@@ -189,9 +204,10 @@ func (o *Orchestrator) reconcileHomeGraphs(ctx context.Context, tenantID, ownerI
 	if err != nil || len(states) == 0 {
 		return
 	}
-	// Only the deterministic target service runs the owner's syncs.
+	// Only unbound spaces use the deterministic first active connector.
+	// An offline adopted space never fails over to another installation.
 	target, err := o.homeGraphTargetService(ctx, tenantID, ownerID)
-	if err != nil || target == nil || target.ID != service.ID {
+	if err != nil || target == nil {
 		return
 	}
 	if err = jobs.ApplicationHomeGraphReleaseAvailable(ctx, tenantID, service.StackID, true); err != nil {
@@ -199,6 +215,13 @@ func (o *Orchestrator) reconcileHomeGraphs(ctx context.Context, tenantID, ownerI
 	}
 	now := time.Now()
 	for _, state := range states {
+		selected := state.ServiceID
+		if selected == "" {
+			selected = target.ID
+		}
+		if selected != service.ID {
+			continue
+		}
 		if !controlplane.HomeGraphRetryDue(state, now, HomeGraphRetryAfter, HomeGraphDriftCheckEvery) {
 			continue
 		}

@@ -63,6 +63,7 @@ export interface CloudUser {
 
 export interface V2WhoAmIResponse {
   subject: string;
+  creationScope?: string;
   tenantId: string;
   orgId?: string;
   email?: string;
@@ -249,18 +250,24 @@ async function readV2WhoAmI(response: Response): Promise<V2WhoAmIResponse> {
  * is not a signed-out answer: the shared renewal layer renews once (all
  * concurrent checks share it) and this read is replayed once. A second 401 is
  * the definite "no session"; every other failure stays a fault.
+ * Only sign-in may take the early answer. After renewal a personal decision
+ * must wait for the person to read and answer the question again.
  */
-export async function getV2WhoAmI(): Promise<V2WhoAmIResponse> {
+export async function getV2WhoAmI(
+  purpose: "sign-in" | "recheck" | "decision" = "sign-in",
+): Promise<V2WhoAmIResponse> {
+  const send =
+    purpose === "sign-in"
+      ? () => earlyReadOr("/api/v2/whoami", sendV2WhoAmI)
+      : sendV2WhoAmI;
   return readV2WhoAmI(
-    await fetchWithSessionRenewal(
-      () => earlyReadOr("/api/v2/whoami", sendV2WhoAmI),
-      {
-        viaGateway: false,
-        url: "/api/v2/whoami",
-        method: "GET",
-        pendingMessage: tr("sessionRenewal.pending"),
-      },
-    ),
+    await fetchWithSessionRenewal(send, {
+      viaGateway: false,
+      url: "/api/v2/whoami",
+      method: "GET",
+      pendingMessage: tr("sessionRenewal.pending"),
+      once: purpose === "decision",
+    }),
   );
 }
 

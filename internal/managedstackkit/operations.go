@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type OperationRejectionDetails struct {
 }
 
 type operationRejection struct {
+	status  int
 	details OperationRejectionDetails
 	cause   error
 }
@@ -52,6 +54,22 @@ func rejectOperation(reasonCode string, retryable bool, guidance string, cause e
 	return &operationRejection{details: OperationRejectionDetails{
 		ReasonCode: reasonCode, Retryable: retryable, UserGuidance: guidance,
 	}, cause: cause}
+}
+
+// RejectConflict distinguishes a known conflict with the enrolled target
+// from other operation rejections.
+func RejectConflict(reasonCode string, retryable bool, guidance string, cause error) error {
+	return &operationRejection{status: http.StatusConflict, details: OperationRejectionDetails{
+		ReasonCode: reasonCode, Retryable: retryable, UserGuidance: guidance,
+	}, cause: cause}
+}
+
+func RejectionStatus(err error) int {
+	var rejection *operationRejection
+	if errors.As(err, &rejection) && rejection.status != 0 {
+		return rejection.status
+	}
+	return http.StatusUnprocessableEntity
 }
 
 func RejectionDetails(err error) OperationRejectionDetails {

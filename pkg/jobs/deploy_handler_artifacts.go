@@ -13,12 +13,13 @@ import (
 
 // deployArtifacts carries the unified spec and generated rollout artifact paths.
 type deployArtifacts struct {
-	unifiedSpec   *core.UnifiedSpec
-	unifiedPath   string
-	tofuDir       string
-	stackSpecPath string
-	metadata      map[string]string
-	platformNodes []PlatformNode
+	unifiedSpec    *core.UnifiedSpec
+	unifiedPath    string
+	tofuDir        string
+	stackSpecPath  string
+	sourceSpecPath string
+	metadata       map[string]string
+	platformNodes  []PlatformNode
 }
 
 // deployGenerateArtifacts persists Homelab's review proposal, then delegates
@@ -92,7 +93,9 @@ func deployGenerateArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job
 			dispatchSpecPath = filepath.Join(filepath.Dir(prep.persister.GetStackSpecPath()), projectedStackSpecFilename)
 		}
 	}
+	sourceSpecPath := stackSpecPath
 	if dispatchSpecPath != "" {
+		sourceSpecPath = dispatchSpecPath
 		// The verified native intent cannot be shadowed by a cached handoff.
 		// Apply the same managed target transformation used by node INIT before
 		// controller rendering, retaining both snapshots outside that handoff.
@@ -152,12 +155,13 @@ func deployGenerateArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job
 	artifactMetadata["resolved_plan_path"] = unifiedPath
 
 	return &deployArtifacts{
-		unifiedSpec:   unifiedSpec,
-		unifiedPath:   unifiedPath,
-		tofuDir:       tofuDir,
-		stackSpecPath: stackSpecPath,
-		metadata:      artifactMetadata,
-		platformNodes: platformNodes,
+		unifiedSpec:    unifiedSpec,
+		unifiedPath:    unifiedPath,
+		tofuDir:        tofuDir,
+		stackSpecPath:  stackSpecPath,
+		sourceSpecPath: sourceSpecPath,
+		metadata:       artifactMetadata,
+		platformNodes:  platformNodes,
 	}, nil
 }
 

@@ -106,7 +106,7 @@ func (api *UnifierAPI) fetchWorkers(ctx context.Context, tenantID, ownerID strin
 		return nil, err
 	}
 
-	return api.unifierWorkers(ctx, tenantID, ownerRecords(records, ownerID), api.clock()), nil
+	return api.serverEvidence(ctx, tenantID, api.clock()).workers(ownerRecords(records, ownerID)), nil
 }
 
 // ownerRecords keeps the records of the exact owner.
@@ -124,19 +124,20 @@ const wizardRecommendationInventoryTTL = 10 * time.Minute
 
 // fetchRecommendationInventory reads the same tenant worker registry as the
 // ordinary Unifier path, then applies the authenticated owner filter before
-// exposing any inventory to the recommendation authority.
-func (api *UnifierAPI) fetchRecommendationInventory(ctx context.Context, tenantID, ownerID string) (unifier.WizardRecommendationInventory, error) {
+// exposing any inventory to the recommendation authority. The second result
+// says whether this same observation confirms an unassigned target.
+func (api *UnifierAPI) fetchRecommendationInventory(ctx context.Context, tenantID, ownerID, target string) (unifier.WizardRecommendationInventory, bool, error) {
 	inventory := unifier.WizardRecommendationInventory{
 		State:      "unavailable",
 		Source:     "worker-registry",
 		SnapshotID: "worker-registry",
 	}
 	if api.workers == nil {
-		return inventory, fmt.Errorf("unifier: worker store is not configured")
+		return inventory, false, fmt.Errorf("unifier: worker store is not configured")
 	}
 	records, err := api.workers.ListWorkersByTenant(ctx, tenantID)
 	if err != nil {
-		return inventory, err
+		return inventory, false, err
 	}
 	inventory.State = "fresh"
 	inventory.StaleWorkerIDs = make(map[string]bool)
@@ -144,7 +145,8 @@ func (api *UnifierAPI) fetchRecommendationInventory(ctx context.Context, tenantI
 	var latest time.Time
 	now := api.clock()
 	owned := ownerRecords(records, ownerID)
-	inventory.Workers = api.unifierWorkers(ctx, tenantID, owned, now)
+	evidence := api.serverEvidence(ctx, tenantID, now)
+	inventory.Workers = evidence.workers(owned)
 	for _, record := range owned {
 		if record.LastSeenAt == nil || now.Sub(record.LastSeenAt.UTC()) > wizardRecommendationInventoryTTL {
 			stale = true
@@ -159,7 +161,7 @@ func (api *UnifierAPI) fetchRecommendationInventory(ctx context.Context, tenantI
 		inventory.StaleInputs = []string{"worker_inventory"}
 	}
 	inventory.ObservedAt = latest
-	return inventory, nil
+	return inventory, evidence.unassignedTarget(tenantID, ownerID, target, owned), nil
 }
 
 func unifierWorkerTags(values map[string]any) map[string]string {
@@ -198,6 +200,7 @@ func RegisterUnifierRoutes(r *httpx.Router, workers controlplane.WorkerStore, fe
 	r.GET("/api/v1/stackkits", func(e *httpx.Event) error { return api.handleListStackKits(e) })
 	// Registered before the {name} pattern so the literal path wins.
 	r.GET("/api/v1/stackkits/use-cases", func(e *httpx.Event) error { return api.handleUseCaseCatalog(e) })
+	r.GET("/api/v1/stackkits/use-cases/summary", func(e *httpx.Event) error { return api.handleUseCaseSummary(e) })
 	r.GET("/api/v1/stackkits/{name}", func(e *httpx.Event) error { return api.handleGetStackKit(e) })
 
 	r.GET("/api/v1/addons", func(e *httpx.Event) error { return api.handleListAddons(e) })

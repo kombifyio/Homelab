@@ -15,6 +15,7 @@ import (
 	"github.com/kombifyio/homelab/internal/ionospooltunnel"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -32,7 +33,7 @@ type ManagedPoolExecutor func(
 
 const (
 	managedMigrationBlockAlreadyManaged = "already_managed_workload"
-	managedMigrationBlockPendingR2      = "pending_r2_profile"
+	managedMigrationBlockPrerequisite   = "prerequisite_open"
 	managedMigrationBlockNotEligible    = "app_not_managed_eligible"
 	managedMigrationBlockPoolDisabled   = "managed_pool_disabled"
 )
@@ -93,21 +94,25 @@ type managedMigrationPlanResponse struct {
 	CreatedAt                time.Time                        `json:"created_at"`
 }
 
-func curatedManagedAppsCatalog() []curatedManagedAppEntry {
-	return []curatedManagedAppEntry{
-		{
-			AppKey:      "vaultwarden",
-			DisplayName: "Vaultwarden",
-			Status:      "supported",
-			Note:        "Curated Managed App eligible for dedicated-to-managed transfer when the shared pool is enabled.",
-		},
-		{
-			AppKey:      "cloudreve-r2",
-			DisplayName: "Files (Cloudreve R2)",
-			Status:      "pending_r2_profile",
-			Note:        "Queued for Managed Apps once the Cloudreve R2 profile ships (kombify-StackKits-fusz).",
-		},
+// curatedManagedAppsCatalog lists the applications the pinned StackKits release
+// admits, and those it names a single open prerequisite for.
+func curatedManagedAppsCatalog(applications []stackkitrelease.ManagedApplication) []curatedManagedAppEntry {
+	entries := []curatedManagedAppEntry{}
+	for _, app := range applications {
+		entry := curatedManagedAppEntry{AppKey: app.ID, DisplayName: app.Name}
+		switch {
+		case app.Operable():
+			entry.Status = "supported"
+			entry.Note = "Eligible for dedicated-to-managed transfer when the shared pool is enabled."
+		case app.Prerequisite != "":
+			entry.Status = managedMigrationBlockPrerequisite
+			entry.Note = app.Reason
+		default:
+			continue
+		}
+		entries = append(entries, entry)
 	}
+	return entries
 }
 
 func defaultManagedPoolEnabled() bool {
@@ -122,13 +127,13 @@ func normalizeManagedMigrationAppKey(service controlplane.ServiceRuntime) string
 	return strings.ToLower(strings.TrimSpace(service.ServiceKey))
 }
 
-func evaluateManagedMigrationEligibility(service controlplane.ServiceRuntime, poolEnabled bool) managedMigrationEligibilityResponse {
+func evaluateManagedMigrationEligibility(service controlplane.ServiceRuntime, poolEnabled bool, applications []stackkitrelease.ManagedApplication) managedMigrationEligibilityResponse {
 	appKey := normalizeManagedMigrationAppKey(service)
 	resp := managedMigrationEligibilityResponse{
 		ServiceID:            service.ID,
 		AppKey:               appKey,
 		PoolEnabled:          poolEnabled,
-		CuratedSupportedApps: curatedManagedAppsCatalog(),
+		CuratedSupportedApps: curatedManagedAppsCatalog(applications),
 		TargetKind:           string(serviceregistry.TargetKindManagedWorkload),
 	}
 
@@ -144,18 +149,25 @@ func evaluateManagedMigrationEligibility(service controlplane.ServiceRuntime, po
 		return resp
 	}
 
-	switch appKey {
-	case "vaultwarden":
-		resp.EligibleApp = true
-	case "cloudreve", "cloudreve-r2":
-		resp.BlockCode = managedMigrationBlockPendingR2
-		resp.Reason = "Cloudreve Managed App transfer is queued until the Cloudreve R2 profile ships (kombify-StackKits-fusz)."
-		return resp
-	default:
-		resp.BlockCode = managedMigrationBlockNotEligible
-		resp.Reason = "Only curated Managed Apps (currently Vaultwarden) are eligible for transfer to Managed Apps."
+	resp.BlockCode = managedMigrationBlockNotEligible
+	resp.Reason = "The pinned StackKits release does not admit this application as a Managed App."
+	for _, app := range applications {
+		if app.ID != appKey {
+			continue
+		}
+		resp.EligibleApp = app.Operable()
+		if app.Reason != "" {
+			resp.Reason = app.Reason
+		}
+		if app.Prerequisite != "" {
+			resp.BlockCode = managedMigrationBlockPrerequisite
+		}
+		break
+	}
+	if !resp.EligibleApp {
 		return resp
 	}
+	resp.BlockCode, resp.Reason = "", ""
 
 	if !poolEnabled {
 		resp.BlockCode = managedMigrationBlockPoolDisabled
@@ -202,13 +214,24 @@ func (h *serviceRuntimeHandlers) loadAuthorizedManagedMigrationService(
 	return tenantID, ownerID, service, nil
 }
 
+func (h *serviceRuntimeHandlers) managedMigrationDecision(e *httpx.Event, service controlplane.ServiceRuntime) (managedMigrationEligibilityResponse, error) {
+	applications, err := stackkitrelease.PinnedManagedApplications()
+	if err != nil {
+		httpx.RecordDependencyFailure(e, "services.managed_migration.catalog", err)
+		return managedMigrationEligibilityResponse{}, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The Managed App catalog is unavailable", nil)
+	}
+	return evaluateManagedMigrationEligibility(service, h.managedPoolEnabled != nil && h.managedPoolEnabled(), applications), nil
+}
+
 func (h *serviceRuntimeHandlers) managedMigrationEligibility(e *httpx.Event) error {
 	_, _, service, err := h.loadAuthorizedManagedMigrationService(e, "homelab.services.managed_migration.read")
 	if err != nil {
 		return err
 	}
-	poolEnabled := h.managedPoolEnabled != nil && h.managedPoolEnabled()
-	result := evaluateManagedMigrationEligibility(*service, poolEnabled)
+	result, err := h.managedMigrationDecision(e, *service)
+	if err != nil {
+		return err
+	}
 	return httpx.Success(e, http.StatusOK, result)
 }
 
@@ -248,8 +271,10 @@ func (h *serviceRuntimeHandlers) planManagedMigration(e *httpx.Event) error {
 		})
 	}
 
-	poolEnabled := h.managedPoolEnabled != nil && h.managedPoolEnabled()
-	eligibility := evaluateManagedMigrationEligibility(*service, poolEnabled)
+	eligibility, err := h.managedMigrationDecision(e, *service)
+	if err != nil {
+		return err
+	}
 	if !eligibility.Eligible {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, eligibility.Reason, map[string]any{
 			"code":        eligibility.BlockCode,

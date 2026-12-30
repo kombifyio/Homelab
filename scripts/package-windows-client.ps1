@@ -104,8 +104,21 @@ foreach ($target in @($publishDir, $stageDir)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
+    # The public source tree carries its version in a generated VERSION file.
     $versionFile = Join-Path $root "VERSION"
-    $Version = if (Test-Path $versionFile) { (Get-Content -Raw $versionFile).Trim() } else { "0.0.0-local" }
+    if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+        $Version = (Get-Content -Raw -LiteralPath $versionFile).Trim()
+    } else {
+        try {
+            $Version = & node (Join-Path $PSScriptRoot "release-version.mjs") local $sourceRevision
+            if ($LASTEXITCODE -ne 0) { throw "Version lookup failed." }
+        } catch {
+            throw "Cannot resolve the Homelab version from this source. Check origin/main and the release tags or specify -Version."
+        }
+    }
+    if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw "The Homelab source must provide a numeric MAJOR.MINOR.PATCH version."
+    }
 }
 
 $runStage = $Phase -eq "All" -or $Phase -eq "Stage"

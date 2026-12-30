@@ -62,6 +62,9 @@ type RolloutRetryRequest struct {
 	OwnerApproved           bool
 	CurrentSpecHash         string
 	IssueOwnerSpecBootstrap func() (*jobs.OwnerSpecBootstrap, error)
+	// FirstSetupApproval is the owner's answer when the refused rollout asked
+	// for their approval (ProvisionStackOptions.FirstSetupApproval).
+	FirstSetupApproval *FirstSetupAnswer
 }
 
 type RolloutRetryResult struct {
@@ -184,6 +187,7 @@ func (o *Orchestrator) prepareRolloutRetry(
 ) (*orchestratorStack, ProvisionStackOptions, string, error) {
 	opts := ProvisionStackOptions{
 		RequestContext: ctx, TenantID: req.TenantID, OwnerID: req.OwnerID, StackName: req.StackName,
+		FirstSetupApproval: req.FirstSetupApproval,
 	}
 	stack, stackErr := o.findStackForJob(ctx, req.StackID, opts)
 	if stackErr != nil {
@@ -361,6 +365,12 @@ func (o *Orchestrator) dispatchRolloutRetry(
 	serverID string,
 	idempotentReplay bool,
 ) (*RolloutRetryResult, error) {
+	if !idempotentReplay {
+		// Before the repair or the owner's choice is saved into the setup.
+		if err := controlplane.RequireDecidedRollback(stack.config); err != nil {
+			return nil, err
+		}
+	}
 	if opts.rolloutRetryNodeBound {
 		if targetErr := o.requireModernNodesStillBound(ctx, stack, modernNodeBinding{
 			HomeAgentID: opts.rolloutRetryHomeAgent, HomeServerID: opts.rolloutRetryHomeServer,
@@ -443,17 +453,7 @@ func (o *Orchestrator) validateExactRetryTarget(ctx context.Context, stack *orch
 }
 
 func validateRolloutRetrySource(source controlplane.Job, stackID, leaseID, serverID string) error {
-	state := canonicalEnrollmentJobState(source.State)
-	// A canceled Modern change is unfinished like a failed one, and only its
-	// own retry may finish it (the deploy refuses everything else).
-	canceledChange := false
-	if state == string(jobs.JobStateCancelled) {
-		change, err := jobs.ModernChangeFromPayload(source.Payload)
-		canceledChange = err == nil && change != nil
-	}
-	if strings.TrimSpace(source.StackID) != strings.TrimSpace(stackID) ||
-		strings.ToLower(strings.TrimSpace(source.Type)) != string(jobs.JobTypeDeploy) ||
-		(state != string(jobs.JobStateFailed) && !canceledChange) {
+	if !retryableDeploy(source, stackID) {
 		return fmt.Errorf("%w: source job is not a failed deploy for this stack", ErrRolloutRetryInvalid)
 	}
 	for _, candidate := range []string{

@@ -109,6 +109,11 @@ func stackKitApplicationArgs(release stackkitrelease.Release, c *agentpb.StackKi
 	if err != nil {
 		return nil, err
 	}
+	if c.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_RELEASE {
+		if err := stackkitcommand.RequireApplicationAdoptionRelease(catalog); err != nil {
+			return nil, err
+		}
+	}
 	args, err := catalog.RenderArgv(stackkitcommand.ApplicationOperationName(c.Operation), applicationArgValues(c))
 	if err != nil {
 		return nil, err
@@ -123,7 +128,14 @@ func stackKitApplicationArgs(release stackkitrelease.Release, c *agentpb.StackKi
 }
 
 func applicationArgValues(c *agentpb.StackKitCommand) map[string]string {
-	return map[string]string{"workloadRef": c.ServiceKey, "containerId": c.ApplicationContainerId, "planDigest": c.ApplicationPlanDigest, "operationId": c.ApplicationOperationId, "applicationAction": c.ApplicationAction}
+	return map[string]string{
+		"workloadRef":       c.ServiceKey,
+		"containerId":       c.ApplicationContainerId,
+		"planDigest":        c.ApplicationPlanDigest,
+		"operationId":       c.ApplicationOperationId,
+		"adoptionId":        c.ApplicationAdoptionId,
+		"applicationAction": c.ApplicationAction,
+	}
 }
 
 // stackKitApplicationStackArgs renders one "Stack it" phase from the pinned

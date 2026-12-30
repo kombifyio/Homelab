@@ -73,7 +73,7 @@ const postureColumns = `tenant_id, worker_id, server_id, owner_subject_id, displ
 	backup_status, backup_reason_code, backup_ready, backup_snapshot_state, backup_last_snapshot_at,
 	backup_restore_state, backup_last_restore_at, backup_reported_at,
 	guard_mode, guard_update_state, guard_update_version, guard_deny_mutations, guard_observed_at,
-	verify_requested_at, verify_request_id, verify_unechoed, created_at, updated_at, power_state, power_reported_at, backup_photo_evidence`
+	verify_requested_at, verify_request_id, verify_unechoed, created_at, updated_at, power_state, power_reported_at, backup_photo_evidence, connector_state`
 
 // photosUnusable is kept instead of the libraries when a report named some that
 // could not be used. A revision that expects a list reads it as no libraries, as
@@ -100,14 +100,14 @@ func timeVal(value sql.NullTime) time.Time {
 func scanPosture(row scanner) (*Posture, error) {
 	var p Posture
 	var reported, securityReported, snapshotAt, restoreAt, backupReported, guardObserved, verifyRequested, powerReported sql.NullTime
-	var evidence, power, photos []byte
+	var evidence, power, photos, connector []byte
 	if err := row.Scan(
 		&p.TenantID, &p.WorkerID, &p.ServerID, &p.OwnerSubjectID, &p.DisplayName, &p.SourceEpoch, &p.SourceSequence,
 		&reported, &p.GuardVersion, &p.GuardSigned, &p.Security.Status, &p.Security.ReasonCode, &securityReported, &evidence,
 		&p.Backup.Status, &p.Backup.ReasonCode, &p.Backup.Ready, &p.Backup.SnapshotState, &snapshotAt,
 		&p.Backup.RestoreState, &restoreAt, &backupReported,
 		&p.GuardMode, &p.GuardUpdateState, &p.GuardUpdateVersion, &p.GuardDenyMutations, &guardObserved,
-		&verifyRequested, &p.VerifyRequestID, &p.VerifyUnechoed, &p.CreatedAt, &p.UpdatedAt, &power, &powerReported, &photos,
+		&verifyRequested, &p.VerifyRequestID, &p.VerifyUnechoed, &p.CreatedAt, &p.UpdatedAt, &power, &powerReported, &photos, &connector,
 	); err != nil {
 		return nil, err
 	}
@@ -128,6 +128,12 @@ func scanPosture(row scanner) (*Posture, error) {
 		} else {
 			// photosUnusable, or anything else that is no list of libraries.
 			p.Backup.PhotosUnusable = true
+		}
+	}
+	if len(connector) > 0 {
+		var decoded ConnectorRecord
+		if json.Unmarshal(connector, &decoded) == nil {
+			p.Connector = &decoded
 		}
 	}
 	if len(power) > 0 {
@@ -189,6 +195,8 @@ func lockPosture(ctx context.Context, tx *sql.Tx, identity Identity, name string
 		ON CONFLICT (tenant_id, worker_id) DO UPDATE SET
 			backup_photo_evidence = CASE WHEN guard_posture_states.server_id = EXCLUDED.server_id
 				AND guard_posture_states.owner_subject_id = EXCLUDED.owner_subject_id THEN guard_posture_states.backup_photo_evidence END,
+			connector_state = CASE WHEN guard_posture_states.server_id = EXCLUDED.server_id
+				AND guard_posture_states.owner_subject_id = EXCLUDED.owner_subject_id THEN guard_posture_states.connector_state END,
 			server_id = EXCLUDED.server_id, owner_subject_id = EXCLUDED.owner_subject_id,
 			display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE guard_posture_states.display_name END
 	`, identity.TenantID, identity.WorkerID, identity.ServerID, identity.OwnerSubjectID, name, now); err != nil {
@@ -279,6 +287,14 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 			}
 			power, powerReported = string(raw), write.Now
 		}
+		var connector any
+		if write.Connector != nil {
+			raw, marshalErr := json.Marshal(write.Connector)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			connector = string(raw)
+		}
 		if write.Security != nil {
 			AnswerVerifyRequest(current, write.Report.VerifyRequestID)
 		}
@@ -291,14 +307,15 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 				verify_request_id = $20, verify_unechoed = $21,
 				power_state = COALESCE($22::jsonb, power_state),
 				power_reported_at = COALESCE($23, power_reported_at),
-				backup_photo_evidence = $24::jsonb
+				backup_photo_evidence = $24::jsonb,
+				connector_state = COALESCE($25::jsonb, connector_state)
 			WHERE tenant_id = $1 AND worker_id = $2
 		`, identity.TenantID, identity.WorkerID, write.Report.SourceEpoch, write.Report.Sequence, write.Now,
 			write.Report.GuardVersion, write.Report.GuardSigned,
 			security.Status, security.ReasonCode, securityReported, evidence,
 			backup.Status, backup.ReasonCode, backup.Ready, backup.SnapshotState, backup.LastSnapshotAt,
 			backup.RestoreState, backup.LastRestoreAt, backupReported, current.VerifyRequestID, current.VerifyUnechoed,
-			power, powerReported, photos); err != nil {
+			power, powerReported, photos, connector); err != nil {
 			return err
 		}
 		name := firstNonEmpty(write.DisplayName, current.DisplayName)

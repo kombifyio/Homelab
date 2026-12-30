@@ -102,35 +102,6 @@ func issueToken(cfg Config, target string, obo *OnBehalfOf, requestID string, bi
 	return signClaims(claims, cfg.Secret)
 }
 
-// VerifyToken parses and validates token against primary (and optionally
-// secretNext during rotation). Returns the decoded claims on success.
-// Enforces the AUTHENTICATION.md §8 claim rules: exp and iat are
-// required, the lifetime is capped at MaxTokenTTL, iat may not be in the
-// future beyond the clock skew, and iss must be "kombify-" + svc.
-// Does NOT enforce audience or caller policy — that is the middleware's job.
-func VerifyToken(token, primary, next string) (*Claims, error) {
-	c, roles, err := parseAndVerifySignature(token, primary, next)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateClaims(c, time.Now()); err != nil {
-		return nil, err
-	}
-	if verifiedRoleAssertion(roles) {
-		return nil, ErrRoleAssertion
-	}
-	return c, nil
-}
-
-// ParseAndVerifySignature validates the JWT signature and decodes the claims
-// without applying claim policy. Historical role lists are checked for shape
-// but are not exposed in the decoded identity. It exists for cross-language
-// wire-format checks; authentication paths must use VerifyToken.
-func ParseAndVerifySignature(token, primary, next string) (*Claims, error) {
-	c, _, err := parseAndVerifySignature(token, primary, next)
-	return c, err
-}
-
 func splitJWT3(token string) (headerPart, payloadPart, sigPart, signingInput string, ok bool) {
 	dot1 := strings.IndexByte(token, '.')
 	if dot1 < 0 {
@@ -147,14 +118,6 @@ func splitJWT3(token string) (headerPart, payloadPart, sigPart, signingInput str
 		return "", "", "", "", false
 	}
 	return token[:dot1], token[dot1+1 : dot2], sigPart, token[:dot2], true
-}
-
-func parseAndVerifySignature(token, primary, next string) (*Claims, []string, error) {
-	_, payloadPart, sigPart, signingInput, ok := splitJWT3(token)
-	if !ok {
-		return nil, nil, ErrBadToken
-	}
-	return parseAndVerifySignatureParts(payloadPart, sigPart, signingInput, primary, next)
 }
 
 func parseAndVerifySignatureParts(payloadPart, sigPart, signingInput, primary, next string) (*Claims, []string, error) {

@@ -361,6 +361,9 @@ func (o *Orchestrator) rehydrateHostedProviderProvisionWait(
 		Progress:    persisted.Progress,
 		Message:     persisted.Message,
 		Logs:        rehydratedJobLogs(persisted.Logs),
+		StartedAt:   persisted.StartedAt,
+		Interrupted: persisted.StartedAt != nil,
+		Recorded:    persisted.CreatedAt,
 	}
 	if err := rehydrated.BindTenantID(tenantID); err != nil {
 		return fmt.Errorf("rehydrate provider-provision job %s: bind tenant: %w", persisted.ID, err)

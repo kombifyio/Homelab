@@ -11,8 +11,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The in-distribution bootstrap, carried in the signed client instead of
-         being downloaded at run time. -->
+    <!-- The in-distribution bootstrap and authoritative Linux installer bytes,
+         carried in the signed client so enrollment verifies the exact normalized
+         install.sh digest before executing it. -->
     <EmbeddedResource Include="Scripts\home-node-bootstrap.sh" LogicalName="home-node-bootstrap.sh" />
+    <EmbeddedResource Include="..\..\..\install.sh" LogicalName="install.sh" />
   </ItemGroup>
 </Project>

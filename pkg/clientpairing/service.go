@@ -120,14 +120,6 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-func WithEntropy(entropy io.Reader) Option {
-	return func(s *Service) {
-		if entropy != nil {
-			s.entropy = entropy
-		}
-	}
-}
-
 func New(store Store, options ...Option) (*Service, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: store is required", ErrInvalidRequest)

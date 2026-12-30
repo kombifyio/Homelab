@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -91,6 +92,12 @@ const (
 // WorkerStackKitsTargetRecorder records a node's approved StackKits target.
 type WorkerStackKitsTargetRecorder interface {
 	RecordWorkerStackKitsTarget(ctx context.Context, tenantID, workerID string, target WorkerStackKitsTarget) error
+}
+
+// WorkerStackKitsTargetCASRecorder atomically records a node's approved
+// StackKits target only while the locked worker row satisfies allow.
+type WorkerStackKitsTargetCASRecorder interface {
+	RecordWorkerStackKitsTargetIf(ctx context.Context, tenantID, workerID string, target WorkerStackKitsTarget, allow func(current *Worker) bool) (bool, error)
 }
 
 // WorkerStackKitsTargetOf reads the recorded target of a worker.
@@ -184,6 +191,60 @@ func (s *PostgresStore) RecordWorkerStackKitsTarget(ctx context.Context, tenantI
 	})
 }
 
+func (s *PostgresStore) RecordWorkerStackKitsTargetIf(ctx context.Context, tenantID, workerID string, target WorkerStackKitsTarget, allow func(current *Worker) bool) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("controlplane: database not configured")
+	}
+	value, err := stackKitsTargetValue(target)
+	if err != nil {
+		return false, err
+	}
+	patch, err := json.Marshal(map[string]any{WorkerStackKitsTargetResourceKey: value})
+	if err != nil {
+		return false, err
+	}
+	recorded := false
+	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var stackID string
+		var rawResources []byte
+		if scanErr := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(stack_id, ''), COALESCE(resources_json, '{}'::jsonb)
+			FROM workers
+			WHERE tenant_id = $1 AND id = $2
+			FOR UPDATE
+		`, tenantID, workerID).Scan(&stackID, &rawResources); scanErr != nil {
+			if errors.Is(scanErr, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return scanErr
+		}
+		var resources map[string]any
+		if len(rawResources) > 0 {
+			if unmarshalErr := json.Unmarshal(rawResources, &resources); unmarshalErr != nil {
+				return fmt.Errorf("controlplane: decode worker resources: %w", unmarshalErr)
+			}
+		}
+		current := &Worker{ID: workerID, TenantID: tenantID, StackID: stackID, Resources: resources}
+		if allow != nil && !allow(current) {
+			return nil
+		}
+		result, execErr := tx.ExecContext(ctx, `
+			UPDATE workers
+			SET resources_json = COALESCE(resources_json, '{}'::jsonb) || $3::jsonb, updated_at = now()
+			WHERE tenant_id = $1 AND id = $2
+		`, tenantID, workerID, string(patch))
+		if execErr != nil {
+			return execErr
+		}
+		if rows, rowsErr := result.RowsAffected(); rowsErr == nil && rows == 0 {
+			return ErrNotFound
+		}
+		recorded = true
+		return nil
+	})
+	return recorded, err
+}
+
 func (s *MemoryStore) RecordWorkerStackKitsTarget(_ context.Context, tenantID, workerID string, target WorkerStackKitsTarget) error {
 	value, err := stackKitsTargetValue(target)
 	if err != nil {
@@ -203,4 +264,34 @@ func (s *MemoryStore) RecordWorkerStackKitsTarget(_ context.Context, tenantID, w
 	worker.Resources[WorkerStackKitsTargetResourceKey] = value
 	s.worker[key] = worker
 	return nil
+}
+
+func (s *MemoryStore) RecordWorkerStackKitsTargetIf(_ context.Context, tenantID, workerID string, target WorkerStackKitsTarget, allow func(current *Worker) bool) (bool, error) {
+	value, err := stackKitsTargetValue(target)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := workerKey(tenantID, workerID)
+	worker, ok := s.worker[key]
+	if !ok {
+		return false, ErrNotFound
+	}
+	current := &Worker{
+		ID:        worker.ID,
+		TenantID:  worker.TenantID,
+		StackID:   worker.StackID,
+		Resources: cloneMap(worker.Resources),
+	}
+	if allow != nil && !allow(current) {
+		return false, nil
+	}
+	worker.Resources = cloneMap(worker.Resources)
+	if worker.Resources == nil {
+		worker.Resources = map[string]any{}
+	}
+	worker.Resources[WorkerStackKitsTargetResourceKey] = value
+	s.worker[key] = worker
+	return true, nil
 }

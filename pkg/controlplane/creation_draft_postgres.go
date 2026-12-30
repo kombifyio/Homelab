@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const creationDraftColumns = `id, tenant_id, owner_subject_id, draft_key, process, step, furthest,
@@ -68,6 +69,23 @@ func (s *PostgresStore) PutCreationDraft(ctx context.Context, draft CreationDraf
 		`, normalized.TenantID, normalized.OwnerSubjectID); err != nil {
 			return err
 		}
+		// Hold the row through the write. A lost comparison must not
+		// recreate a review that the owner discarded on another device.
+		expected := normalized.ExpectedUpdatedAt
+		createOnly := expected != nil && expected.IsZero()
+		if expected != nil && !createOnly {
+			var current time.Time
+			err := tx.QueryRowContext(ctx, `
+				SELECT updated_at FROM creation_drafts
+				WHERE tenant_id=$1 AND owner_subject_id=$2 AND draft_key=$3 FOR UPDATE
+			`, normalized.TenantID, normalized.OwnerSubjectID, normalized.Key).Scan(&current)
+			if errors.Is(err, sql.ErrNoRows) || (err == nil && !current.Equal(*expected)) {
+				return ErrConflict
+			}
+			if err != nil {
+				return err
+			}
+		}
 		row, err := scanCreationDraft(tx.QueryRowContext(ctx, `
 			INSERT INTO creation_drafts (
 				id, tenant_id, owner_subject_id, draft_key, schema_version,
@@ -85,10 +103,14 @@ func (s *PostgresStore) PutCreationDraft(ctx context.Context, draft CreationDraf
 					THEN EXCLUDED.furthest ELSE creation_drafts.furthest END,
 				answers_json = EXCLUDED.answers_json,
 				expires_at = EXCLUDED.expires_at,
-				updated_at = now()
+				updated_at = GREATEST(clock_timestamp(), creation_drafts.updated_at + interval '1 microsecond')
+			WHERE NOT $10::boolean
 			RETURNING `+creationDraftColumns,
 			normalized.ID, normalized.TenantID, normalized.OwnerSubjectID, normalized.Key,
-			normalized.Process, normalized.Step, normalized.Furthest, string(normalized.Answers), ttl))
+			normalized.Process, normalized.Step, normalized.Furthest, string(normalized.Answers), ttl, createOnly))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConflict
+		}
 		if err != nil {
 			return err
 		}
@@ -101,7 +123,7 @@ func (s *PostgresStore) PutCreationDraft(ctx context.Context, draft CreationDraf
 	return out, nil
 }
 
-func (s *PostgresStore) DeleteCreationDraft(ctx context.Context, tenantID, ownerSubjectID, key string) error {
+func (s *PostgresStore) DeleteCreationDraft(ctx context.Context, tenantID, ownerSubjectID, key string, expected *time.Time) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("controlplane: database not configured")
 	}
@@ -110,10 +132,18 @@ func (s *PostgresStore) DeleteCreationDraft(ctx context.Context, tenantID, owner
 		return err
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `
+		result, err := tx.ExecContext(ctx, `
 			DELETE FROM creation_drafts
 			WHERE tenant_id = $1 AND owner_subject_id = $2 AND draft_key = $3
-		`, tenantID, ownerSubjectID, key)
+			  AND ($4::timestamptz IS NULL OR updated_at = $4)
+		`, tenantID, ownerSubjectID, key, expected)
+		if err != nil || expected == nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return ErrConflict
+		}
 		return err
 	})
 }

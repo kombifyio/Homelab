@@ -87,7 +87,7 @@ func dataSubjectExecutor(deps routeDeps, retention time.Duration) datasubject.Ex
 	return exec
 }
 
-// dataSubjectGovernedActor names the account-erasure cascade in the lease
+// dataSubjectGovernedActor names service decommissions in the lease
 // journal: the Gateway-delivered data-subject request is its authority.
 const dataSubjectGovernedActor = "service:gateway/datasubject"
 
@@ -100,11 +100,13 @@ const dataSubjectGovernedActor = "service:gateway/datasubject"
 type governedDecommissionBinding struct {
 	mu   sync.RWMutex
 	svc  *monthlyruntime.Service
-	apps map[string]erasedAppRemoval
+	apps map[string]subjectAppRemoval
 	db   *sql.DB
 	// stores holds the off-site copies of the person's homes, also those a home
 	// was restored from.
 	stores *backupstore.PostgresCustodyStore
+	// provider ends at once what a person may still read of them; nil without one.
+	provider *backupstore.Client
 	// homes names the person's homes, certificates holds what was issued for them
 	// and release gives up the address a home enrolled itself.
 	homes        *sql.DB
@@ -114,27 +116,27 @@ type governedDecommissionBinding struct {
 
 type addressRelease func(ctx context.Context, tenantID, ownerID, stackID string) error
 
-type erasedAppRemoval func(context.Context, providercontrol.ManagedAppIdentity, providercontrol.HeldManagedApp) error
+type subjectAppRemoval func(context.Context, providercontrol.ManagedAppIdentity, providercontrol.HeldManagedApp, bool) error
 
-func (b *governedDecommissionBinding) bindApps(placement string, remove erasedAppRemoval) {
+func (b *governedDecommissionBinding) bindApps(placement string, remove subjectAppRemoval) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.apps == nil {
-		b.apps = map[string]erasedAppRemoval{}
+		b.apps = map[string]subjectAppRemoval{}
 	}
 	b.apps[placement] = remove
 }
 
-func (b *governedDecommissionBinding) bind(svc *monthlyruntime.Service, stores *backupstore.PostgresCustodyStore) {
+func (b *governedDecommissionBinding) bind(svc *monthlyruntime.Service, stores *backupstore.PostgresCustodyStore, provider *backupstore.Client) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.svc, b.stores = svc, stores
+	b.svc, b.stores, b.provider = svc, stores, provider
 }
 
 // bindDatabase names the custody of the provider apps. Only the hosted service
@@ -203,37 +205,50 @@ func homesOfSubject(ctx context.Context, database *sql.DB, p datasubject.Princip
 	return ids, rows.Err()
 }
 
-// DecommissionErasedSubject admits the governed decommission of the erased
-// subject's managed leases in one tenant and starts the removal of the apps that
-// still run for them at a provider. Every off-site copy of their homes is due at
-// once, also those of lost servers: the hourly sweep empties the stores, and the
-// erasure waits for that. A refusal of the one never holds back the other.
-func (b *governedDecommissionBinding) DecommissionErasedSubject(ctx context.Context, p datasubject.Principal, requestID string) ([]string, error) {
+// DecommissionSubject admits managed resource removal for both requests.
+// Only a confirmed account erasure ends storage access. A reset may be
+// refused or leave a server running, so it cannot establish a home end.
+// The home and contract paths set their own download deadlines.
+func (b *governedDecommissionBinding) DecommissionSubject(ctx context.Context, p datasubject.Principal, requestID string, accountEnds bool) ([]string, error) {
 	if b == nil {
 		return nil, errors.New("governed decommission is not wired")
 	}
 	b.mu.RLock()
-	svc, stores := b.svc, b.stores
+	svc, stores, provider := b.svc, b.stores, b.provider
 	b.mu.RUnlock()
 	var storeErr error
-	if stores != nil {
+	if accountEnds && stores != nil {
 		storeErr = stores.RetireStoresOfOwner(ctx, p.TenantID, p.Subject)
+		if storeErr == nil {
+			storeErr = stores.ReleaseCopiesOfErased(ctx, p.TenantID, p.Subject, requestID)
+		}
+		// A nil provider is only harmless when no access is left. Do not box
+		// a nil *Client as a non-nil revoker.
+		var revoker backupstore.TokenRevoker
+		if provider != nil {
+			revoker = provider
+		}
+		storeErr = errors.Join(storeErr, stores.CloseStoresOfOwner(ctx, revoker, p.TenantID, p.Subject))
 	}
 	var admitted []string
 	leaseErr := errors.New("governed decommission is not wired")
 	if svc != nil {
-		admitted, leaseErr = svc.DecommissionErasedSubjectLeases(ctx, p.TenantID, p.Subject, dataSubjectGovernedActor, requestID)
+		if accountEnds {
+			admitted, leaseErr = svc.DecommissionErasedSubjectLeases(ctx, p.TenantID, p.Subject, dataSubjectGovernedActor, requestID)
+		} else {
+			admitted, leaseErr = svc.DecommissionResetSubjectLeases(ctx, p.TenantID, p.Subject, dataSubjectGovernedActor, requestID)
+		}
 	}
-	started, appErr := b.removeErasedApps(ctx, p, requestID)
+	started, appErr := b.removeSubjectApps(ctx, p, requestID, accountEnds)
 	return append(admitted, started...), errors.Join(storeErr, leaseErr, appErr)
 }
 
-// removeErasedApps starts the removal and does not wait for the provider: the
-// erasure stays blocked while the custody counts an app as live, and Cloud
+// removeSubjectApps starts the removal and does not wait for the provider: the
+// request stays blocked while the custody counts an app as live, and Cloud
 // delivers it again. A removal that a restart cuts off, or that the provider does
 // not confirm, is taken up by that next delivery. The custody admits one command
 // per generation at a time, so overlapping deliveries cannot remove twice.
-func (b *governedDecommissionBinding) removeErasedApps(ctx context.Context, p datasubject.Principal, requestID string) ([]string, error) {
+func (b *governedDecommissionBinding) removeSubjectApps(ctx context.Context, p datasubject.Principal, requestID string, accountEnds bool) ([]string, error) {
 	b.mu.RLock()
 	database, removals := b.db, maps.Clone(b.apps)
 	b.mu.RUnlock()
@@ -259,22 +274,26 @@ func (b *governedDecommissionBinding) removeErasedApps(ctx context.Context, p da
 		background := context.WithoutCancel(ctx)
 		go func() {
 			for _, app := range queue {
-				removeErasedApp(background, removals[app.Placement], identity, app, requestID)
+				removeSubjectApp(background, removals[app.Placement], identity, app, requestID, accountEnds)
 			}
 		}()
 	}
 	return started, errors.Join(refusals...)
 }
 
-func removeErasedApp(ctx context.Context, remove erasedAppRemoval, identity providercontrol.ManagedAppIdentity, app providercontrol.HeldManagedApp, requestID string) {
+func removeSubjectApp(ctx context.Context, remove subjectAppRemoval, identity providercontrol.ManagedAppIdentity, app providercontrol.HeldManagedApp, requestID string, accountEnds bool) {
+	event := "datasubject_reset_app_"
+	if accountEnds {
+		event = "datasubject_erase_app_"
+	}
 	defer func() {
 		if recover() != nil {
-			slog.Error("datasubject_erase_app_removal_failed", "request_id", requestID, "placement", app.Placement, "reason", "panic")
+			slog.Error(event+"removal_failed", "request_id", requestID, "placement", app.Placement, "reason", "panic")
 		}
 	}()
-	err := remove(ctx, identity, app)
+	err := remove(ctx, identity, app, accountEnds)
 	if err == nil {
-		slog.Info("datasubject_erase_app_removed", "request_id", requestID, "placement", app.Placement)
+		slog.Info(event+"removed", "request_id", requestID, "placement", app.Placement)
 		return
 	}
 	// Only the fixed code or the error's type: a provider error can name the app,
@@ -284,5 +303,5 @@ func removeErasedApp(ctx context.Context, remove erasedAppRemoval, identity prov
 	if errors.As(err, &refusal) {
 		reason = refusal.Code
 	}
-	slog.Error("datasubject_erase_app_removal_failed", "request_id", requestID, "placement", app.Placement, "reason", reason)
+	slog.Error(event+"removal_failed", "request_id", requestID, "placement", app.Placement, "reason", reason)
 }

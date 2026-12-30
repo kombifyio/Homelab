@@ -31,11 +31,17 @@ type ApplicationPrincipal struct {
 	IssuerKeyCustody bool
 }
 
+// hosted reports a login of the hosted product. A self-hosted installation
+// chooses its own login name.
+func (p ApplicationPrincipal) hosted() bool {
+	return p.Role == HostedApplicationRole || p.Role == RuntimeSystemRole || p.Role == BackupWorkerRole
+}
+
 func (p ApplicationPrincipal) validate() error {
 	if strings.TrimSpace(p.Role) == "" || strings.TrimSpace(p.AuthorityOwner) == "" || p.Role == p.AuthorityOwner {
 		return fmt.Errorf("distinct explicit application and authority principals required")
 	}
-	if p.IssuerKeyCustody && (p.Role == HostedApplicationRole || p.Role == RuntimeSystemRole || p.Role == BackupWorkerRole) {
+	if p.IssuerKeyCustody && p.hosted() {
 		return fmt.Errorf("a hosted login never holds the Advanced signing key")
 	}
 	return nil
@@ -117,6 +123,32 @@ func appendIssuerKeyCustody(ctx context.Context, q PrivilegeQuerier, p Applicati
 	}
 	p.Tables[oid.Int64] = map[string]bool{"SELECT": true, "INSERT": true}
 	p.TableNames[oid.Int64] = "advanced_issuer_keys"
+	return p, nil
+}
+
+// appendHomeAssistantJournal lets a self-hosted login keep the receipts and
+// recovery keys of Home Assistant operations (migration 108). Only a self-hosted
+// installation operates a Home Assistant. The tables have no row security, so a
+// hosted login, which serves many tenants, never holds them. Neither can be
+// removed, a key cannot be changed either.
+func appendHomeAssistantJournal(ctx context.Context, q PrivilegeQuerier, p ApplicationPolicy, required bool) (ApplicationPolicy, error) {
+	for name, privileges := range map[string]map[string]bool{
+		"home_assistant_operations":    {"SELECT": true, "INSERT": true, "UPDATE": true},
+		"home_assistant_recovery_keys": {"SELECT": true, "INSERT": true},
+	} {
+		var oid sql.NullInt64
+		if err := q.QueryRowContext(ctx, `SELECT to_regclass($1)::oid::bigint`, "public."+name).Scan(&oid); err != nil {
+			return p, err
+		}
+		if !oid.Valid {
+			if required {
+				return p, fmt.Errorf("assigned application authority is absent: %s", name)
+			}
+			continue
+		}
+		p.Tables[oid.Int64] = privileges
+		p.TableNames[oid.Int64] = name
+	}
 	return p, nil
 }
 

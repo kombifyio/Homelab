@@ -128,7 +128,8 @@ func (r feedIdentityRuntime) Project(ctx context.Context, target household.Targe
 		Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT, OwnerApproved: true,
 		HouseholdUsername: request.Username, HouseholdEmail: request.Email, HouseholdDisplayName: request.DisplayName,
 		HouseholdApps: request.Apps.Apps, HouseholdAppsSet: request.Apps.Set,
-		HouseholdProjectionKey: request.Key, HouseholdProjectionRevision: request.Revision, HouseholdProjectionAction: request.Action,
+		HouseholdApproveExpiredReissue: request.ApproveExpiredReissue,
+		HouseholdProjectionKey:         request.Key, HouseholdProjectionRevision: request.Revision, HouseholdProjectionAction: request.Action,
 		ExpectedAgentID: target.AgentID, ExpectedStackKitInstanceID: target.StackKitInstanceID,
 	})
 	if err != nil {
@@ -140,12 +141,13 @@ func (r feedIdentityRuntime) Project(ctx context.Context, target household.Targe
 	return decodeHouseholdInvitation(result)
 }
 
-func (r feedIdentityRuntime) Invite(ctx context.Context, target household.Target, username, email, displayName string, apps household.AppGrant) (household.Invitation, error) {
+func (r feedIdentityRuntime) Invite(ctx context.Context, target household.Target, username, email, displayName string, apps household.AppGrant, approveExpiredReissue bool) (household.Invitation, error) {
 	result, err := r.orch.RunStackKitIdentityCommand(ctx, orchestrator.StackKitIdentityCommandRequest{
 		TenantID: target.TenantID, OwnerID: target.OwnerID, DeploymentID: target.StackID,
 		Operation:     agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE,
 		OwnerApproved: true, HouseholdUsername: username, HouseholdEmail: email, HouseholdDisplayName: displayName,
 		HouseholdApps: apps.Apps, HouseholdAppsSet: apps.Set,
+		HouseholdApproveExpiredReissue: approveExpiredReissue,
 	})
 	if err != nil {
 		return household.Invitation{}, err

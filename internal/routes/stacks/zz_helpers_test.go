@@ -31,18 +31,6 @@ func stackStoreRequestEvent(userID, orgID string) (*httpx.Event, *httptest.Respo
 	}, rec
 }
 
-const testRecoveryPassphraseHash = "$argon2id$v=19$m=65536,t=3,p=4$demo$signed"
-
-func ownerSpecRequestEvent(stackID, token string) (*httpx.Event, *httptest.ResponseRecorder) {
-	req := httptest.NewRequest(http.MethodGet, ownerSpecEndpoint(stackID), nil)
-	req.SetPathValue("id", stackID)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	rec := httptest.NewRecorder()
-	return &httpx.Event{Request: req, Response: rec}, rec
-}
-
 type wizardRunFakeFeatures struct {
 	enabled bool
 	err     error

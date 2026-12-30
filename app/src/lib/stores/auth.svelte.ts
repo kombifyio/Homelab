@@ -45,6 +45,7 @@ import {
   windowsLocalClientReturnUrl,
 } from "#lib/client/windows-onboarding.js";
 import { setStackIdentity } from "#lib/stores/stackIdentity.js";
+import { endDraftSession } from "#lib/wizard/draft-session.js";
 import {
   clearGatewayAuth,
   completeGatewayRedirectIfPresent,
@@ -141,7 +142,7 @@ export interface AuthState {
 
 class AuthStore {
   private initInFlight: Promise<void> | null = null;
-  private initialized = false;
+  private initialized = $state(false);
   private subscriptionsBound = false;
   private hostedProviderIDs = new Set<string>();
   /**
@@ -159,6 +160,8 @@ class AuthStore {
   private returnRecheckBound = false;
   /** This page load returned from the gateway sign-in with a new token. */
   private gatewayTokenIsNew = false;
+  /** Init started a standalone Auth0 SPA redirect; callers must wait for navigation. */
+  private gatewayRedirectStarted = false;
   /** Where the sign-in that just came back wants to go; the root page goes there. */
   private signInReturn: string | null = null;
 
@@ -189,6 +192,11 @@ class AuthStore {
   /** init() has settled: the state below is an answer, not a default. */
   get ready(): boolean {
     return this.initialized;
+  }
+
+  /** True when init() started a standalone Auth0 SPA gateway login redirect. */
+  get gatewayLoginRedirecting(): boolean {
+    return this.gatewayRedirectStarted;
   }
 
   // Derived state
@@ -286,7 +294,10 @@ class AuthStore {
         // api.kombify.io instead of sitting on a dead error banner.
         if (!embedded) {
           const redirected = await this.ensureStandaloneGatewayToken();
-          if (redirected) return;
+          if (redirected) {
+            this.gatewayRedirectStarted = true;
+            return;
+          }
         }
 
         if (!this.subscriptionsBound) {
@@ -441,6 +452,7 @@ class AuthStore {
         return this.adoptV2Session(check.whoami);
       }
       if (check.kind === "none") {
+        endDraftSession();
         this.cloudUser = null;
         this.v2SessionActive = false;
         this.v2SessionUnconfirmed = false;
@@ -482,7 +494,7 @@ class AuthStore {
    * answer. When the list could not be read, the session stays and the guard
    * is in doubt (the fault is counted where the read failed).
    */
-  private async adoptV2Session(whoami: V2WhoAmIResponse): Promise<boolean> {
+  async adoptV2Session(whoami: V2WhoAmIResponse): Promise<boolean> {
     const providerGovernsSession =
       this.deploymentMode === "saas" &&
       !this.allowLocalLogin &&
@@ -492,6 +504,7 @@ class AuthStore {
       this.hostedProviderIDsLoaded &&
       !this.hostedProviderIDs.has(whoami.provider ?? "")
     ) {
+      endDraftSession();
       await logoutLocalSession();
       this.cloudUser = null;
       this.v2SessionActive = false;
@@ -663,7 +676,9 @@ class AuthStore {
     // and adopt it. It never renews, which would loop back into the exchange
     // that issued the cookie.
     // A fault of the probe is a failed exchange, not a raw API error surface.
-    const v2SessionConfirmed = await this.adoptV2Session(await probeV2WhoAmI()).catch(() => false);
+    const v2SessionConfirmed = await this.adoptV2Session(
+      await probeV2WhoAmI(),
+    ).catch(() => false);
     if (!v2SessionConfirmed || !this.v2SessionActive || !this.cloudUser) {
       throw new Error(tr("ui.auth.portalSignInDidNot"));
     }
@@ -764,6 +779,7 @@ class AuthStore {
   reset(): void {
     this.initialized = false;
     this.gatewayTokenIsNew = false;
+    this.gatewayRedirectStarted = false;
     forgetPageAccount();
     this.mode = "local";
     this.deploymentMode = "self-hosted";

@@ -76,7 +76,7 @@ export function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-const locales = ["en", "de", "es", "zh-Hans", "ar", "hi"];
+const locales = ["en", "de", "es", "fr", "zh-Hans", "ar", "hi"];
 export const firmwareVersionPattern =
   /^\d{1,4}\.\d{1,4}\.\d{1,6}(-[0-9A-Za-z.-]{1,20})?$/;
 const integer = (value: unknown, min: number, max: number) =>

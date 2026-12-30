@@ -166,6 +166,7 @@ out/stackkits-public.git
 /tmp/stackkits-public
 
 # Backups
+/.stackkits-pin-*/
 /backups/
 /backups/homelab/
 

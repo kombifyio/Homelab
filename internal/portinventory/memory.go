@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 )
 
 // Authority is the rollout-facing lifecycle boundary. Every implementation
@@ -45,176 +44,11 @@ type LifecycleAuthority interface {
 	ReleaseTeardownSnapshot(context.Context, TeardownSnapshot) error
 }
 
-// MemoryAuthority is the executable contract model used by focused rollout
-// tests. PostgreSQL loads and persists the same inventoryState decisions.
-type MemoryAuthority struct {
-	mu      sync.Mutex
-	servers map[string]*inventoryState
-}
-
 type inventoryState struct {
 	ref          ServerRef
 	reservations map[string]Reservation
 	generations  map[string]ClaimGeneration
 	claims       map[string]Claim
-}
-
-func NewMemoryAuthority() *MemoryAuthority {
-	return &MemoryAuthority{servers: make(map[string]*inventoryState)}
-}
-
-func (a *MemoryAuthority) Admit(ctx context.Context, request AdmissionRequest) (Admission, error) {
-	if err := ctx.Err(); err != nil {
-		return Admission{}, err
-	}
-	request, err := normalizeAdmission(request)
-	if err != nil {
-		return Admission{}, err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	key := serverKey(request.ServerRef)
-	working := cloneInventoryState(a.servers[key], request.ServerRef)
-	result, err := admitState(working, request)
-	if err != nil {
-		return Admission{}, err
-	}
-	a.servers[key] = working
-	return cloneAdmission(result), nil
-}
-
-func (a *MemoryAuthority) MarkMutationStarted(ctx context.Context, ref GenerationRef) error {
-	return a.transition(ctx, ref, []ClaimState{ClaimStatePending, ClaimStateMutating, ClaimStateUncertain}, ClaimStateMutating)
-}
-
-func (a *MemoryAuthority) Activate(ctx context.Context, ref GenerationRef) error {
-	if err := normalizeGenerationRef(&ref); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	state := a.servers[serverKey(ref.ServerRef)]
-	if state == nil {
-		return ErrClaimGenerationNotFound
-	}
-	key := claimGenerationKey(ref)
-	generation, ok := state.generations[key]
-	if !ok {
-		return ErrClaimGenerationNotFound
-	}
-	if generation.State != ClaimStateMutating && generation.State != ClaimStateActive {
-		return ErrInvalidTransition
-	}
-	generation.State = ClaimStateActive
-	state.generations[key] = generation
-	for otherKey, other := range state.generations {
-		if otherKey != key && other.StackID == ref.StackID && (other.State == ClaimStateActive || other.State == ClaimStateUncertain) {
-			other.State = ClaimStateReleased
-			state.generations[otherKey] = other
-		}
-	}
-	gcReservations(state)
-	return nil
-}
-
-func (a *MemoryAuthority) MarkUncertain(ctx context.Context, ref GenerationRef) error {
-	return a.transition(ctx, ref, []ClaimState{ClaimStateMutating, ClaimStateUncertain}, ClaimStateUncertain)
-}
-
-func (a *MemoryAuthority) AbortBeforeMutation(ctx context.Context, ref GenerationRef) error {
-	return a.release(ctx, ref, ClaimStatePending)
-}
-
-func (a *MemoryAuthority) ReleaseAfterTeardown(ctx context.Context, ref GenerationRef) error {
-	return a.release(ctx, ref, ClaimStateMutating, ClaimStateActive, ClaimStateUncertain)
-}
-
-func (a *MemoryAuthority) Snapshot(ref ServerRef) Snapshot {
-	ref = normalizeServerRef(ref)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	result := Snapshot{ServerRef: ref}
-	state := a.servers[serverKey(ref)]
-	if state == nil {
-		return result
-	}
-	for _, reservation := range state.reservations {
-		if reservation.State == ReservationStateReserved {
-			result.Reservations = append(result.Reservations, reservation)
-		}
-	}
-	for _, generation := range state.generations {
-		if generation.State == ClaimStateReleased {
-			continue
-		}
-		result.ClaimGenerations = append(result.ClaimGenerations, generation)
-		result.Claims = append(result.Claims, claimsForGeneration(state, generation)...)
-	}
-	sort.Slice(result.Reservations, func(i, j int) bool { return result.Reservations[i].ID < result.Reservations[j].ID })
-	sort.Slice(result.ClaimGenerations, func(i, j int) bool {
-		return claimGenerationKey(result.ClaimGenerations[i].GenerationRef) < claimGenerationKey(result.ClaimGenerations[j].GenerationRef)
-	})
-	sortClaims(result.Claims)
-	return cloneSnapshot(result)
-}
-
-func (a *MemoryAuthority) transition(ctx context.Context, ref GenerationRef, allowed []ClaimState, next ClaimState) error {
-	if err := normalizeGenerationRef(&ref); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	state := a.servers[serverKey(ref.ServerRef)]
-	if state == nil {
-		return ErrClaimGenerationNotFound
-	}
-	key := claimGenerationKey(ref)
-	generation, ok := state.generations[key]
-	if !ok {
-		return ErrClaimGenerationNotFound
-	}
-	if !containsState(allowed, generation.State) {
-		return ErrInvalidTransition
-	}
-	generation.State = next
-	state.generations[key] = generation
-	return nil
-}
-
-func (a *MemoryAuthority) release(ctx context.Context, ref GenerationRef, allowed ...ClaimState) error {
-	if err := normalizeGenerationRef(&ref); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	state := a.servers[serverKey(ref.ServerRef)]
-	if state == nil {
-		return ErrClaimGenerationNotFound
-	}
-	key := claimGenerationKey(ref)
-	generation, ok := state.generations[key]
-	if !ok {
-		return ErrClaimGenerationNotFound
-	}
-	if generation.State == ClaimStateReleased {
-		return nil
-	}
-	if !containsState(allowed, generation.State) {
-		return ErrInvalidTransition
-	}
-	generation.State = ClaimStateReleased
-	state.generations[key] = generation
-	gcReservations(state)
-	return nil
 }
 
 func admitState(state *inventoryState, request AdmissionRequest) (Admission, error) {
@@ -391,22 +225,6 @@ func claimsForGeneration(state *inventoryState, generation ClaimGeneration) []Cl
 	return claims
 }
 
-func gcReservations(state *inventoryState) {
-	live := make(map[string]struct{})
-	for _, claim := range state.claims {
-		generation, ok := state.generations[claimGenerationKey(GenerationRef{ServerRef: claim.ServerRef, StackID: claim.StackID, ResolvedPlanHash: claim.ResolvedPlanHash})]
-		if ok && generation.State != ClaimStateReleased {
-			live[claim.ReservationID] = struct{}{}
-		}
-	}
-	for id, reservation := range state.reservations {
-		if _, ok := live[id]; !ok {
-			reservation.State = ReservationStateReleased
-			state.reservations[id] = reservation
-		}
-	}
-}
-
 func newConflictError(requirement Requirement) *ConflictError {
 	return &ConflictError{
 		ErrorCode: ErrorCodeAllocationConflict, ReasonCode: ReasonCodeHostPortReserved,
@@ -471,13 +289,5 @@ func cloneAdmission(admission Admission) Admission {
 	for index := range result.Claims {
 		result.Claims[index].Requirement.SourceRouteRefs = append([]string(nil), result.Claims[index].Requirement.SourceRouteRefs...)
 	}
-	return result
-}
-
-func cloneSnapshot(snapshot Snapshot) Snapshot {
-	result := snapshot
-	result.Reservations = append([]Reservation(nil), snapshot.Reservations...)
-	result.ClaimGenerations = append([]ClaimGeneration(nil), snapshot.ClaimGenerations...)
-	result.Claims = cloneAdmission(Admission{Claims: snapshot.Claims}).Claims
 	return result
 }

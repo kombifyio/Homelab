@@ -55,14 +55,6 @@ func NewStackKitLoader(stackKitsDir ...string) (*StackKitLoader, error) {
 	return &StackKitLoader{metadataDir: directory, metadataError: err}, nil
 }
 
-func NewStackKitLoaderWithDir(directory string) (*StackKitLoader, error) {
-	root, err := secureExistingDir(directory)
-	if err != nil {
-		return nil, err
-	}
-	return &StackKitLoader{metadataDir: root}, nil
-}
-
 func (l *StackKitLoader) ListAvailableKits() []string {
 	kits, err := l.ListKitInfo()
 	if err != nil {

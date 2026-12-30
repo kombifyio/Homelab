@@ -7,12 +7,13 @@ import (
 	"github.com/kombifyio/homelab/internal/substrateprovision"
 	"github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/config"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"os"
 )
 
-func registerLocalHomeAssistantMigrations(router *httpx.Router, cfg *config.Config, deps routeDeps, manager jobs.ManagedLeaseManager) {
+func registerLocalHomeAssistantMigrations(router *httpx.Router, cfg *config.Config, deps routeDeps, manager jobs.ManagedLeaseManager, stacks controlplane.StackStore) {
 	routeConfig := routes.HomeAssistantMigrationRoutes{}
 	path := os.Getenv("HOMELAB_HOME_ASSISTANT_BINDINGS_FILE")
 	if path != "" {
@@ -36,10 +37,49 @@ func registerLocalHomeAssistantMigrations(router *httpx.Router, cfg *config.Conf
 		if err := homeassistant.RegisterBindings(deps.workflowEngine, bindings); err != nil {
 			panic(err)
 		}
-		routeConfig = routes.HomeAssistantMigrationRoutes{Engine: deps.workflowEngine, Bindings: bindings, Tenants: tenants}
+		routeConfig = routes.HomeAssistantMigrationRoutes{Engine: deps.workflowEngine, Bindings: bindings, Tenants: tenants, Services: routes.NewHomeAssistantLockReader(deps.v2.db.DB)}
 	}
 	routes.RegisterHomeAssistantMigrationRoutes(router, routeConfig)
-	operations := routes.HomeAssistantOperationRoutes{Recovery: routeConfig.Bindings, RecoveryTenants: routeConfig.Tenants, Enrollments: homeAssistantEnrollmentStore(cfg, deps)}
+	if deps.homeAssistantMoves != nil {
+		*deps.homeAssistantMoves = routeConfig
+	}
+	enrollments := deps.homeAssistantEnrollments
+	if enrollments == nil {
+		enrollments = bootHomeAssistantEnrollments(cfg, deps)
+	}
+	hostedCopies := homeAssistantHostedCopyReader(cfg, deps)
+	operations := routes.HomeAssistantOperationRoutes{
+		Recovery:        routeConfig.Bindings,
+		RecoveryTenants: routeConfig.Tenants,
+		Enrollments:     enrollments,
+		HostedCopies:    hostedCopies,
+	}
+	if enrollments != nil && len(enrollments.Files) > 0 {
+		operations.Bindings = enrollments.Files
+	}
+	if len(operations.Bindings) > 0 || operations.HostedCopies != nil {
+		if provider := homeCopyProvider(); provider != nil {
+			operations.CopyReads = provider
+		}
+	}
+	routes.RegisterHomeAssistantOperationRoutes(router, operations)
+	routes.RegisterHomeAssistantEnrollmentRoutes(router, enrollments, walletSecretReferences(deps))
+	routes.RegisterHomeAssistantConnectionRoutes(router, enrollments, hostedCopies, stacks, registryControlPlaneStore(deps.v2), operations.CopyReads != nil)
+}
+
+func homeAssistantHostedCopyReader(cfg *config.Config, deps routeDeps) *homeassistant.HostedCopyReader {
+	if !cfg.DeploymentMode.IsSelfHosted() || deps.v2 == nil || deps.v2.db == nil || deps.v2.db.DB == nil {
+		return nil
+	}
+	reader, err := homeassistant.NewHostedCopyReader(deps.v2.db.DB, auth.GetEncryptor())
+	if err != nil {
+		return nil
+	}
+	return reader
+}
+
+func bootHomeAssistantEnrollments(cfg *config.Config, deps routeDeps) *homeassistant.EnrollmentStore {
+	store := homeAssistantEnrollmentStore(cfg, deps)
 	if ownerPath := os.Getenv("HOMELAB_HOME_ASSISTANT_OWNERS_FILE"); ownerPath != "" {
 		if !cfg.DeploymentMode.IsSelfHosted() || deps.v2 == nil || deps.v2.db == nil {
 			panic("Home Assistant lifecycle requires local execution and durable custody")
@@ -48,10 +88,12 @@ func registerLocalHomeAssistantMigrations(router *httpx.Router, cfg *config.Conf
 		if err != nil {
 			panic("Home Assistant lifecycle initialization failed: " + err.Error())
 		}
-		operations.Bindings = owners
+		if store != nil {
+			store.Managed = routes.ManagedHomeAssistants(controlPlanePostgresStore(deps.v2))
+			store.BindFiles(owners)
+		}
 	}
-	routes.RegisterHomeAssistantOperationRoutes(router, operations)
-	routes.RegisterHomeAssistantEnrollmentRoutes(router, homeAssistantEnrollmentStore(cfg, deps), walletSecretReferences(deps))
+	return store
 }
 
 func homeAssistantEnrollmentStore(cfg *config.Config, deps routeDeps) *homeassistant.EnrollmentStore {
@@ -64,8 +106,11 @@ func homeAssistantEnrollmentStore(cfg *config.Config, deps routeDeps) *homeassis
 }
 
 func localHomeAssistantOperations(cfg *config.Config, deps routeDeps, fallback routes.WorkerStackKitOperations) routes.WorkerStackKitOperations {
+	store := deps.homeAssistantEnrollments
+	if store == nil {
+		store = bootHomeAssistantEnrollments(cfg, deps)
+	}
 	path := os.Getenv("HOMELAB_HOME_ASSISTANT_OWNERS_FILE")
-	store := homeAssistantEnrollmentStore(cfg, deps)
 	if path == "" && store == nil {
 		return fallback
 	}
@@ -73,12 +118,8 @@ func localHomeAssistantOperations(cfg *config.Config, deps routeDeps, fallback r
 		panic("Home Assistant API owner requires local execution and durable custody")
 	}
 	var bindings []homeassistant.OwnerBinding
-	if path != "" {
-		var err error
-		bindings, err = homeassistant.LoadLocalOwnerBindings(context.Background(), deps.v2.db.DB, path)
-		if err != nil {
-			panic("Home Assistant API owner initialization failed: " + err.Error())
-		}
+	if store != nil && len(store.Files) > 0 {
+		bindings = store.Files
 	}
 	return &homeassistant.OwnerOperations{Bindings: bindings, Fallback: fallback, Enrollments: store}
 }

@@ -82,7 +82,7 @@ func publicTLSDegradedComponent(err error, hosts []string, repairStatus string) 
 	case errors.As(err, &originErr):
 		stage = originErr.Stage
 	case errors.As(err, &unavailable):
-		stage = "capability"
+		stage = originStageCapability
 	}
 	component := map[string]interface{}{
 		"component": degradedComponentPublicTLS, resultStatusField: "degraded",
@@ -111,6 +111,13 @@ func DegradedPublicTLSHosts(result map[string]interface{}) []string {
 	}
 	return nil
 }
+
+// The steps of an origin certificate that fail before its server is asked.
+const (
+	originStageConfiguration = "configuration"
+	originStageHostnames     = "hostnames"
+	originStageCapability    = "capability"
+)
 
 // OriginCertificateError is a managed origin certificate failure. It never
 // carries a token, key or certificate body.
@@ -147,7 +154,7 @@ func (m *managedOriginCertificate) run(ctx context.Context, sender StackKitComma
 	}
 	dispatcher, err := newAdvancedDispatcher(ctx, sender, m.issuer, release, request)
 	if err != nil {
-		return nil, &OriginCertificateError{Stage: "capability", Err: err}
+		return nil, &OriginCertificateError{Stage: originStageCapability, Err: err}
 	}
 	return rotateManagedOriginCertificate(ctx, dispatcher, m.service, jobID, m.hosts, false)
 }
@@ -159,11 +166,11 @@ func (m *managedOriginCertificate) run(ctx context.Context, sender StackKitComma
 // that already covers hosts and is within two thirds of its lifetime is kept.
 func rotateManagedOriginCertificate(ctx context.Context, d *advancedDispatcher, service *originca.Service, jobID string, hosts []string, force bool) (map[string]interface{}, error) {
 	if service == nil {
-		return nil, &OriginCertificateError{Stage: "configuration", Err: originca.ErrUnavailable}
+		return nil, &OriginCertificateError{Stage: originStageConfiguration, Err: originca.ErrUnavailable}
 	}
 	hosts, err := originca.NormalizeHosts(hosts)
 	if err != nil {
-		return nil, &OriginCertificateError{Stage: "hostnames", Err: err}
+		return nil, &OriginCertificateError{Stage: originStageHostnames, Err: err}
 	}
 	tenantID, stackID := d.request.TenantID, d.request.StackID
 	if !force {
@@ -239,7 +246,7 @@ func reissueOriginCertificateForRoutes(ctx context.Context, service *originca.Se
 	publicIP := strings.TrimSuffix(strings.TrimPrefix(origin, "https://"), ":443")
 	hosts, err := managedOriginCertificateHosts(routeHosts, publicIP)
 	if err != nil {
-		return nil, &OriginCertificateError{Stage: "hostnames", Err: err}
+		return nil, &OriginCertificateError{Stage: originStageHostnames, Err: err}
 	}
 	return rotateManagedOriginCertificate(ctx, d, service, jobID, hosts, false)
 }

@@ -73,6 +73,10 @@ const (
 // single source of truth for the run's state (current mutable state, NOT an
 // event log to replay).
 type Run struct {
+	// The revision read from PostgreSQL, separate from the adapter's output.
+	// Used under the row lock before replacing a compensation checkpoint.
+	storedGapRevision int64
+
 	TenantID       string         `json:"tenant_id"`
 	ID             string         `json:"id"`     // legacy compatibility id; Postgres keys RunID
 	RunID          string         `json:"run_id"` // stable external id (uuid)
@@ -151,6 +155,11 @@ type StepResult struct {
 	// Pending keeps saga compensation runnable without completing its step.
 	// The existing worker polls the durable compensating run after a restart.
 	Pending bool
+	// CompensationFinalized reports that the compensation adapter already
+	// committed the run's terminal failed state atomically with external
+	// card terminalization. The engine refreshes the persisted run and emits
+	// terminal observers without issuing a second conflicting UpdateRun.
+	CompensationFinalized bool
 }
 
 // Activities is the side-effecting activity registry a step calls into. The

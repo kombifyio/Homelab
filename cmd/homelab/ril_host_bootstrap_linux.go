@@ -104,7 +104,13 @@ func bootstrapExistingHostedRIL(ctx context.Context) error {
 		return errors.New("RIL host authority unavailable")
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.Request == nil || response.Request.URL.String() != origin {
+	if response.Request == nil || response.Request.URL.String() != origin {
+		return errors.New("RIL host authority denied")
+	}
+	if response.StatusCode == http.StatusForbidden {
+		return errHostAuthorityDenied
+	}
+	if response.StatusCode != http.StatusOK {
 		return errors.New("RIL host authority denied")
 	}
 	responseBytes, err := io.ReadAll(io.LimitReader(response.Body, 8193))

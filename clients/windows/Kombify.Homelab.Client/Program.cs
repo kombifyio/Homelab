@@ -421,7 +421,9 @@ internal sealed partial class ClientWindow : Form
     private const string LocalRuntimeEncryptionKeyCredentialTarget = "kombify/techstack/local/runtime-encryption-key";
 
     private readonly ClientConfig _config;
-    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill };
+    // WebView2 renders RTL inside its own web documents (<html dir="rtl">); keep its WinForms host
+    // control LTR so Win32 coordinate mirroring does not invert Chromium hit-testing.
+    private readonly WebView2 _webView = new() { Dock = DockStyle.Fill, RightToLeft = RightToLeft.No };
     // Discovery and credential-bearing requests must not follow an origin's redirect.
     private readonly HttpClient _httpClient = ClientAuthority.CreateHttpClient();
 #if CLOUD_DESKTOP
@@ -442,6 +444,11 @@ internal sealed partial class ClientWindow : Form
         WindowState = FormWindowState.Maximized;
         // The window colour behind the page follows the Windows app theme, so a dark start does not flash light.
         BackColor = ShellText.PrefersDark() ? Color.FromArgb(23, 25, 28) : Color.FromArgb(247, 249, 251);
+        if (System.Globalization.CultureInfo.CurrentUICulture.TextInfo.IsRightToLeft)
+        {
+            RightToLeft = RightToLeft.Yes;
+            RightToLeftLayout = true;
+        }
 
         var icon = LoadIcon();
         if (icon is not null)
@@ -537,6 +544,7 @@ internal sealed partial class ClientWindow : Form
             }
             RegisterDeviceContextBridge();
             RegisterShellBridge();
+            RegisterConnectionPage();
 
             if (_startupBlockReason is not null)
             {
@@ -612,6 +620,9 @@ internal sealed partial class ClientWindow : Form
         }
 
         var launchUrl = InitialDocumentUrl();
+        // The local runtime was started again from the connection page: back to where the person wanted to go.
+        if (_resumeTarget is { } resume) launchUrl = resume;
+        _resumeTarget = null;
         var firstOpen = !_productOpened;
         _productOpened = true;
 #if CLOUD_DESKTOP
@@ -1059,12 +1070,33 @@ internal sealed partial class ClientWindow : Form
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs args)
     {
-        if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
+        // NavigateToString starts with data:text/html;charset=utf-8;base64,... (which can exceed Uri.TryCreate's
+        // length limit when the embedded logo is present) or about:blank, and settles with CoreWebView2.Source == about:blank.
+        if (args.Uri == "about:blank" || args.Uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
+            // Such a page is over once the window moved on: "back" stays on the current page instead of
+            // showing an old notice whose buttons do nothing any more.
+            if (args.NavigationKind == CoreWebView2NavigationKind.BackOrForward)
+            {
+                args.Cancel = true;
+                return;
+            }
+            if (args.Uri == "about:blank"
+                || (_shellPagePending && !args.IsRedirected && !args.IsUserInitiated
+                    && args.NavigationKind == CoreWebView2NavigationKind.NewDocument
+                    && args.Uri.StartsWith("data:text/html;", StringComparison.OrdinalIgnoreCase)))
+            {
+                _shellNavigation = args.NavigationId;
+                return;
+            }
+            args.Cancel = true;
             return;
         }
-        // NavigateToString uses about:blank for shell-owned progress/error pages.
-        if (uri.AbsoluteUri == "about:blank") return;
+        if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri))
+        {
+            args.Cancel = true;
+            return;
+        }
 #if CLOUD_DESKTOP
         if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo))
         {
@@ -1174,6 +1206,7 @@ internal sealed partial class ClientWindow : Form
             {
                 SaveCloudSession(body);
                 NavigateHtml(RenderDeviceLoginSuccess(_config.CloudUiUrl));
+                ComeForwardAfterBrowserSignIn();
                 return;
             }
 
@@ -1206,6 +1239,14 @@ internal sealed partial class ClientWindow : Form
     private void ShowSignInFailure(string detail)
     {
         ShowFailure(ShellText.Get("SignInFailedTitle"), detail, "", () => _ = BeginCloudDeviceLoginAsync());
+    }
+
+    // The person signed in in the browser and is still there: the window comes back in front as far as Windows
+    // allows it, else its taskbar button asks. Only the two sign-ins a person does in the browser call this,
+    // after they were accepted; the device's own sign-in and every token renewal stay in the background.
+    private void ComeForwardAfterBrowserSignIn()
+    {
+        if (!IsDisposed && IsHandleCreated) _ = WindowForeground.Request(Handle);
     }
 
     private static StringContent JsonContent<T>(T value)
@@ -1349,6 +1390,9 @@ internal sealed partial class ClientWindow : Form
             return;
         }
 
+        // Every page of the shell replaces the connection page and ends its waiting.
+        CloseConnectionPage();
+        _shellPagePending = true;
         _webView.CoreWebView2.NavigateToString(html);
     }
 

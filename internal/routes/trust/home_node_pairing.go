@@ -46,8 +46,8 @@ type HomeNodeSession struct {
 }
 
 // HomeNodeDeviceAssertion is what the Gateway's 200 answer to a forwarded
-// device proof names: the device record, the client it was issued for and the
-// assertion's subject.
+// device proof check names: the device record, the client and the record's
+// account.
 type HomeNodeDeviceAssertion struct {
 	DeviceID string
 	ClientID string
@@ -121,6 +121,12 @@ type HomeNodePairingConfig struct {
 	Memberships MembershipReader
 	// Stores returns the pairing-token stores at request time.
 	Stores func() RouteStores
+	// GuardBinaryPins resolves the verified HOMELAB_BINARY_SHA256 pin string
+	// ("amd64=<sha256>,arm64=<sha256>") from the canonical signed-release
+	// authority in package routes, avoiding a package cycle without duplicating
+	// verification logic. When configured, minting fails closed if the signed
+	// Guard release cannot be verified.
+	GuardBinaryPins func() (string, error)
 	// Log receives refusal codes only; nil uses slog.Default().
 	Log *slog.Logger
 }
@@ -254,6 +260,16 @@ func (h *homeNodePairing) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusServiceUnavailable, homeNodeUnavailable)
 		return
 	}
+	binaryPins := ""
+	if h.cfg.GuardBinaryPins != nil {
+		var pinErr error
+		binaryPins, pinErr = h.cfg.GuardBinaryPins()
+		binaryPins = strings.TrimSpace(binaryPins)
+		if pinErr != nil || binaryPins == "" {
+			h.refuse(w, http.StatusServiceUnavailable, homeNodeUnavailable)
+			return
+		}
+	}
 	expiry := homeNodePairingExpiryMinutes
 	minted, err := MintStackPairingToken(r.Context(), stores, session.TenantID, session.Subject, nil, PairingTokenParams{
 		Name:                   homeNodeTokenNamePrefix + input.DeviceID,
@@ -266,11 +282,15 @@ func (h *homeNodePairing) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log.Info("home_node_pairing_minted", "token_id", minted.TokenID, "device_id", input.DeviceID)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	payload := map[string]any{
 		"id":         minted.TokenID,
 		"token":      minted.Token,
 		"expires_at": minted.ExpiresAt,
-	})
+	}
+	if binaryPins != "" {
+		payload["binary_pins"] = binaryPins
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(payload)
 }

@@ -188,11 +188,15 @@ func applicationNaming(ctx context.Context, tenantID, workerID string) func(imag
 // applicationCatalogNames are the use cases that build the image's feed
 // application, and its add-on when it is one.
 func applicationCatalogNames(image string) (slugs []string, addOn string) {
-	application, ok := applicationReleasesStatus().Application(image)
-	if !ok {
+	return applicationCatalogNamesIn(applicationReleasesStatus(), image)
+}
+
+func applicationCatalogNamesIn(snapshot appreleases.Status, image string) (slugs []string, addOn string) {
+	application, ok := snapshot.Application(image)
+	if !ok || application.CatalogModule == "" {
 		return nil, ""
 	}
-	module := firstNonEmptyString(application.CatalogModule, application.Module)
+	module := application.CatalogModule
 	applicationUseCases.Lock()
 	defer applicationUseCases.Unlock()
 	if !applicationUseCases.loaded {
@@ -219,17 +223,7 @@ func applicationReleasesStatus() appreleases.Status { return applicationReleases
 // catalog lists every operation as dispatchable. An unreadable release or
 // catalog dispatches nothing.
 func (h *serviceRuntimeHandlers) catalogDispatches(ctx context.Context, tenantID, stackID string, operations ...string) bool {
-	resolve := h.releaseCatalog
-	if resolve == nil {
-		resolve = func(ctx context.Context, tenantID, stackID string) (stackkitrelease.AdvancedOperationsCatalog, error) {
-			release, err := jobs.CachedTargetStackKitReleaseForStack(ctx, tenantID, stackID)
-			if err != nil || release == nil {
-				return stackkitrelease.AdvancedOperationsCatalog{}, fmt.Errorf("pinned StackKits release is unavailable: %v", err)
-			}
-			return release.AdvancedOperations()
-		}
-	}
-	catalog, err := resolve(ctx, tenantID, stackID)
+	catalog, err := h.pinnedCatalog(ctx, tenantID, stackID)
 	if err != nil {
 		return false
 	}
@@ -241,6 +235,21 @@ func (h *serviceRuntimeHandlers) catalogDispatches(ctx context.Context, tenantID
 	return true
 }
 
+// pinnedCatalog reads the operations of the stack's pinned StackKits release.
+func (h *serviceRuntimeHandlers) pinnedCatalog(ctx context.Context, tenantID, stackID string) (stackkitrelease.AdvancedOperationsCatalog, error) {
+	resolve := h.releaseCatalog
+	if resolve == nil {
+		resolve = func(ctx context.Context, tenantID, stackID string) (stackkitrelease.AdvancedOperationsCatalog, error) {
+			release, err := jobs.CachedTargetStackKitReleaseForStack(ctx, tenantID, stackID)
+			if err != nil || release == nil {
+				return stackkitrelease.AdvancedOperationsCatalog{}, fmt.Errorf("pinned StackKits release is unavailable: %v", err)
+			}
+			return release.AdvancedOperations()
+		}
+	}
+	return resolve(ctx, tenantID, stackID)
+}
+
 // refuseApplicationTestFault keeps a forced failure a fixture-only lever:
 // only a test identity the deployment named, acting in its test tenant, may
 // ask for one; everyone else is refused before a service is read, replayed or
@@ -249,7 +258,7 @@ func refuseApplicationTestFault(e *httpx.Event, request serviceActionRequest, ow
 	if request.TestFault == "" || testidentity.IsFixtureCaller(ownerID, tenantID) {
 		return nil
 	}
-	return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "A forced update failure is only available to a test identity in a test tenant", map[string]any{"reason_code": reasonApplicationTestFaultNotPermitted})
+	return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "A forced update failure is only available to a test identity in a test tenant", map[string]any{"reason_code": reasonApplicationTestFaultNotPermitted})
 }
 
 func applicationUpdateRefusal(e *httpx.Event, reason string) error {

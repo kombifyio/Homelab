@@ -17,22 +17,25 @@ import (
 
 const (
 	SupportReplacementAuthorizePath = "/api/v1/internal/managed-runtime/support-replacements/authorize"
-	SupportReplacementAcceptPath    = "/api/v1/internal/managed-runtime/support-replacements/accept"
+	SupportReplacementWithdrawPath  = "/api/v1/internal/managed-runtime/support-replacements/withdraw"
+	SupportReplacementCountsPath    = "/api/v1/internal/managed-runtime/support-replacements/counts"
 	SupportReplacementRunPath       = "/api/v1/internal/managed-runtime/support-replacements/run"
 	SupportReplacementListPath      = "/api/v1/internal/managed-runtime/support-replacements"
 
 	SupportReplacementAuthorizeScope = "homelab:support-replacement-authorize"
-	SupportReplacementAcceptScope    = "homelab:support-replacement-accept"
 	SupportReplacementOperateScope   = "homelab:support-replacement-operate"
 	SupportReplacementReadScope      = "homelab:support-replacement-read"
 
-	SupportReplacementStaffCaller   = "homelab-operations"
-	SupportReplacementGatewayCaller = "gateway"
+	SupportReplacementStaffCaller = "homelab-operations"
+
+	supportReplacementNotOpen = "memory_upgrade_not_open"
+	supportReplacementReport  = 7 * 24 * time.Hour
 )
 
 type SupportReplacementController interface {
 	Authorize(ctx context.Context, req providercontrol.AuthorizeSupportReplacementRequest) (providercontrol.SupportReplacementRecord, error)
-	Accept(ctx context.Context, req providercontrol.AcceptSupportReplacementRequest) (providercontrol.SupportReplacementRecord, error)
+	Withdraw(ctx context.Context, tenantID, replacementID string) (providercontrol.SupportReplacementRecord, error)
+	Counts(ctx context.Context, from, to time.Time) (providercontrol.SupportReplacementCounts, error)
 	Get(ctx context.Context, tenantID, replacementID string) (providercontrol.SupportReplacementRecord, error)
 	List(ctx context.Context, tenantID, phase string) ([]providercontrol.SupportReplacementRecord, error)
 	EnqueueRun(ctx context.Context, tenantID, ownerID, stackID, replacementID, idempotencyKey string, forcePreWriteRollback bool, reason string) (string, error)
@@ -41,6 +44,10 @@ type SupportReplacementController interface {
 
 type SupportReplacementRouteConfig struct {
 	Controller SupportReplacementController
+	// Open admits new offers and runs; a signed service call carries no flag
+	// decision, so these are opened by the deployment. Reads, withdrawals and
+	// recovery of a started move never need it.
+	Open bool
 	// AuthConfig optionally overrides serviceauth.Apply for tests.
 	AuthConfig *servicecall.Config
 }
@@ -49,10 +56,12 @@ func RegisterSupportReplacementRoutes(r *httpx.Router, cfg SupportReplacementRou
 	if r == nil {
 		return
 	}
-	r.POST(SupportReplacementAuthorizePath, supportReplacementAuthorizedHandler(cfg, SupportReplacementAuthorizeScope, []string{SupportReplacementStaffCaller}, 8192, serveSupportReplacementAuthorize))
-	r.POST(SupportReplacementAcceptPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementAcceptScope, []string{SupportReplacementStaffCaller, SupportReplacementGatewayCaller}, 4096, serveSupportReplacementAccept))
-	r.POST(SupportReplacementRunPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementOperateScope, []string{SupportReplacementStaffCaller}, 4096, serveSupportReplacementRun))
-	r.GET(SupportReplacementListPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementReadScope, []string{SupportReplacementStaffCaller, SupportReplacementGatewayCaller}, 1024, serveSupportReplacementList))
+	staff := []string{SupportReplacementStaffCaller}
+	r.POST(SupportReplacementAuthorizePath, supportReplacementAuthorizedHandler(cfg, SupportReplacementAuthorizeScope, staff, 8192, serveSupportReplacementAuthorize))
+	r.POST(SupportReplacementWithdrawPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementOperateScope, staff, 4096, serveSupportReplacementWithdraw))
+	r.POST(SupportReplacementRunPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementOperateScope, staff, 4096, serveSupportReplacementRun))
+	r.GET(SupportReplacementListPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementReadScope, staff, 1024, serveSupportReplacementList))
+	r.GET(SupportReplacementCountsPath, supportReplacementAuthorizedHandler(cfg, SupportReplacementReadScope, staff, 1024, serveSupportReplacementCounts))
 }
 
 func supportReplacementAuthorizedHandler(
@@ -129,6 +138,10 @@ func serveSupportReplacementAuthorize(w http.ResponseWriter, request *http.Reque
 		http.Error(w, "staff caller required", http.StatusForbidden)
 		return
 	}
+	if !cfg.Open {
+		writeSupportReplacementNotOpen(w)
+		return
+	}
 	var body struct {
 		TenantID               string `json:"tenantId"`
 		ReplacementID          string `json:"replacementId"`
@@ -137,6 +150,8 @@ func serveSupportReplacementAuthorize(w http.ResponseWriter, request *http.Reque
 		SourceLeaseID          string `json:"sourceLeaseId"`
 		CaseRef                string `json:"caseRef"`
 		Reason                 string `json:"reason"`
+		ReasonCategory         string `json:"reasonCategory"`
+		OwnerDecisionRef       string `json:"ownerDecisionRef"`
 		AuthorizedBy           string `json:"authorizedBy"`
 		EvidenceRef            string `json:"evidenceRef"`
 		IdempotencyKey         string `json:"idempotencyKey"`
@@ -159,6 +174,8 @@ func serveSupportReplacementAuthorize(w http.ResponseWriter, request *http.Reque
 		SourceLeaseID:          body.SourceLeaseID,
 		CaseRef:                body.CaseRef,
 		Reason:                 body.Reason,
+		ReasonCategory:         body.ReasonCategory,
+		OwnerDecisionRef:       body.OwnerDecisionRef,
 		AuthorizedBy:           body.AuthorizedBy,
 		EvidenceRef:            body.EvidenceRef,
 		IdempotencyKey:         body.IdempotencyKey,
@@ -181,37 +198,41 @@ func serveSupportReplacementAuthorize(w http.ResponseWriter, request *http.Reque
 	writeSupportReplacementJSON(w, status, map[string]any{"ok": true, "replacement": rec})
 }
 
-func serveSupportReplacementAccept(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, claims *servicecall.Caller) {
+func serveSupportReplacementWithdraw(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, _ *servicecall.Caller) {
 	var body struct {
-		TenantID       string `json:"tenantId"`
-		ReplacementID  string `json:"replacementId"`
-		OwnerSubjectID string `json:"ownerSubjectId"`
-		AcceptedBy     string `json:"acceptedBy"`
+		TenantID      string `json:"tenantId"`
+		ReplacementID string `json:"replacementId"`
 	}
 	if !decodeStrictSupportJSON(w, request.Body, 4096, &body) {
 		return
 	}
-	ownerSubjectID := strings.TrimSpace(body.OwnerSubjectID)
-	acceptedBy := strings.TrimSpace(body.AcceptedBy)
-	if ownerSubjectID == "" {
-		http.Error(w, "ownerSubjectId is required for customer acceptance", http.StatusForbidden)
-		return
-	}
-	if acceptedBy != ownerSubjectID {
-		http.Error(w, "acceptedBy must match ownerSubjectId", http.StatusForbidden)
-		return
-	}
-	rec, err := cfg.Controller.Accept(request.Context(), providercontrol.AcceptSupportReplacementRequest{
-		TenantID:       body.TenantID,
-		ReplacementID:  body.ReplacementID,
-		OwnerSubjectID: ownerSubjectID,
-		AcceptedBy:     acceptedBy,
-	})
+	rec, err := cfg.Controller.Withdraw(request.Context(), body.TenantID, body.ReplacementID)
 	if err != nil {
 		writeSupportReplacementError(w, err)
 		return
 	}
 	writeSupportReplacementJSON(w, http.StatusOK, map[string]any{"ok": true, "replacement": rec})
+}
+
+func serveSupportReplacementCounts(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, _ *servicecall.Caller) {
+	to := time.Now().UTC()
+	from := to.Add(-supportReplacementReport)
+	for name, at := range map[string]*time.Time{"from": &from, "to": &to} {
+		if raw := request.URL.Query().Get(name); raw != "" {
+			parsed, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				http.Error(w, name+" must be an RFC 3339 time", http.StatusBadRequest)
+				return
+			}
+			*at = parsed
+		}
+	}
+	counts, err := cfg.Controller.Counts(request.Context(), from, to)
+	if err != nil {
+		writeSupportReplacementError(w, err)
+		return
+	}
+	writeSupportReplacementJSON(w, http.StatusOK, map[string]any{"ok": true, "counts": counts})
 }
 
 func serveSupportReplacementRun(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, claims *servicecall.Caller) {
@@ -240,6 +261,10 @@ func serveSupportReplacementRun(w http.ResponseWriter, request *http.Request, cf
 		writeSupportReplacementJSON(w, http.StatusOK, map[string]any{"ok": true, "replacement": rec})
 		return
 	}
+	if !cfg.Open && !body.ForcePreWriteRollback {
+		writeSupportReplacementNotOpen(w)
+		return
+	}
 	if strings.TrimSpace(body.IdempotencyKey) == "" {
 		http.Error(w, "idempotencyKey is required", http.StatusBadRequest)
 		return
@@ -264,28 +289,19 @@ func serveSupportReplacementRun(w http.ResponseWriter, request *http.Request, cf
 	writeSupportReplacementJSON(w, http.StatusAccepted, map[string]any{"ok": true, "job_id": jobID, "replacement": rec})
 }
 
-func serveSupportReplacementList(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, claims *servicecall.Caller) {
+func serveSupportReplacementList(w http.ResponseWriter, request *http.Request, cfg SupportReplacementRouteConfig, _ *servicecall.Caller) {
 	q := request.URL.Query()
 	tenantID := strings.TrimSpace(q.Get("tenantId"))
 	replacementID := strings.TrimSpace(q.Get("replacementId"))
 	phase := strings.TrimSpace(q.Get("phase"))
-	ownerID := strings.TrimSpace(q.Get("ownerSubjectId"))
 	if tenantID == "" {
 		http.Error(w, "tenantId query parameter is required", http.StatusBadRequest)
-		return
-	}
-	if claims.Service != SupportReplacementStaffCaller && ownerID == "" {
-		http.Error(w, "ownerSubjectId is required", http.StatusForbidden)
 		return
 	}
 	if replacementID != "" {
 		rec, err := cfg.Controller.Get(request.Context(), tenantID, replacementID)
 		if err != nil {
 			writeSupportReplacementError(w, err)
-			return
-		}
-		if claims.Service != SupportReplacementStaffCaller && rec.OwnerSubjectID != ownerID {
-			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
 		writeSupportReplacementJSON(w, http.StatusOK, map[string]any{"ok": true, "replacement": rec})
@@ -295,15 +311,6 @@ func serveSupportReplacementList(w http.ResponseWriter, request *http.Request, c
 	if err != nil {
 		writeSupportReplacementError(w, err)
 		return
-	}
-	if claims.Service != SupportReplacementStaffCaller {
-		filtered := items[:0]
-		for _, item := range items {
-			if item.OwnerSubjectID == ownerID {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
 	}
 	writeSupportReplacementJSON(w, http.StatusOK, map[string]any{"ok": true, "replacements": items})
 }
@@ -334,7 +341,18 @@ func writeSupportReplacementError(w http.ResponseWriter, err error) {
 	case errors.Is(err, providercontrol.ErrProfileUnavailable):
 		status = http.StatusServiceUnavailable
 	}
-	writeSupportReplacementJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
+	body := map[string]any{"ok": false, "error": err.Error()}
+	var refusal *providercontrol.SupportReplacementRefusal
+	if errors.As(err, &refusal) {
+		body["code"] = refusal.Code
+	}
+	writeSupportReplacementJSON(w, status, body)
+}
+
+func writeSupportReplacementNotOpen(w http.ResponseWriter) {
+	writeSupportReplacementJSON(w, http.StatusConflict, map[string]any{
+		"ok": false, "code": supportReplacementNotOpen, "error": "memory upgrades are not open in this deployment",
+	})
 }
 
 func writeSupportReplacementJSON(w http.ResponseWriter, status int, payload any) {

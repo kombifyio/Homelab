@@ -57,6 +57,7 @@ export function promptInApp(options: {
   message: string;
   inputLabel: string;
   inputType?: "text" | "password";
+  initialValue?: string;
   confirmText?: string;
   cancelText?: string;
   tone?: InAppDialogTone;
@@ -68,6 +69,7 @@ export function promptInApp(options: {
       message: options.message,
       inputLabel: options.inputLabel,
       inputType: options.inputType ?? "text",
+      initialValue: options.initialValue,
       confirmText: options.confirmText ?? tr("ui.inAppDialog.continue"),
       cancelText: options.cancelText ?? tr("ui.importExportModal.cancel"),
       tone: options.tone ?? "primary",

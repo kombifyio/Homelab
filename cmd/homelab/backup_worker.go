@@ -14,10 +14,12 @@ import (
 	"net/url"
 
 	"github.com/kombifyio/homelab/internal/gocommon/featureflags"
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kombifyio/homelab/internal/backupjobs"
+	"github.com/kombifyio/homelab/internal/platformprojection"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/backupstore"
@@ -74,7 +76,7 @@ func openBackupWorker(ctx context.Context, inExecution bool) (*backupWorkerRunti
 			}
 		}
 	}
-	if db.DeclaresStagingDatabaseBinding() {
+	if _, err := platformprojection.DatabasePin(db.EnvExpectedDatabaseIdentity, "kombify_runtime", parsed.Host, config.ReleaseChannel()); err != nil || db.DeclaresStagingDatabaseBinding() {
 		return nil, errors.New("backup work refuses a non-production database binding")
 	}
 	pool, err := db.OpenContext(ctx, db.Config{Backend: db.StoreBackendPostgres, DriverName: db.PostgresDriverName,
@@ -130,6 +132,7 @@ func openBackupWorker(ctx context.Context, inExecution bool) (*backupWorkerRunti
 		gate, err := backupjobs.NewAdmission(backupjobs.AdmissionConfig{
 			Features: decision,
 			Usage:    backupjobs.CurrentUsage{Custody: custody, Store: usage},
+			Caps:     schedules,
 		})
 		if err != nil {
 			return jobs.BackupAdmissionDecision{Denied: true}, err
@@ -266,7 +269,7 @@ func openBackupEntitlements(ctx context.Context) (*featureflags.Client, error) {
 	raw := strings.TrimSpace(os.Getenv(backupEntitlementsDSNEnv))
 	cfg, err := pgxpool.ParseConfig(raw)
 	if raw == "" || err != nil || cfg.ConnConfig.User != backupEntitlementsRole || cfg.ConnConfig.Password == "" ||
-		cfg.ConnConfig.Database != "kombify" || cfg.ConnConfig.TLSConfig == nil || cfg.ConnConfig.TLSConfig.InsecureSkipVerify || len(cfg.ConnConfig.Fallbacks) != 0 {
+		cfg.ConnConfig.Database != "kombify" || (cfg.ConnConfig.Port != 5432 && cfg.ConnConfig.Port != 6432) || tenantdb.RequireOriginTLS(cfg.ConnConfig, "") != nil {
 		return nil, errors.New("backup worker requires its separate verified platform projection reader")
 	}
 	for key := range cfg.ConnConfig.RuntimeParams {
@@ -274,12 +277,9 @@ func openBackupEntitlements(ctx context.Context) (*featureflags.Client, error) {
 			return nil, errors.New("backup projection refuses session authority overrides")
 		}
 	}
-	expected := strings.TrimSpace(os.Getenv(backupEntitlementsIdentityEnv))
-	if !strings.HasPrefix(expected, "kombify@") || len(strings.TrimPrefix(expected, "kombify@")) < 10 {
-		return nil, errors.New("backup projection requires its physical database identity")
-	}
-	if config.ReleaseChannel() == "preview" && (expected != "kombify@7699436836349883199" || cfg.ConnConfig.Host != "kombify-stg-pg-8146d168.pgv20v39ze9j4j3d3dwbj6p979.c0.eu-central-1.aws.pg.clickhouse.cloud") {
-		return nil, errors.New("stage backup projection cannot receive production custody")
+	expected, err := platformprojection.DatabasePin(backupEntitlementsIdentityEnv, "kombify", cfg.ConnConfig.Host, config.ReleaseChannel())
+	if err != nil {
+		return nil, err
 	}
 	cfg.MaxConns = 2
 	cfg.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
@@ -371,7 +371,10 @@ SELECT r.rolname='techstack_backup_entitlements' AND current_user=session_user A
       AND f.provolatile::text=e.volatility AND l.lanname=e.language
       AND CASE WHEN e.definer THEN owner.rolname='kombify_entitlements_code_owner'
         AND NOT (owner.rolcanlogin OR owner.rolinherit OR owner.rolsuper OR owner.rolbypassrls OR owner.rolcreaterole OR owner.rolcreatedb OR owner.rolreplication)
-        AND f.proconfig IS NOT DISTINCT FROM ARRAY['search_path=public, pg_temp']::text[]
+        -- Exact path per definer: Cloud 000604 for the role budgets, 000282 for the tier resolver.
+        AND f.proconfig IS NOT DISTINCT FROM CASE e.signature
+          WHEN 'public.runtime_feature_role_budgets(text,text)' THEN ARRAY['search_path=pg_catalog, public, pg_temp']::text[]
+          ELSE ARRAY['search_path=public, pg_temp']::text[] END
       ELSE owner.rolname='kombify_user' AND NOT (owner.rolsuper OR owner.rolbypassrls OR owner.rolcreatedb OR owner.rolreplication)
         AND f.proconfig IS NULL END AND has_function_privilege(r.oid,f.oid,'EXECUTE'))
     FROM expected e JOIN pg_proc f ON f.oid=e.oid JOIN pg_roles owner ON owner.oid=f.proowner JOIN pg_language l ON l.oid=f.prolang)

@@ -95,6 +95,23 @@ func (api *UnifierAPI) handleDetectAddons(e *httpx.Event) error {
 // is set, otherwise the catalog generated from the pinned StackKits module.
 // They never load CUE from a STACKKITS_REPO checkout.
 func (api *UnifierAPI) handleUseCaseCatalog(e *httpx.Event) error {
+	return serveUseCaseCatalog(e, func(catalog stackkitrelease.UseCaseCatalog, delivery specv2.CatalogDelivery) map[string]any {
+		payload := stackkitrelease.CreationCatalogPayload(catalog, delivery.Goals, delivery.Known, delivery.Statuses)
+		payload["catalog_sha256"] = catalog.OfferedDigest()
+		return payload
+	})
+}
+
+// handleUseCaseSummary answers the same offer in short, for an agent that
+// looks whether a use case covers an application before it creates one as an
+// own application. The full catalog is too large for a conversation.
+func (api *UnifierAPI) handleUseCaseSummary(e *httpx.Event) error {
+	return serveUseCaseCatalog(e, func(catalog stackkitrelease.UseCaseCatalog, delivery specv2.CatalogDelivery) map[string]any {
+		return stackkitrelease.UseCaseSummaryPayload(catalog, delivery.Goals, delivery.Known)
+	})
+}
+
+func serveUseCaseCatalog(e *httpx.Event, project func(stackkitrelease.UseCaseCatalog, specv2.CatalogDelivery) map[string]any) error {
 	ownerID, err := requireUnifierAuth(e)
 	if err != nil {
 		return err
@@ -125,6 +142,5 @@ func (api *UnifierAPI) handleUseCaseCatalog(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal,
 			"StackKits delivery compatibility could not be read", deliverErr.Error())
 	}
-	return httpx.Success(e, http.StatusOK,
-		stackkitrelease.CreationCatalogPayload(catalog, delivery.Goals, delivery.Known, delivery.Statuses))
+	return httpx.Success(e, http.StatusOK, project(catalog, delivery))
 }

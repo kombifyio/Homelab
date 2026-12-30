@@ -260,6 +260,9 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 			if (stale && verdict == pendingJobOver) || emptyUnstarted {
 				o.endStalePendingJob(ctx, tenantID, row)
 			}
+			if verdict == pendingJobRolledBack {
+				o.endRolledBackExtensionJob(ctx, tenantID, row)
+			}
 			continue
 		}
 		if !automatic {
@@ -329,6 +332,8 @@ const (
 	// pendingJobOver: no later pass can run the row either. Its credential was
 	// never stored, it has no payload, or a later job took its place.
 	pendingJobOver
+	// pendingJobRolledBack: the extension it belongs to was rolled back.
+	pendingJobRolledBack
 )
 
 // pendingJobRunnable reports whether the durable row is enough to run the job
@@ -351,6 +356,13 @@ func (o *Orchestrator) pendingJobRunnable(ctx context.Context, tenantID string, 
 		// the setup from the home, never from the payload.
 		return row, pendingJobRuns
 	}
+	rolledBack, err := o.extensionRolledBackBeforeStart(ctx, tenantID, row)
+	if err != nil {
+		return refuse(pendingJobLater, "extension_rollback_unknown", err)
+	}
+	if rolledBack {
+		return refuse(pendingJobRolledBack, "extension_rolled_back", nil)
+	}
 	hydrated, err := o.hydratePendingOriginalRestore(ctx, row)
 	if err != nil {
 		return refuse(pendingJobLater, "original_restore_proof_unavailable", err)
@@ -365,6 +377,11 @@ func (o *Orchestrator) pendingJobRunnable(ctx context.Context, tenantID string, 
 	}
 	if len(row.Payload) == 0 {
 		return refuse(pendingJobOver, "no_payload", nil)
+	}
+	if jobs.JobType(strings.TrimSpace(row.Type)) == jobs.JobTypeDestroy {
+		if _, classified := row.Payload[jobs.ManagedRuntimeDecommissionRequiredField].(bool); !classified {
+			return refuse(pendingJobOver, "destroy_unclassified", nil)
+		}
 	}
 	if !interruptedJob(row) {
 		// An interrupted retry was bound to its source when it started.
@@ -415,6 +432,7 @@ func (o *Orchestrator) requeuePendingJob(ctx context.Context, tenantID string, r
 		StartedAt:   row.StartedAt,
 		Interrupted: row.StartedAt != nil,
 		Restart:     jobRestartFromResult(row.Result),
+		Recorded:    row.CreatedAt,
 		MaxAttempts: pendingJobMaxAttempts(jobType),
 	}
 	if automatic {
@@ -514,6 +532,10 @@ func (o *Orchestrator) hydratePendingOriginalRestore(ctx context.Context, row co
 		RestoreResultID: stringFromAny(row.Payload["restore_result_id"]), ActivationOperationID: operationID,
 		RestorePlanHash: stringFromAny(admission["plan_hash"]),
 	}
+	if req.RestoreResultID == "" {
+		// Restoring a server stages its own copy, which only the admission names.
+		req.RestoreResultID = stringFromAny(admission["restore_result_id"])
+	}
 	stack, err := o.findStackForJob(ctx, req.StackID, ProvisionStackOptions{RequestContext: ctx, TenantID: req.TenantID, OwnerID: req.OwnerID})
 	if err != nil || stack == nil || stack.tenantID != req.TenantID || stack.ownerID != req.OwnerID || stack.stackKitInstanceID == "" || stack.stackKitInstanceID != req.StackKitInstanceID {
 		return row, ErrStackKitLifecycleUnavailable
@@ -544,7 +566,9 @@ func (o *Orchestrator) hydratePendingOriginalRestore(ctx context.Context, row co
 // does a later change that is finished: the home is no longer the one the older
 // job was meant for. A job that a restart interrupted has begun its work on the
 // server and gives way only to a later removal. An automatic update gives way to
-// any later job.
+// any later job. An accepted restore or extension does not give way to a job that
+// only reads or copies the home, and the jobs of one extension, one per server,
+// never replace each other.
 func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID string, row controlplane.Job) (bool, error) {
 	if strings.TrimSpace(row.StackID) == "" {
 		return false, nil
@@ -562,6 +586,7 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 	_, restoring := row.Result[jobs.RestoreActivationCheckpointResultKey]
 	keepsItsPlace := (restoring || pendingJobWaits(row)) && row.Payload["automatic_policy_authorized"] != true
 	interrupted := interruptedJob(row) && row.Payload["automatic_policy_authorized"] != true
+	requested := !interrupted && row.Payload["automatic_policy_authorized"] != true && acceptedRestoreOrExtension(row)
 	onlyReads := jobs.ChangesNothingOnHome(jobs.JobType(row.Type), row.Payload, row.Result)
 	listed := false
 	for index := range recent {
@@ -570,7 +595,7 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 			listed = true
 			continue
 		}
-		if !candidate.CreatedAt.After(row.CreatedAt) {
+		if !candidate.CreatedAt.After(row.CreatedAt) || sameWizardExtension(row, candidate) {
 			continue
 		}
 		if interrupted {
@@ -579,8 +604,15 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 			}
 			continue
 		}
-		if !keepsItsPlace || replacesHomeSetup(candidate) {
+		if replacesHomeSetup(candidate) || (!keepsItsPlace && !requested) {
 			return true, nil
+		}
+		if !keepsItsPlace {
+			changes, err := o.jobChangesHome(ctx, tenantID, candidate)
+			if err != nil || changes {
+				return changes, err
+			}
+			continue
 		}
 		if onlyReads {
 			continue
@@ -592,7 +624,82 @@ func (o *Orchestrator) pendingJobIsSuperseded(ctx context.Context, tenantID stri
 	}
 	// So much happened since that the page no longer reaches back to the row: a
 	// later change may be behind it, so a change does not run.
-	return keepsItsPlace && !onlyReads && !listed && len(recent) >= pendingJobPage, nil
+	return (keepsItsPlace || requested) && !onlyReads && !listed && len(recent) >= pendingJobPage, nil
+}
+
+// acceptedRestoreOrExtension reports a job the owner's request put on the home:
+// the activation of a restore, or one server's part of an extension.
+func acceptedRestoreOrExtension(row controlplane.Job) bool {
+	if jobs.JobType(row.Type) != jobs.JobTypeStackKitLifecycle {
+		return false
+	}
+	_, extension := row.Result[jobs.WizardExtendReceiptKey].(map[string]any)
+	return extension || strings.EqualFold(strings.TrimSpace(stringFromAny(row.Payload["operation"])), jobs.StackKitLifecycleBackupRestoreActivate)
+}
+
+// sameWizardExtension reports two parts of one accepted extension. A Modern
+// change writes its receipt under the same key, but it is one deploy job, and
+// its retry does replace it.
+func sameWizardExtension(a, b controlplane.Job) bool {
+	if jobs.JobType(a.Type) != jobs.JobTypeStackKitLifecycle || jobs.JobType(b.Type) != jobs.JobTypeStackKitLifecycle {
+		return false
+	}
+	left, _ := a.Result[jobs.WizardExtendReceiptKey].(map[string]any)
+	right, _ := b.Result[jobs.WizardExtendReceiptKey].(map[string]any)
+	for _, key := range []string{"run_id", "request_digest", "candidate_digest", "release_version", "archive_sha256", "group_job_ids", "tenant_id", "owner_id", "stack_id"} {
+		if value := stringFromAny(left[key]); value == "" || value != stringFromAny(right[key]) {
+			return false
+		}
+	}
+	group := splitWizardExtendGroupIDs(stringFromAny(left["group_job_ids"]))
+	return slices.Contains(group, a.ID) && slices.Contains(group, b.ID)
+}
+
+// extensionRolledBackBeforeStart is the recovery pass's side of
+// confirmWizardExtendNotRolledBackAfterReserve: a process that ended between the
+// reservation and that check left a row nobody has checked. The row is durable
+// before the fence is read, so a rollback that lands later sees the row and
+// keeps the setup. A started job had passed the check. The retry of a Modern
+// change is not its first job and finishes the change on purpose.
+func (o *Orchestrator) extensionRolledBackBeforeStart(ctx context.Context, tenantID string, row controlplane.Job) (bool, error) {
+	receipt, _ := row.Result[jobs.WizardExtendReceiptKey].(map[string]any)
+	if receipt == nil || row.StartedAt != nil {
+		return false, nil
+	}
+	if jobs.JobType(row.Type) != jobs.JobTypeStackKitLifecycle && stringFromAny(receipt["group_job_ids"]) != row.ID {
+		return false, nil
+	}
+	store := o.effectiveStackStore()
+	if store == nil {
+		return false, ErrStackKitLifecycleUnavailable
+	}
+	stack, err := store.GetStack(ctx, tenantID, row.StackID)
+	if err != nil {
+		return false, err
+	}
+	return jobs.IsWizardExtendRunRolledBack(stack.Config, stringFromAny(receipt["run_id"])), nil
+}
+
+// endRolledBackExtensionJob ends the job as the interrupted check would have,
+// and lets the extension's group settle the saved setup.
+func (o *Orchestrator) endRolledBackExtensionJob(ctx context.Context, tenantID string, row controlplane.Job) {
+	err := o.jobStore.ClaimPendingJob(ctx, pendingJobClaim(tenantID, row))
+	if errors.Is(err, controlplane.ErrConflict) {
+		return
+	}
+	if err == nil {
+		job := jobs.JobSnapshot{ID: row.ID, Type: jobs.JobType(row.Type), TargetType: targetTypeStack, TargetID: row.StackID, Payload: row.Payload, Result: row.Result}
+		job, err = o.retireRolledBackExtensionJob(ctx, tenantID, job, "wizard extension run was already rolled back")
+		if err == nil {
+			err = o.jobStore.ReleaseInterruptedStack(ctx, tenantID, row.StackID, row.ID)
+		}
+		if err == nil {
+			err = o.reconcileWizardExtendOutcome(ctx, job)
+		}
+	}
+	if err != nil {
+		o.log.Warn("rolled_back_extension_job_not_settled", "job_id", row.ID, "stack_id", row.StackID, "error", err)
+	}
 }
 
 func replacesHomeSetup(job controlplane.Job) bool {
@@ -604,12 +711,17 @@ func replacesHomeSetup(job controlplane.Job) bool {
 	}
 }
 
-// finishedHomeChange reports a completed job that changed the home. The list of
-// a stack's jobs leaves the operation out, so a lifecycle job is read in full.
+// finishedHomeChange reports a completed job that changed the home.
 func (o *Orchestrator) finishedHomeChange(ctx context.Context, tenantID string, job controlplane.Job) (bool, error) {
 	if !strings.EqualFold(strings.TrimSpace(job.State), string(jobs.JobStateCompleted)) {
 		return false, nil
 	}
+	return o.jobChangesHome(ctx, tenantID, job)
+}
+
+// jobChangesHome reads a lifecycle job in full: the list of a stack's jobs leaves
+// the operation out.
+func (o *Orchestrator) jobChangesHome(ctx context.Context, tenantID string, job controlplane.Job) (bool, error) {
 	if jobs.JobType(job.Type) == jobs.JobTypeStackKitLifecycle {
 		full, err := o.jobWithPayload(ctx, tenantID, job.ID)
 		if err != nil {
@@ -617,6 +729,6 @@ func (o *Orchestrator) finishedHomeChange(ctx context.Context, tenantID string, 
 		}
 		job = *full
 	}
-	// Without the result: it says what is left to do, and this job is done.
+	// Without the result: it says what is left to do, not what the job does.
 	return !jobs.ChangesNothingOnHome(jobs.JobType(job.Type), job.Payload, nil), nil
 }

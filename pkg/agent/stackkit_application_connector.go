@@ -73,6 +73,9 @@ func stackKitHomeGraphArgs(release stackkitrelease.Release, workDir string, c *a
 	if err = catalog.Dispatchable(stackkitcommand.HomeGraphSyncOperationName); err != nil {
 		return nil, nil, err
 	}
+	if stackkitcommand.HomeGraphSyncNeedsAreaRemoval(c.HomeGraphSyncRequest) && !stackkitcommand.SupportsHomeGraphAreaRemoval(catalog) {
+		return nil, nil, fmt.Errorf("home graph removal references require support in the installed catalog")
+	}
 	dir := filepath.Join(workDir, ".stackkit")
 	if err = os.MkdirAll(dir, 0750); err != nil {
 		return nil, nil, err
@@ -96,44 +99,6 @@ func stackKitHomeGraphArgs(release stackkitrelease.Release, workDir string, c *a
 		"connectorRequestFile": relativeStackKitPath(workDir, connectorPath),
 		"operationId":          c.ApplicationOperationId,
 		"homeGraphFile":        relativeStackKitPath(workDir, graphPath),
-	})
-	if err != nil {
-		removeStackKitTempFiles(files)
-		return nil, nil, err
-	}
-	return argv, files, nil
-}
-
-// stackKitHomeGraphLoxoneImportArgs renders catalog operation
-// application.home-graph.loxone-import. The graph is a private workspace file
-// the executor removes after the command. The Miniserver credential is the
-// node's own workspace file the catalog argv names; it never travels.
-func stackKitHomeGraphLoxoneImportArgs(release stackkitrelease.Release, workDir string, c *agentpb.StackKitCommand) ([]string, []string, error) {
-	if err := stackkitcommand.ValidateCommand(c); err != nil {
-		return nil, nil, err
-	}
-	catalog, err := release.AdvancedOperations()
-	if err != nil {
-		return nil, nil, err
-	}
-	if err = catalog.Dispatchable(stackkitcommand.HomeGraphLoxoneImportOperationName); err != nil {
-		return nil, nil, err
-	}
-	dir := filepath.Join(workDir, ".stackkit")
-	if err = os.MkdirAll(dir, 0750); err != nil {
-		return nil, nil, err
-	}
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, fmt.Errorf("home graph metadata directory is not confined to its workspace")
-	}
-	graphPath, err := writeStackKitPrivateFile(workDir, ".homelab-home-graph-*.json", c.HomeGraphDocument)
-	if err != nil {
-		return nil, nil, err
-	}
-	files := []string{graphPath}
-	argv, err := catalog.RenderArgv(stackkitcommand.HomeGraphLoxoneImportOperationName, map[string]string{
-		"homeGraphDocumentFile": relativeStackKitPath(workDir, graphPath),
 	})
 	if err != nil {
 		removeStackKitTempFiles(files)

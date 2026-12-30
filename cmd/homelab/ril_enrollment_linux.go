@@ -102,6 +102,7 @@ func installHostedRILBootstrap(ctx context.Context, server, enrollmentPath strin
 	if err = privatefs.Replace(etc, "ril-hosted-enrollment", []byte("kombify.ril-hosted-enrollment.v1\n"), 0o600); err != nil {
 		return err
 	}
+	_ = clearRILBootstrapBackoff(defaultRILBootstrapStateDir)
 	// A Guard paired with a local control plane before has stopped this timer.
 	if err := setRILKeysTimer(ctx, "enable"); err != nil {
 		slog.Warn("ril_keys_timer_not_started", "error", err.Error())
@@ -158,9 +159,11 @@ func clearHostedRILBootstrap() error {
 			return err
 		}
 		defer root.Close()
+		_ = root.Remove(rilBootstrapBackoffFile)
 		return nodeproof.PinLocalIdentity(root, nodeproof.Identity{})
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	_ = clearRILBootstrapBackoff(defaultRILBootstrapStateDir)
 	return nil
 }

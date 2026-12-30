@@ -2,7 +2,9 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,64 +58,25 @@ func (s *Scanner) ScanPassive(ctx context.Context, req *ScanRequest, onProgress 
 	for _, h := range hosts {
 		seenIPs[h] = true
 	}
-	mdnsEvents := make(chan passiveMDNSEvent, 128)
+	var mdnsEvents <-chan passiveMDNSEvent
+	var mdnsErrors <-chan error
 	var mdnsCancel context.CancelFunc
 	if req.Mdns {
-		mdnsCtx, cancel := context.WithCancel(ctx)
-		mdnsCancel = cancel
-		go func() {
-			err := ListenMDNS(mdnsCtx, func(e *zeroconf.ServiceEntry) {
-				if e == nil {
-					return
-				}
-				for _, ip := range e.AddrIPv4 {
-					select {
-					case <-mdnsCtx.Done():
-						return
-					default:
-					}
-					select {
-					case mdnsEvents <- passiveMDNSEvent{ip: ip.String(), hostname: e.Instance}:
-					default:
-						// drop if caller is behind
-					}
-				}
-			})
-			if err != nil {
-				resultMu.Lock()
-				result.Errors = append(result.Errors, "mdns: "+err.Error())
-				resultMu.Unlock()
-				emitProgress()
-			}
-		}()
-		defer func() {
-			if mdnsCancel != nil {
-				mdnsCancel()
-			}
-		}()
+		mdnsEvents, mdnsErrors, mdnsCancel = startPassiveMDNSListener(ctx)
+		defer mdnsCancel()
 	}
 
 	concurrency, timeout := s.passiveScanLimits(req, result, &resultMu)
-	deviceChan, probeErr := s.startPassiveHostProbes(ctx, hosts, excludeSet, concurrency, timeout, result)
+	deviceChan, probeErr := s.startPassiveHostProbes(ctx, hosts, excludeSet, concurrency, timeout)
 	if probeErr != nil {
+		markPassiveScanCancelled(result, &resultMu)
 		return result, probeErr
 	}
-	if collectErr := collectPassiveScanResults(ctx, req.Mdns, result, &resultMu, emitProgress, deviceChan, mdnsEvents, mdnsCancel, excludeSet, seenIPs); collectErr != nil {
+	if collectErr := collectPassiveScanResults(ctx, result, &resultMu, emitProgress, deviceChan, mdnsEvents, mdnsErrors, mdnsCancel, excludeSet, seenIPs); collectErr != nil {
 		return result, collectErr
 	}
 
-	// ARP enrichment: try to fill missing MAC addresses from OS ARP cache
-	if arpCache, err := GetARPCache(); err == nil {
-		for i := range result.Devices {
-			if result.Devices[i].MAC == "" {
-				if mac, ok := arpCache[result.Devices[i].IP]; ok {
-					result.Devices[i].MAC = mac
-					result.Devices[i].DeviceID = GenerateDeviceID(mac, result.Devices[i].IP)
-				}
-			}
-		}
-		emitProgress()
-	}
+	enrichPassiveResultsFromARP(result, &resultMu, emitProgress)
 
 	now := time.Now()
 	resultMu.Lock()
@@ -126,13 +89,69 @@ func (s *Scanner) ScanPassive(ctx context.Context, req *ScanRequest, onProgress 
 	return result, nil
 }
 
+// Resolver setup can outlive cancellation. The listener only sends events
+// and errors, so the scan can return without waiting for it or risking late
+// changes to the result or progress callbacks.
+func startPassiveMDNSListener(ctx context.Context) (<-chan passiveMDNSEvent, <-chan error, context.CancelFunc) {
+	mdnsCtx, cancel := context.WithCancel(ctx)
+	events := make(chan passiveMDNSEvent, 128)
+	// ListenMDNS reports at most one error, even if the event buffer is full.
+	errs := make(chan error, 1)
+	go func() {
+		err := ListenMDNS(mdnsCtx, func(entry *zeroconf.ServiceEntry) {
+			forwardPassiveMDNSEntry(mdnsCtx, entry, events)
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			errs <- err
+		}
+	}()
+	return events, errs, cancel
+}
+
+func forwardPassiveMDNSEntry(ctx context.Context, entry *zeroconf.ServiceEntry, events chan<- passiveMDNSEvent) {
+	if entry == nil {
+		return
+	}
+	for _, ip := range entry.AddrIPv4 {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		select {
+		case events <- passiveMDNSEvent{ip: ip.String(), hostname: entry.Instance}:
+		default:
+			// drop if caller is behind
+		}
+	}
+}
+
+// enrichPassiveResultsFromARP fills missing MAC addresses from the OS ARP cache.
+func enrichPassiveResultsFromARP(result *ScanResult, resultMu *sync.Mutex, emitProgress func()) {
+	arpCache, err := GetARPCache()
+	if err != nil {
+		return
+	}
+	resultMu.Lock()
+	for i := range result.Devices {
+		if result.Devices[i].MAC != "" {
+			continue
+		}
+		if mac, ok := arpCache[result.Devices[i].IP]; ok {
+			result.Devices[i].MAC = mac
+			result.Devices[i].DeviceID = GenerateDeviceID(mac, result.Devices[i].IP)
+		}
+	}
+	resultMu.Unlock()
+	emitProgress()
+}
+
 func (s *Scanner) resolvePassiveScanHosts(req *ScanRequest, result *ScanResult, resultMu *sync.Mutex) ([]string, error) {
 	subnet := req.Subnet
 	if subnet == "" {
 		subnets, err := s.GetLocalSubnets()
 		if err != nil {
-			result.Status = ScanStatusFailed
-			result.Errors = append(result.Errors, err.Error())
+			markPassiveScanFailed(result, resultMu, err)
 			return nil, err
 		}
 		if len(subnets) > 0 {
@@ -140,11 +159,13 @@ func (s *Scanner) resolvePassiveScanHosts(req *ScanRequest, result *ScanResult, 
 		}
 	}
 	if subnet == "" {
-		result.Status = ScanStatusFailed
-		result.Errors = append(result.Errors, "no subnet to scan")
-		return nil, fmt.Errorf("no subnet to scan")
+		err := errors.New("no subnet to scan")
+		markPassiveScanFailed(result, resultMu, err)
+		return nil, err
 	}
+	resultMu.Lock()
 	result.Subnet = subnet
+	resultMu.Unlock()
 	hosts, err := s.passiveScanSubnetHosts(req, subnet, result, resultMu)
 	if err != nil {
 		return nil, err
@@ -180,12 +201,12 @@ func (s *Scanner) passiveScanSubnetHosts(req *ScanRequest, subnet string, result
 	}
 	if len(req.TargetIPs) > 0 {
 		if len(req.TargetIPs) <= limit {
-			return req.TargetIPs, nil
+			return slices.Clone(req.TargetIPs), nil
 		}
 		resultMu.Lock()
 		result.Errors = append(result.Errors, fmt.Sprintf("target_ips truncated: %d -> %d", len(req.TargetIPs), limit))
 		resultMu.Unlock()
-		return req.TargetIPs[:limit], nil
+		return slices.Clone(req.TargetIPs[:limit]), nil
 	}
 	total, err := estimateIPv4HostCount(subnet)
 	if err != nil {
@@ -296,7 +317,6 @@ func (s *Scanner) startPassiveHostProbes(
 	excluded map[string]bool,
 	concurrency int,
 	timeout time.Duration,
-	result *ScanResult,
 ) (<-chan *DiscoveredDevice, error) {
 	var wg sync.WaitGroup
 	devices := make(chan *DiscoveredDevice, len(hosts))
@@ -305,17 +325,18 @@ func (s *Scanner) startPassiveHostProbes(
 		if excluded[host] {
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			result.Status = ScanStatusCancelled
-			return nil, ctx.Err()
-		default:
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		wg.Add(1)
 		go func(ip string) {
 			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
+			select {
+			case semaphore <- struct{}{}:
+				defer func() { <-semaphore }()
+			case <-ctx.Done():
+				return
+			}
 			if device := s.probeHost(ctx, ip, timeout); device != nil {
 				devices <- device
 			}
@@ -328,24 +349,25 @@ func (s *Scanner) startPassiveHostProbes(
 	return devices, nil
 }
 
+func markPassiveScanCancelled(result *ScanResult, resultMu *sync.Mutex) {
+	resultMu.Lock()
+	result.Status = ScanStatusCancelled
+	resultMu.Unlock()
+}
+
 func collectPassiveScanResults(
 	ctx context.Context,
-	mdnsEnabled bool,
 	result *ScanResult,
 	resultMu *sync.Mutex,
 	emitProgress func(),
-	devices <-chan *DiscoveredDevice,
-	mdnsEvents <-chan passiveMDNSEvent,
+	hostCh <-chan *DiscoveredDevice,
+	mdnsCh <-chan passiveMDNSEvent,
+	mdnsErrors <-chan error,
 	mdnsCancel context.CancelFunc,
 	excluded map[string]bool,
 	seenIPs map[string]bool,
 ) error {
-	hostCh := devices
-	mdnsCh := (<-chan passiveMDNSEvent)(nil)
-	if mdnsEnabled {
-		mdnsCh = mdnsEvents
-	}
-	var mdnsDrainTimer *time.Timer
+	var mdnsDrain <-chan time.Time
 	mdnsAdded := 0
 	const mdnsMax = 512
 	for hostCh != nil || mdnsCh != nil {
@@ -355,40 +377,45 @@ func collectPassiveScanResults(
 				hostCh = nil
 				if mdnsCancel != nil {
 					mdnsCancel()
-					mdnsCancel = nil
-					mdnsDrainTimer = time.NewTimer(250 * time.Millisecond)
+					mdnsDrain = time.After(250 * time.Millisecond)
 				}
 				continue
 			}
 			appendPassiveProbeResult(result, resultMu, *device)
 			emitProgress()
 		case event := <-mdnsCh:
-			admitted, err := fulllocal.AdmitIP(event.ip)
-			if err != nil {
-				continue
-			}
-			event.ip = admitted
-			if mdnsAdded >= mdnsMax || event.ip == "" || excluded[event.ip] || seenIPs[event.ip] {
+			event, ok := admitPassiveMDNSEvent(event, excluded, seenIPs)
+			if !ok || mdnsAdded >= mdnsMax {
 				continue
 			}
 			seenIPs[event.ip] = true
 			mdnsAdded++
 			appendPassiveMDNSResult(result, resultMu, event)
 			emitProgress()
-		case <-ctx.Done():
+		case err := <-mdnsErrors:
 			resultMu.Lock()
-			result.Status = ScanStatusCancelled
+			result.Errors = append(result.Errors, "mdns: "+err.Error())
 			resultMu.Unlock()
+			emitProgress()
+		case <-ctx.Done():
+			markPassiveScanCancelled(result, resultMu)
 			return ctx.Err()
-		case <-passiveMDNSDrainChannel(mdnsDrainTimer):
-			if mdnsDrainTimer != nil {
-				mdnsDrainTimer.Stop()
-				mdnsDrainTimer = nil
-			}
+		case <-mdnsDrain:
 			mdnsCh = nil
 		}
 	}
 	return nil
+}
+
+// admitPassiveMDNSEvent returns the event with its admitted address, and false
+// when the address is refused, empty, excluded or already known.
+func admitPassiveMDNSEvent(event passiveMDNSEvent, excluded, seenIPs map[string]bool) (passiveMDNSEvent, bool) {
+	admitted, err := fulllocal.AdmitIP(event.ip)
+	if err != nil {
+		return event, false
+	}
+	event.ip = admitted
+	return event, admitted != "" && !excluded[admitted] && !seenIPs[admitted]
 }
 
 func appendPassiveProbeResult(result *ScanResult, resultMu *sync.Mutex, device DiscoveredDevice) {
@@ -419,11 +446,4 @@ func appendPassiveMDNSResult(result *ScanResult, resultMu *sync.Mutex, event pas
 		result.Progress = (result.ScannedHosts * 100) / result.TotalHosts
 	}
 	resultMu.Unlock()
-}
-
-func passiveMDNSDrainChannel(timer *time.Timer) <-chan time.Time {
-	if timer == nil {
-		return nil
-	}
-	return timer.C
 }

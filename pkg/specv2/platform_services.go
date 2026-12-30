@@ -13,6 +13,24 @@ import (
 // Match StackKits' special-use identity names and the single-label managed zone.
 var reservedReachDomain = regexp.MustCompile(`(^|\.)(localhost|local|internal|arpa|test|invalid|example|home|lan|kombify\.me)$`)
 
+// AdmitProfileExpansions checks new requests against the catalog the Wizard
+// serves. Deferred wishes never add executable goals. Already admitted wishes
+// remain readable across pin changes, even if a profile is later retired.
+func (intent *WizardIntent) AdmitProfileExpansions(catalog stackkitrelease.UseCaseCatalog) error {
+	for _, expansion := range intent.ProfileExpansions {
+		profile, ok := catalog.FindBlueprintProfile(expansion.Profile)
+		if !ok {
+			return fmt.Errorf("specv2: unreleased expansion profile %q", expansion.Profile)
+		}
+		for _, goal := range expansion.DeferredGoals {
+			if !slices.Contains(profile.AllowedExpansion, goal) {
+				return fmt.Errorf("specv2: invalid deferred goal %q for %s", goal, expansion.Profile)
+			}
+		}
+	}
+	return nil
+}
+
 // BindPlatformWorkloads makes selected workloads visible to the existing
 // capacity, Wiki admission and lifecycle checks before any run is accepted.
 func (intent *WizardIntent) BindPlatformWorkloads(catalog stackkitrelease.UseCaseCatalog) error {

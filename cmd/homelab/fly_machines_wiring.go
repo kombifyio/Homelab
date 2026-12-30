@@ -46,10 +46,6 @@ func configureFlyMachines(router *httpx.Router, deps routeDeps) (*providercontro
 	if json.Unmarshal([]byte(os.Getenv("HOMELAB_FLY_MACHINES_TENANT_APPS")), &tenants) != nil || len(tenants) == 0 {
 		return nil, &providercontrol.FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
 	}
-	var apps map[string]providercontrol.FlyMachinesApplication
-	if json.Unmarshal([]byte(os.Getenv("HOMELAB_FLY_MACHINES_APPS")), &apps) != nil {
-		return nil, &providercontrol.FlyMachinesReadinessError{Code: "fly_catalog_invalid"}
-	}
 	r2Store, err := flyMachinesR2FromEnv()
 	if err != nil {
 		return nil, err
@@ -84,7 +80,6 @@ func configureFlyMachines(router *httpx.Router, deps routeDeps) (*providercontro
 		Database: deps.v2.db.DB,
 		Region:   region,
 		Tenants:  tenants,
-		Apps:     apps,
 		R2:       r2Store,
 		Admit:    admission,
 	})
@@ -92,7 +87,7 @@ func configureFlyMachines(router *httpx.Router, deps routeDeps) (*providercontro
 		return nil, err
 	}
 	routes.RegisterFlyMachinesRoutes(router, deps.log, control.Execute)
-	deps.governedDecommission.bindApps("fly", control.RemoveForErasure)
+	deps.governedDecommission.bindApps("fly", control.RemoveForDataSubject)
 	return control, nil
 }
 

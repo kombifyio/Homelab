@@ -1,17 +1,20 @@
 <script lang="ts">
   /**
    * Product sidebar: package SidebarNav chrome plus Homelab header and the
-   * shared UserMenu in the foot.
+   * shared UserMenu in the foot. While the person edits the navigation, the
+   * edit mode stands in the rail's place.
    */
   import { page } from "$app/state";
   import {
     CONTENT_PANE_ID,
     START_PAGE_HREF,
     isStartPage,
-    sidebarNavGroups,
   } from "#lib/navigation.js";
+  import { railSections } from "#lib/rail/places.js";
+  import { accountNavigation } from "#lib/stores/accountNavigation.svelte.js";
   import { toPackageNavGroups } from "./nav-items.js";
   import { features } from "#lib/stores/features.js";
+  import NavigationEditor from "./NavigationEditor.svelte";
   import UserMenu from "./UserMenu.svelte";
   import HomelabBrandLogo from "#lib/components/HomelabBrandLogo.svelte";
   import GettingStartedPanel from "#lib/components/onboarding/GettingStartedPanel.svelte";
@@ -70,9 +73,12 @@
   const packageGroups = $derived.by<NavGroup[]>(() => {
     void $features;
     return toPackageNavGroups(
-      sidebarNavGroups,
-      (feature) => features.isEnabled(feature),
-      phone,
+      railSections(
+        accountNavigation.current.navigation,
+        features.isEnabled,
+        phone,
+      ),
+      collapsed,
     );
   });
 
@@ -95,78 +101,82 @@
   }
 </script>
 
-<PackageSidebarNav
-  groups={packageGroups}
-  {currentPath}
-  {collapsed}
-  {onCollapsedChange}
-  {width}
-  {onResize}
-  {onNavigate}
-  {minWidth}
-  {maxWidth}
-  isStartPage={onStartPage}
-  resizeControls={CONTENT_PANE_ID}
-  collapseLabel={tr("ui.layout.collapseSidebar")}
-  expandLabel={tr("ui.layout.expandSidebar")}
-  resizeLabel={tr("ui.layout.resizeSidebar")}
-  collapsedValueLabel={tr("ui.layout.sidebarCollapsed")}
-  class={className}
->
-  {#snippet header(rail)}
-    <!-- The Companion control sits beside the brand, or under it in a folded
+{#if accountNavigation.editing}
+  <NavigationEditor {phone} {width} />
+{:else}
+  <PackageSidebarNav
+    groups={packageGroups}
+    {currentPath}
+    {collapsed}
+    {onCollapsedChange}
+    {width}
+    {onResize}
+    {onNavigate}
+    {minWidth}
+    {maxWidth}
+    isStartPage={onStartPage}
+    resizeControls={CONTENT_PANE_ID}
+    collapseLabel={tr("ui.layout.collapseSidebar")}
+    expandLabel={tr("ui.layout.expandSidebar")}
+    resizeLabel={tr("ui.layout.resizeSidebar")}
+    collapsedValueLabel={tr("ui.layout.sidebarCollapsed")}
+    class={className}
+  >
+    {#snippet header(rail)}
+      <!-- The Companion control sits beside the brand, or under it in a folded
          rail. A phone has it in the top bar instead. Only the desktop client
          (its WebView bridge) shows it; the web app has no PC Companion. The
          homelab's name heads the start page, not the rail. -->
-    <div
-      class="flex {rail.collapsed
-        ? 'flex-col items-center gap-2'
-        : 'items-center gap-2'}"
-    >
-      <a
-        href={START_PAGE_HREF}
-        class="flex h-11 min-w-0 items-center {rail.collapsed
-          ? 'w-full justify-center'
-          : 'flex-1 gap-3'}"
-        onclick={(event) => expandFromBrand(event, rail)}
+      <div
+        class="flex {rail.collapsed
+          ? 'flex-col items-center gap-2'
+          : 'items-center gap-2'}"
       >
-        {#if rail.collapsed}
-          <HomelabBrandLogo
-            collapsed
-            class="h-10 w-10 shrink-0 object-contain"
-          />
-        {:else}
-          <HomelabBrandLogo
-            sizes="214px"
-            class="h-10 w-auto max-w-full object-contain object-left"
-          />
+        <a
+          href={START_PAGE_HREF}
+          class="flex h-11 min-w-0 items-center {rail.collapsed
+            ? 'w-full justify-center'
+            : 'flex-1 gap-3'}"
+          onclick={(event) => expandFromBrand(event, rail)}
+        >
+          {#if rail.collapsed}
+            <HomelabBrandLogo
+              collapsed
+              class="h-10 w-10 shrink-0 object-contain"
+            />
+          {:else}
+            <HomelabBrandLogo
+              sizes="214px"
+              class="h-10 w-auto max-w-full object-contain object-left"
+            />
+          {/if}
+        </a>
+        {#if !phone && desktopClient}
+          <CompanionHeaderControl align="start" />
         {/if}
-      </a>
-      {#if !phone && desktopClient}
-        <CompanionHeaderControl align="start" />
-      {/if}
-    </div>
-  {/snippet}
+      </div>
+    {/snippet}
 
-  {#snippet onboarding(railCollapsed: boolean)}
-    <!-- Phase two, and its only surface: progress lives where the user
+    {#snippet onboarding(railCollapsed: boolean)}
+      <!-- Phase two, and its only surface: progress lives where the user
          already looks. It is deliberately NOT also in the page content. -->
-    <GettingStartedPanel collapsed={railCollapsed} />
-  {/snippet}
+      <GettingStartedPanel collapsed={railCollapsed} />
+    {/snippet}
 
-  {#snippet notifications(railCollapsed: boolean)}
-    <NotificationBell
-      apiBase="/api/v1/notifications"
-      variant="rail"
-      label={railCollapsed ? undefined : tr("nav.notifications")}
-      centerHref="/notifications"
-      settingsHref="/settings?tab=notifications"
-      locale={getLocale()}
-      {...ownerChannelOptions()}
-    />
-  {/snippet}
+    {#snippet notifications(railCollapsed: boolean)}
+      <NotificationBell
+        apiBase="/api/v1/notifications"
+        variant="rail"
+        label={railCollapsed ? undefined : tr("nav.notifications")}
+        centerHref="/notifications"
+        settingsHref="/settings?tab=notifications"
+        locale={getLocale()}
+        {...ownerChannelOptions()}
+      />
+    {/snippet}
 
-  {#snippet footer()}
-    <UserMenu placement={collapsed ? "right" : "up"} compact={collapsed} />
-  {/snippet}
-</PackageSidebarNav>
+    {#snippet footer()}
+      <UserMenu placement={collapsed ? "right" : "up"} compact={collapsed} />
+    {/snippet}
+  </PackageSidebarNav>
+{/if}

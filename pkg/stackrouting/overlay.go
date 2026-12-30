@@ -14,14 +14,20 @@ import (
 
 // MetadataKeyAdditionalDomains carries the ordered list of custom domains
 // served beside the homelab's primary address through v1 handoffs into
-// Architecture v2 projection derivation.
-const MetadataKeyAdditionalDomains = "routing_additional_domains"
+// Architecture v2 projection derivation. MetadataKeyRemovedAdditionalDomains
+// carries domains explicitly detached so reconciliation strips only those
+// domains from routes.*.addresses while preserving unrelated node-local entries.
+const (
+	MetadataKeyAdditionalDomains        = "routing_additional_domains"
+	MetadataKeyRemovedAdditionalDomains = "routing_removed_additional_domains"
+)
 
 // ApplyToKombination applies desired routing after immutable intent loading.
 // For a custom primary domain it removes stale kombify.me allocation metadata
 // so StackKits cannot select a conflicting address mode; when the primary
 // address stays on a managed kombify.me install zone and custom domains are
-// added beside it (D-2026-12-16-07), existing kombify.me metadata stays intact.
+// added or removed beside it (D-2026-12-16-07), existing kombify.me metadata
+// stays intact.
 func ApplyToKombination(spec *core.KombinationSpec, state *DesiredState) error {
 	if spec == nil || state == nil {
 		return nil
@@ -33,17 +39,31 @@ func ApplyToKombination(spec *core.KombinationSpec, state *DesiredState) error {
 		spec.Metadata = map[string]string{}
 	}
 	additional := state.AdditionalDomainNames()
-	if (state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && len(additional) > 0 {
-		// Adding custom domains beside an existing managed kombify.me home keeps
-		// the home's kombify.me address mode and metadata untouched so StackKits
-		// binds or reuses its exact install zone before applying additional
-		// addresses.
+	removed := state.RemovedAdditionalDomainNames()
+	if (state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && (len(additional) > 0 || len(removed) > 0) {
+		// Adding or removing custom domains beside an existing managed kombify.me
+		// home keeps the home's kombify.me address mode and metadata untouched so
+		// StackKits binds or reuses its exact install zone before reconciling
+		// additional addresses. Because RemovedAdditionalDomains stays populated
+		// after the last additional domain is detached, this branch continues to
+		// protect kombify.me metadata on cleanup rollouts while leaving pure
+		// placeholder recovery (neither additional nor removed domains) on the
+		// general path below.
 		spec.Metadata["routing_revision"] = strconv.FormatInt(state.Revision, 10)
 		spec.Metadata["routing_server_id"] = state.ServerID
 		if state.LeaseID != "" {
 			spec.Metadata["routing_lease_id"] = state.LeaseID
 		}
-		spec.Metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
+		if len(additional) > 0 {
+			spec.Metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
+		} else {
+			delete(spec.Metadata, MetadataKeyAdditionalDomains)
+		}
+		if len(removed) > 0 {
+			spec.Metadata[MetadataKeyRemovedAdditionalDomains] = strings.Join(removed, ",")
+		} else {
+			delete(spec.Metadata, MetadataKeyRemovedAdditionalDomains)
+		}
 		return nil
 	}
 	spec.Network.Domain = state.Domain
@@ -69,6 +89,9 @@ func ApplyToKombination(spec *core.KombinationSpec, state *DesiredState) error {
 	}
 	if len(additional) > 0 {
 		spec.Metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
+	}
+	if len(removed) > 0 {
+		spec.Metadata[MetadataKeyRemovedAdditionalDomains] = strings.Join(removed, ",")
 	}
 	return nil
 }
@@ -160,14 +183,24 @@ func applyMapRoutingOverlay(values map[string]any, state *DesiredState) {
 		return
 	}
 	additional := state.AdditionalDomainNames()
-	if (state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && len(additional) > 0 {
+	removed := state.RemovedAdditionalDomainNames()
+	if (state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && (len(additional) > 0 || len(removed) > 0) {
 		metadata := mapFromAny(values["metadata"])
 		metadata["routing_revision"] = strconv.FormatInt(state.Revision, 10)
 		metadata["routing_server_id"] = state.ServerID
 		if state.LeaseID != "" {
 			metadata["routing_lease_id"] = state.LeaseID
 		}
-		metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
+		if len(additional) > 0 {
+			metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
+		} else {
+			delete(metadata, MetadataKeyAdditionalDomains)
+		}
+		if len(removed) > 0 {
+			metadata[MetadataKeyRemovedAdditionalDomains] = strings.Join(removed, ",")
+		} else {
+			delete(metadata, MetadataKeyRemovedAdditionalDomains)
+		}
 		values["metadata"] = metadata
 		return
 	}
@@ -202,6 +235,9 @@ func applyMapRoutingOverlay(values map[string]any, state *DesiredState) {
 	if len(additional) > 0 {
 		metadata[MetadataKeyAdditionalDomains] = strings.Join(additional, ",")
 	}
+	if len(removed) > 0 {
+		metadata[MetadataKeyRemovedAdditionalDomains] = strings.Join(removed, ",")
+	}
 	values["metadata"] = metadata
 }
 
@@ -209,34 +245,42 @@ func applyCanonicalV2RoutingOverlay(values map[string]any, state *DesiredState) 
 	network := mapFromAny(values["network"])
 	domain := mapFromAny(network["domain"])
 	currentBase := normalizeDomainName(anyString(domain["base"]))
-	// Adding custom domains beside a managed kombify.me home leaves the
-	// unallocated placeholder intact until StackKits address bind rewrites both
-	// network.domain.base and every route host together (platform-do1401).
-	if !((state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && len(state.AdditionalDomains) > 0 && currentBase == managedAddressParent) {
+	// Adding or removing custom domains beside a managed kombify.me home leaves
+	// the unallocated placeholder intact until StackKits address bind rewrites
+	// both network.domain.base and every route host together (platform-do1401).
+	if !((state.Domain == managedAddressParent || isManagedAddressDomain(state.Domain)) && (len(state.AdditionalDomains) > 0 || len(state.RemovedAdditionalDomains) > 0) && currentBase == managedAddressParent) {
 		domain["base"] = state.Domain
 		network["domain"] = domain
 		values["network"] = network
 	}
-	ApplyAdditionalDomainsToCanonicalV2(values, state.AdditionalDomainNames())
+	ReconcileAdditionalDomainsInCanonicalV2(values, state.AdditionalDomainNames(), state.RemovedAdditionalDomainNames())
 }
 
 // ApplyAdditionalDomainsToCanonicalV2 authors routes.*.addresses on every
 // non-sign-in, non-local route of a canonical Architecture v2 StackSpec so the
 // homelab serves each additional custom domain beside its primary address
 // without moving network.domain.base or Pocket ID (D-2026-12-16-07).
+func ApplyAdditionalDomainsToCanonicalV2(values map[string]any, additionalDomains []string) {
+	ReconcileAdditionalDomainsInCanonicalV2(values, additionalDomains, nil)
+}
+
+// ReconcileAdditionalDomainsInCanonicalV2 reconciles Homelab-managed additional
+// domains on routes.*.addresses of a canonical Architecture v2 StackSpec:
+//   - adds every active domain in additionalDomains (apex + base.<d> on Hub,
+//     <serviceRef>.<d> on application routes);
+//   - strips every non-primary address belonging to a domain in removedDomains
+//     (exact domain or *.<domain>) so lapsed/detached domains cannot break TLS
+//     or future rollouts;
+//   - preserves manually added node-local addresses whose domain is not in
+//     removedDomains;
+//   - drops the addresses field when only the single primary host remains.
 //
 // While network.domain.base is still the unallocated kombify.me placeholder
 // (before `stackkit address bind` rewrites route hosts), this function is a
 // no-op; stackkit_cli applies it immediately after address bind produces the
 // bound spec so primary addresses always match route.host.
-//
-// The Hub route ("base" / "basement-hub") serves both the apex (<domain>) and
-// base.<domain> so opening https://<domain> works and passes Cloud's apex HTTPS
-// readiness probe. Application routes serve <serviceRef>.<domain>. Sign-in
-// services ("id", "auth") and Ente Photos (fixed sibling origin set) keep their
-// single primary host.
-func ApplyAdditionalDomainsToCanonicalV2(values map[string]any, additionalDomains []string) {
-	if values == nil || len(additionalDomains) == 0 {
+func ReconcileAdditionalDomainsInCanonicalV2(values map[string]any, additionalDomains, removedDomains []string) {
+	if values == nil || (len(additionalDomains) == 0 && len(removedDomains) == 0) {
 		return
 	}
 	base := normalizeDomainName(anyString(mapFromAny(mapFromAny(values["network"])["domain"])["base"]))
@@ -263,7 +307,18 @@ func ApplyAdditionalDomainsToCanonicalV2(values map[string]any, additionalDomain
 		seenDomains[d] = struct{}{}
 		domains = append(domains, d)
 	}
-	if len(domains) == 0 {
+	removed := make([]string, 0, len(removedDomains))
+	for _, raw := range removedDomains {
+		d := normalizeDomainName(raw)
+		if d == "" || domainsOverlap(d, base) {
+			continue
+		}
+		if _, active := seenDomains[d]; active {
+			continue
+		}
+		removed = append(removed, d)
+	}
+	if len(domains) == 0 && len(removed) == 0 {
 		return
 	}
 	routes, ok := values["routes"].(map[string]any)
@@ -299,7 +354,7 @@ func ApplyAdditionalDomainsToCanonicalV2(values map[string]any, additionalDomain
 		if primaryHost == "" || strings.HasSuffix(primaryHost, ".invalid") {
 			continue
 		}
-		addresses, seen := existingRouteAddresses(route["addresses"], primaryHost)
+		addresses, seen := existingRouteAddresses(route["addresses"], primaryHost, removed)
 		for _, d := range domains {
 			var candidates []string
 			if serviceRef == "base" || serviceRef == "basement-hub" {
@@ -322,12 +377,24 @@ func ApplyAdditionalDomainsToCanonicalV2(values map[string]any, additionalDomain
 		if len(addresses) > 1 {
 			route["addresses"] = addresses
 			routes[id] = route
+		} else if _, hadAddresses := route["addresses"]; hadAddresses && len(removed) > 0 {
+			delete(route, "addresses")
+			routes[id] = route
 		}
 	}
 	values["routes"] = routes
 }
 
-func existingRouteAddresses(raw any, primaryHost string) ([]any, map[string]struct{}) {
+func hostMatchesAnyDomain(host string, domains []string) bool {
+	for _, d := range domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+func existingRouteAddresses(raw any, primaryHost string, removedDomains []string) ([]any, map[string]struct{}) {
 	addresses := []any{map[string]any{"host": primaryHost, "primary": true}}
 	seen := map[string]struct{}{primaryHost: {}}
 	list, ok := raw.([]any)
@@ -344,6 +411,9 @@ func existingRouteAddresses(raw any, primaryHost string) ([]any, map[string]stru
 			continue
 		}
 		if _, dup := seen[host]; dup {
+			continue
+		}
+		if hostMatchesAnyDomain(host, removedDomains) {
 			continue
 		}
 		seen[host] = struct{}{}

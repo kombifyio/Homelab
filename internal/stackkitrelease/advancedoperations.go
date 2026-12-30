@@ -52,6 +52,11 @@ type AdvancedOperationsCatalog struct {
 
 // AdvancedOperation is one catalog entry, reduced to what dispatch needs.
 type AdvancedOperation struct {
+	Inputs []struct {
+		Placeholder   string   `json:"placeholder"`
+		SchemaVersion string   `json:"schemaVersion"`
+		Features      []string `json:"features"`
+	} `json:"inputs"`
 	Results []struct {
 		Status        string `json:"status"`
 		SchemaVersion string `json:"schemaVersion"`
@@ -184,6 +189,32 @@ func (catalog AdvancedOperationsCatalog) Dispatchable(operation string) error {
 	return nil
 }
 
+// DeclaresInput checks the contract of a file argument in the exact pinned
+// CLI. Older releases can expose the same operation with an incompatible
+// request. A missing or ambiguous declaration grants no capability.
+func (catalog AdvancedOperationsCatalog) DeclaresInput(operation, placeholder, schema string, features ...string) bool {
+	entry, ok := catalog.Lookup(operation)
+	if !ok || catalog.Dispatchable(operation) != nil || !slices.Contains(entry.Argv, "{"+placeholder+"}") {
+		return false
+	}
+	found := false
+	for _, input := range entry.Inputs {
+		if input.Placeholder != placeholder {
+			continue
+		}
+		if found || input.SchemaVersion != schema {
+			return false
+		}
+		for _, feature := range features {
+			if !slices.Contains(input.Features, feature) {
+				return false
+			}
+		}
+		found = true
+	}
+	return found
+}
+
 const EnableAssistFlag = "--enable-assist-if-missing"
 const ConnectorObservationFlag = "--observe-only"
 
@@ -194,6 +225,14 @@ func (catalog AdvancedOperationsCatalog) ReviewedConnector() bool {
 	return ok && setup.Requires.OwnerApproval && catalog.Dispatchable(setup.Operation) == nil &&
 		catalog.Dispatchable("application.connector.verify") == nil && catalog.DeclaresOptional(setup.Operation, EnableAssistFlag) &&
 		catalog.DeclaresOptional("application.connector.verify", ConnectorObservationFlag)
+}
+
+// UpdatesOwnApplicationService reports whether the release updates the image of
+// one service of an own application, in the review and in the execution alike.
+func (catalog AdvancedOperationsCatalog) UpdatesOwnApplicationService() bool {
+	return !slices.ContainsFunc([]string{"own-application.update.review", "own-application.update"}, func(operation string) bool {
+		return catalog.Dispatchable(operation) != nil || !catalog.DeclaresOptional(operation, "--service", "{ownApplicationService}")
+	})
 }
 
 // RenderArgv builds the argv words after the program name for one
@@ -271,8 +310,8 @@ func (catalog AdvancedOperationsCatalog) RenderSelectedArgv(operation string, va
 	return argv, nil
 }
 
-// DeclaresOptional reports whether operation lists the literal-only optional
-// group made of exactly words.
+// DeclaresOptional reports whether operation lists the optional group made of
+// exactly words, its placeholders included.
 func (catalog AdvancedOperationsCatalog) DeclaresOptional(operation string, words ...string) bool {
 	entry, ok := catalog.Lookup(operation)
 	if !ok {

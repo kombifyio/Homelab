@@ -132,24 +132,37 @@ type ObserveSSH struct {
 	CAItemVersion      string `json:"ca_item_version"`
 }
 
+// IndependentAccess is what the server says about the login its owner proved for
+// one approval, in a session of their own. It names no account, address or key.
+type IndependentAccess struct {
+	// Approval is the digest of the document the owner confirmed it for.
+	Approval   string `json:"approval"`
+	Proven     bool   `json:"proven"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	// CloudReady: the login also passes the fixed access rules of a Cloud server.
+	CloudReady  bool      `json:"cloud_ready,omitempty"`
+	ConfirmedAt time.Time `json:"confirmed_at"`
+}
+
 // Evidence is the stackkit.host-security-evidence/v1 document.
 type Evidence struct {
-	ObserveSSH      *ObserveSSH       `json:"observe_ssh,omitempty"`
-	OperateSSH      *ObserveSSH       `json:"operate_ssh,omitempty"`
-	SchemaVersion   string            `json:"schema_version"`
-	Kit             string            `json:"kit,omitempty"`
-	Mode            string            `json:"mode"`
-	SiteKind        string            `json:"site_kind"`
-	BaselineVersion string            `json:"baseline_version"`
-	NodeRef         string            `json:"node_ref,omitempty"`
-	PlanHash        string            `json:"plan_hash,omitempty"`
-	ObservedAt      time.Time         `json:"observed_at"`
-	ExpiresAt       time.Time         `json:"expires_at"`
-	FreshnessSecs   int               `json:"freshness_budget_seconds"`
-	Overall         State             `json:"overall"`
-	Controls        []Control         `json:"controls"`
-	Exceptions      []ExceptionRecord `json:"exceptions,omitempty"`
-	Notices         []string          `json:"notices,omitempty"`
+	IndependentAccess *IndependentAccess `json:"independent_access,omitempty"`
+	ObserveSSH        *ObserveSSH        `json:"observe_ssh,omitempty"`
+	OperateSSH        *ObserveSSH        `json:"operate_ssh,omitempty"`
+	SchemaVersion     string             `json:"schema_version"`
+	Kit               string             `json:"kit,omitempty"`
+	Mode              string             `json:"mode"`
+	SiteKind          string             `json:"site_kind"`
+	BaselineVersion   string             `json:"baseline_version"`
+	NodeRef           string             `json:"node_ref,omitempty"`
+	PlanHash          string             `json:"plan_hash,omitempty"`
+	ObservedAt        time.Time          `json:"observed_at"`
+	ExpiresAt         time.Time          `json:"expires_at"`
+	FreshnessSecs     int                `json:"freshness_budget_seconds"`
+	Overall           State              `json:"overall"`
+	Controls          []Control          `json:"controls"`
+	Exceptions        []ExceptionRecord  `json:"exceptions,omitempty"`
+	Notices           []string           `json:"notices,omitempty"`
 }
 
 // ErrEvidenceInvalid marks a document the control plane refuses to read.
@@ -239,6 +252,9 @@ func ParseEvidence(raw []byte, now time.Time) (*Evidence, error) {
 	}
 	for i := range evidence.Notices {
 		evidence.Notices[i] = clip(evidence.Notices[i])
+	}
+	if access := evidence.IndependentAccess; access != nil {
+		access.Approval, access.ReasonCode = clip(access.Approval), clip(access.ReasonCode)
 	}
 	evidence.Kit, evidence.NodeRef, evidence.PlanHash = clip(evidence.Kit), clip(evidence.NodeRef), clip(evidence.PlanHash)
 	evidence.Overall, _ = judgeControls(evidence.Controls)

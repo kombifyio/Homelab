@@ -27,25 +27,30 @@ const (
 	updateModeStackKitUpgrade = "stackkit_upgrade"
 	updateModeAdoptRequired   = "adopt_required"
 	updateModeUnavailable     = "unavailable"
+	// updateModeOwnApplication is the reviewed tag update of an own
+	// application (own-application update_review).
+	updateModeOwnApplication = "own_application"
 
-	versionSourceImageTag               = "image_tag"
-	versionSourceImageLabel             = "image_label"
-	versionSourceStackKit               = "stackkit"
-	versionSourceImageDigest            = "image_digest"
-	reasonCompilerReleaseUnknown        = "compiler_release_unknown"
-	reasonUpdateCheckDisabled           = "update_check_disabled"
-	reasonSecurityObservabilityDisabled = "security_observability_disabled"
+	versionSourceImageTag        = "image_tag"
+	versionSourceImageLabel      = "image_label"
+	versionSourceStackKit        = "stackkit"
+	versionSourceImageDigest     = "image_digest"
+	reasonCompilerReleaseUnknown = "compiler_release_unknown"
+	reasonUpdateCheckDisabled    = "update_check_disabled"
 )
 
 // serviceVersion is the version/update fact of one service or application.
 // Every field is measured or compared, never invented: `latest` is only set
 // after a real registry or release-pin comparison.
 type serviceVersion struct {
-	Current         string     `json:"current,omitempty"`
-	Source          string     `json:"source,omitempty"`
-	Image           string     `json:"image,omitempty"`
-	ImageDigest     string     `json:"image_digest,omitempty"`
-	Latest          string     `json:"latest,omitempty"`
+	Current     string `json:"current,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Image       string `json:"image,omitempty"`
+	ImageDigest string `json:"image_digest,omitempty"`
+	Latest      string `json:"latest,omitempty"`
+	// LatestTag is the published image tag of Latest, as the update of an own
+	// application names it.
+	LatestTag       string     `json:"latest_tag,omitempty"`
 	UpdateAvailable bool       `json:"update_available"`
 	CheckedAt       *time.Time `json:"checked_at,omitempty"`
 	UpdateMode      string     `json:"update_mode"`
@@ -141,60 +146,60 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 	return version
 }
 
-// ownApplicationVersionFor evaluates update and CVE metadata for a stacked own
-// application (managed by construction; never UpdateMode: "adopt_required").
-// It prefers the preserved upstream source_image over a local sha256 image ID
-// so appcatalog.UpdateChecker and appreleases query the upstream repository,
-// and gates CVE/update checks on the explicit security_observability opt-in.
+// ownApplicationVersionFor is the version fact of an own application. StackKits
+// runs it by its local image ID, so the published image comes from the node's
+// signed record (ownApplicationSourceImage). Its registry is asked for a newer
+// tag of the same kind, as for every other container Homelab observes; the
+// verified release and advisory feed only while its owner chose security
+// observability. A newer version is applied with its own reviewed tag update,
+// which LatestTag names; a project whose containers cannot be updated one by
+// one changes through its document instead.
 func (h *serviceRuntimeHandlers) ownApplicationVersionFor(ctx context.Context, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, observedImage, label string) *serviceVersion {
-	effectiveImage := h.ownApplicationSourceImage(ctx, service)
-	if effectiveImage == "" {
-		effectiveImage = observedImage
+	image := h.ownApplicationSourceImage(ctx, service)
+	if image == "" {
+		image = observedImage
 	}
-	if appcatalog.ParseImage(effectiveImage).Repo == "" && label == "" {
+	if appcatalog.ParseImage(image).Repo == "" && label == "" {
 		return nil
 	}
-	current, source, reason := appcatalog.CurrentVersion(effectiveImage, label)
-	version := &serviceVersion{
-		Current:     current,
-		Source:      source,
-		Image:       effectiveImage,
-		ImageDigest: serviceImageDigest(service),
-		UpdateMode:  updateModeUnavailable,
-		ReasonCode:  reason,
+	current, source, reason := appcatalog.CurrentVersion(image, label)
+	version := &serviceVersion{Current: current, Source: source, Image: image, ImageDigest: serviceImageDigest(service), UpdateMode: updateModeUnavailable, ReasonCode: reason}
+	if opts := h.ownApplicationIntegrationOptions(ctx, service); opts != nil && opts.SecurityObservability {
+		// Its own update replaces the container and needs no StackKits plan.
+		applyApplicationReleases(ctx, version, service, server, image, label, true)
 	}
-	opts := h.ownApplicationIntegrationOptions(ctx, service)
-	if opts == nil || !opts.SecurityObservability {
-		if version.ReasonCode == "" {
-			version.ReasonCode = reasonSecurityObservabilityDisabled
-		}
-		return version
-	}
-	// Opted-in stacked applications evaluate the verified advisory/release feed
-	// first (matching recognized catalog apps) and fall back to upstream OCI
-	// registry tag checks for custom or non-catalog images.
-	// Their own update replaces the container and needs no StackKits plan.
-	applyApplicationReleases(ctx, version, service, server, effectiveImage, label, true)
-	if version.Latest != "" {
-		return version
-	}
-	if version.Current == "" {
-		return version
-	}
-	if h.updates == nil {
-		version.ReasonCode = reasonUpdateCheckDisabled
-		return version
-	}
-	result := h.updates.Check(effectiveImage, version.Current)
-	if !result.CheckedAt.IsZero() {
-		checkedAt := result.CheckedAt.UTC()
-		version.CheckedAt = &checkedAt
-	}
-	version.ReasonCode = result.ReasonCode
-	if result.Latest != "" {
-		version.Latest, version.UpdateAvailable = result.Latest, result.Newer
+	h.applyOwnApplicationTag(version, image)
+	version.UpdateMode = updateModeUnavailable
+	if _, reason := h.ownApplicationUpdatedPart(ctx, service); version.UpdateAvailable && reason == "" {
+		version.UpdateMode = updateModeOwnApplication
 	}
 	return version
+}
+
+// applyOwnApplicationTag adds what the registry of an own application's image
+// publishes. A version the verified feed already offers stays; the registry
+// then only names its tag.
+func (h *serviceRuntimeHandlers) applyOwnApplicationTag(version *serviceVersion, image string) {
+	if version.Current == "" {
+		return
+	}
+	if h.updates == nil {
+		if version.Latest == "" {
+			version.ReasonCode = reasonUpdateCheckDisabled
+		}
+		return
+	}
+	result := h.updates.Check(image, version.Current)
+	if version.Latest == "" {
+		if !result.CheckedAt.IsZero() {
+			checkedAt := result.CheckedAt.UTC()
+			version.CheckedAt = &checkedAt
+		}
+		version.Latest, version.UpdateAvailable, version.ReasonCode = result.Latest, result.Newer, result.ReasonCode
+	}
+	if version.UpdateAvailable && result.Newer && result.Latest == version.Latest {
+		version.LatestTag = result.LatestTag
+	}
 }
 
 var serviceImageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -408,7 +413,7 @@ func upgradeTargetRelease(pinned string) string {
 func (h *serviceRuntimeHandlers) refuseLockedStackServices(e *httpx.Event, tenantID, stackID string) error {
 	rows, err := h.store.ListServiceRuntimes(e.Request.Context(), tenantID, stackID, "")
 	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to read service lock state", nil)
+		return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to read service lock state", nil)
 	}
 	locked := make([]string, 0, len(rows))
 	for i := range rows {
@@ -419,7 +424,7 @@ func (h *serviceRuntimeHandlers) refuseLockedStackServices(e *httpx.Event, tenan
 	if len(locked) == 0 {
 		return nil
 	}
-	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Stack contains locked services", map[string]any{
+	return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Stack contains locked services", map[string]any{
 		"reason": "service_locked", "locked_service_ids": locked,
 	})
 }

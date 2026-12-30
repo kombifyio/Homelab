@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/nodehome"
 )
 
@@ -426,6 +427,9 @@ func colonRecords(path string, fields int) ([][]string, error) {
 func coreContainerFolders(ctx context.Context) ([]string, error) {
 	docker, err := exec.LookPath("docker")
 	if err != nil {
+		return nil, err
+	}
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, homeDockerTimeout)

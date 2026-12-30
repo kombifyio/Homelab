@@ -325,3 +325,114 @@ func committedStackDomainBase(config map[string]any) string {
 	base, _ := domain["base"].(string)
 	return strings.TrimSpace(base)
 }
+
+// assignWizardLocalChildZone selects an isolated local-only child zone
+// (<label>.lab.home) when founding a second local-only Basement deployment in
+// a homelab that already has an active lab.home identity Authority. It refuses
+// collisions without touching any public registration or reserved-name policy.
+func (h wizardRunHandlers) assignWizardLocalChildZone(e *httpx.Event, run *wizardRunState) bool {
+	if run == nil || run.request.Intent.KitAssignment.KitSlug != specv2.KitSlugBasement {
+		return false
+	}
+	requested := specv2.NormalizeLocalOnlyName(run.request.Intent.DomainBase)
+	var saved string
+	if run.resumeStack != nil {
+		saved = specv2.NormalizeLocalOnlyName(committedStackDomainBase(run.resumeStack.Config))
+	}
+	// An explicit local domain also selects local placement with default
+	// access. Custom domains remain on their normal path, including retries.
+	wantsDefault := run.request.Intent.Access.IsLocalOnly() && requested == ""
+	if !wantsDefault && !specv2.IsLocalOnlyDomain(requested) && !specv2.IsLocalOnlyDomain(saved) {
+		return false
+	}
+	conflict := func() bool {
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"The local server needs its own available child zone", wizardRunDetails(
+				"wizard_local_child_zone_collision", false, "Check the local address",
+				"Use the address saved for this server or choose an unused child zone below lab.home."))
+		return true
+	}
+	if run.resumeStack != nil {
+		if !specv2.IsLocalOnlyDomain(saved) || (requested != "" && requested != saved) {
+			return conflict()
+		}
+		requested = saved
+	}
+	unavailable := func() bool {
+		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"Could not verify the current local Authority", wizardRunDetails(
+				"wizard_local_child_zone_unavailable", true, "Try again",
+				"Check the homelab Authority before setting up another local server."))
+		return true
+	}
+	if h.crud.homelabStore == nil || h.crud.stackStore == nil {
+		return unavailable()
+	}
+	homelab, err := h.crud.homelabStore.GetHomelabByOwner(e.Request.Context(), run.tenantID, run.ownerID)
+	if errors.Is(err, controlplane.ErrNotFound) {
+		if specv2.IsLocalOnlyChildZone(requested) {
+			return unavailable()
+		}
+		return false
+	}
+	if err != nil || homelab == nil || homelab.OwnerSubjectID != run.ownerID {
+		return unavailable()
+	}
+	if run.resumeStack != nil && run.resumeStack.HomelabID != homelab.ID {
+		return unavailable()
+	}
+	authority := homelab.IdentityAuthority
+	if authority == nil || authority.Origin.Source != controlplane.HomelabIdentityOriginLocalOnly {
+		if specv2.IsLocalOnlyChildZone(requested) {
+			return unavailable()
+		}
+		return false
+	}
+	if authority.Departed || authority.StackID == "" || authority.ServerID == "" ||
+		specv2.NormalizeLocalOnlyName(authority.Origin.Name) != specv2.LocalOnlyCanonicalDomain {
+		return unavailable()
+	}
+	if run.resumeStack != nil && run.resumeStack.ID == authority.StackID {
+		if requested != specv2.LocalOnlyCanonicalDomain {
+			return conflict()
+		}
+		return false
+	}
+	stacks, err := h.crud.stackStore.ListStacksByTenant(e.Request.Context(), run.tenantID)
+	if err != nil {
+		return unavailable()
+	}
+	foundAuthority := false
+	occupied := []string{}
+	for _, stack := range stacks {
+		if stack.OwnerSubjectID != run.ownerID || stack.HomelabID != homelab.ID || (run.resumeStack != nil && stack.ID == run.resumeStack.ID) {
+			continue
+		}
+		foundAuthority = foundAuthority || stack.ID == authority.StackID
+		if spec, _ := stack.Config[stackConfigKeySpecV2].(map[string]any); spec != nil {
+			occupied = append(occupied, specv2.CollectOccupiedStackHosts(spec)...)
+		}
+	}
+	if !foundAuthority {
+		return unavailable()
+	}
+	if requested != "" {
+		if !specv2.IsLocalOnlyChildZone(requested) {
+			return conflict()
+		}
+		if _, taken := specv2.HasLocalOnlyZoneCollision(requested, occupied); taken {
+			return conflict()
+		}
+		run.request.Intent.DomainBase = requested
+		return false
+	}
+	childZone, err := specv2.DeriveLocalOnlyChildZone(run.request.Intent.Name, deterministicStackID(run.tenantID, run.ownerID, run.key), occupied)
+	if err != nil {
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"Could not allocate an isolated local-only child zone", wizardRunDetails(
+				"wizard_local_child_zone_collision", false, "Choose a different deployment name", err.Error()))
+		return true
+	}
+	run.request.Intent.DomainBase = childZone
+	return false
+}

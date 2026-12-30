@@ -28,8 +28,13 @@ import {
 } from "../api/services";
 import { homeChangeRefusalText } from "../api/errors";
 import { tr, type MessageKey } from "../i18n.svelte";
-import type { ApplicationReading } from "./application-reading";
+import {
+  componentState,
+  type ApplicationReading,
+} from "./application-reading";
+import { isHomeAssistantService } from "./home-assistant";
 import { readOwnApplicationLogs } from "./own-application";
+import { serviceLogPage, type TrackedServiceLogs } from "./service-log-page";
 import {
   serviceActionFailureKind,
   serviceActionFailureKindForCard,
@@ -60,14 +65,17 @@ export interface TrackedServiceAction {
   update?: ApplicationUpdateSelection;
   /** What the node did for an application update (updated, rolled back, ...). */
   applicationOutcome?: ApplicationUpdateOutcome;
+  /** Whether this tracked target is a Home Assistant service. */
+  homeAssistant?: boolean;
+  /** Server timestamp when the job reached completed. */
+  completedAt?: string;
+  /** Server timestamp baseline after the update ran; fresh proof must post-date this. */
+  postUpdateBaselineAt?: string;
+  /** Live container identity observed at post-update baseline, when reported. */
+  postUpdateContainerId?: string;
 }
 
-export interface TrackedServiceLogs {
-  loading: boolean;
-  entries: ManagedServiceLogEntry[];
-  nextCursor?: string;
-  error?: string;
-}
+export type { TrackedServiceLogs } from "./service-log-page";
 
 /** One governed action run in this browser session (never persisted). */
 export interface ServiceActionHistoryEntry {
@@ -87,6 +95,8 @@ export interface TrackableService {
   id: string;
   name: string;
   inventory_revision: number;
+  catalog?: CanonicalService["catalog"];
+  service_key?: string;
 }
 
 export interface ServiceActionTrackerHooks {
@@ -123,6 +133,223 @@ function startsApplication(action: ManagedServiceAction): boolean {
   return action === "start" || action === "restart";
 }
 
+function isNonSuccessUpdateOutcome(
+  outcome: ApplicationUpdateOutcome | undefined,
+): boolean {
+  return Boolean(
+    outcome &&
+      (outcome.result === "refused" ||
+        outcome.result === "rollback_failed" ||
+        outcome.result === "unresolved" ||
+        outcome.result === "finalize_failed"),
+  );
+}
+
+function homeAssistantPostUpdateDetail(
+  action: TrackedServiceAction,
+  service: CanonicalService | undefined,
+): string {
+  if (action.action === "rollback_update") {
+    return tr("ui.serviceCards.appUpdate.homeAssistantVerify");
+  }
+  const outcome = action.applicationOutcome;
+  const to = outcome?.target?.version || action.update?.version || "";
+  if (outcome?.result === "rolled_back") {
+    return tr("ui.serviceCards.appUpdate.homeAssistantVerifyRollback", {
+      to: to || tr("ui.serviceCards.versionUnknown"),
+      from: outcome.prior?.version || tr("ui.serviceCards.versionUnknown"),
+    });
+  }
+  const current = service?.version?.current?.trim();
+  if (to && outcome?.result === "updated" && (!current || current === to)) {
+    return tr("ui.serviceCards.appUpdate.homeAssistantVerifyVersion", { to });
+  }
+  return tr("ui.serviceCards.appUpdate.homeAssistantVerify");
+}
+
+function verifiedHomeAssistantUpdateDetail(action: TrackedServiceAction): string {
+  return action.applicationOutcome
+    ? applicationUpdateOutcomeText(action.applicationOutcome, action.update)
+    : tr("ui.services.actionCompletedAndFreshInventory");
+}
+
+function postUpdateBaselineTimestamp(
+  completedAt: string | undefined,
+  observedAt: string | undefined,
+): string | undefined {
+  const completedMs = completedAt ? Date.parse(completedAt) : Number.NaN;
+  if (Number.isNaN(completedMs)) return undefined;
+  const observedMs = observedAt ? Date.parse(observedAt) : Number.NaN;
+  if (!Number.isNaN(observedMs) && observedMs > completedMs) {
+    return observedAt;
+  }
+  return completedAt;
+}
+
+/**
+ * Whether the live service reading carries authoritative, exact-installation
+ * functional-check proof recorded strictly after this update's baseline.
+ */
+function hasAuthoritativePostUpdateEffect(
+  action: TrackedServiceAction,
+  reading: ApplicationReading | undefined,
+): boolean {
+  if (
+    action.state !== "completed" ||
+    (action.action !== "update" && action.action !== "rollback_update") ||
+    isNonSuccessUpdateOutcome(action.applicationOutcome) ||
+    !reading
+  ) {
+    return false;
+  }
+  const service = reading.service;
+  if (
+    !isHomeAssistantService(service) ||
+    reading.state !== "running" ||
+    componentState(service) !== "running"
+  ) {
+    return false;
+  }
+  const liveContainer = (service.runtime_identity?.container_id ?? "").trim();
+  if (
+    action.postUpdateContainerId &&
+    liveContainer !== action.postUpdateContainerId
+  ) {
+    return false;
+  }
+  if (
+    action.action === "update" &&
+    action.applicationOutcome?.result !== "rolled_back"
+  ) {
+    const wantVersion =
+      action.applicationOutcome?.target?.version ||
+      action.update?.version ||
+      "";
+    const liveVersion = service.version?.current?.trim();
+    if (wantVersion && liveVersion && liveVersion !== wantVersion) {
+      return false;
+    }
+  }
+  const incident = service.adopted_incident;
+  if (
+    !incident ||
+    incident.state !== "resolved" ||
+    incident.earlier_installation ||
+    incident.functional_check_status !== "passed" ||
+    incident.causes.length > 0
+  ) {
+    return false;
+  }
+  const baselineMs = action.postUpdateBaselineAt
+    ? Date.parse(action.postUpdateBaselineAt)
+    : Number.NaN;
+  const checkedMs = incident.functional_checked_at
+    ? Date.parse(incident.functional_checked_at)
+    : Number.NaN;
+  const resolvedMs = incident.resolved_at
+    ? Date.parse(incident.resolved_at)
+    : Number.NaN;
+  if (
+    Number.isNaN(baselineMs) ||
+    Number.isNaN(checkedMs) ||
+    Number.isNaN(resolvedMs)
+  ) {
+    return false;
+  }
+  return checkedMs > baselineMs && resolvedMs > baselineMs;
+}
+
+function settledHomeAssistantUpdate(
+  action: TrackedServiceAction,
+  reading: ApplicationReading | undefined,
+  confirmed: boolean,
+): Pick<
+  TrackedServiceAction,
+  | "state"
+  | "detail"
+  | "reasonCode"
+  | "retryable"
+  | "postUpdateBaselineAt"
+  | "postUpdateContainerId"
+> | undefined {
+  const outcome = action.applicationOutcome;
+  if (outcome && isNonSuccessUpdateOutcome(outcome)) {
+    if (!confirmed && !waited(action, true)) return undefined;
+    return {
+      state: action.state,
+      detail:
+        action.detail || applicationUpdateOutcomeText(outcome, action.update),
+      reasonCode: action.reasonCode,
+      retryable: action.retryable,
+    };
+  }
+  const state = confirmed && reading ? reading.state : "unknown";
+  const atEnd = waited(action, !action.reported && state !== "starting");
+  if (
+    state === "running" &&
+    reading !== undefined &&
+    componentState(reading.service) === "running"
+  ) {
+    const postUpdateBaselineAt = postUpdateBaselineTimestamp(
+      action.completedAt,
+      reading.service.health?.observed_at,
+    );
+    const liveContainer = (
+      reading.service.runtime_identity?.container_id ?? ""
+    ).trim();
+    const postUpdateContainerId = liveContainer || undefined;
+    const baselineFields = {
+      ...(postUpdateBaselineAt ? { postUpdateBaselineAt } : {}),
+      ...(postUpdateContainerId ? { postUpdateContainerId } : {}),
+    };
+    if (
+      hasAuthoritativePostUpdateEffect(
+        { ...action, ...baselineFields },
+        reading,
+      )
+    ) {
+      return {
+        state: action.state,
+        detail: verifiedHomeAssistantUpdateDetail(action),
+        ...baselineFields,
+      };
+    }
+    return {
+      state: action.state,
+      detail: homeAssistantPostUpdateDetail(action, reading.service),
+      reasonCode: "home_assistant_post_update_effect_unverified",
+      ...baselineFields,
+    };
+  }
+  if (
+    state === "broken" ||
+    state === "stopped" ||
+    state === "ended" ||
+    (state === "unanswered" && atEnd)
+  ) {
+    return {
+      state: "failed",
+      detail: serviceActionFailureText("failed"),
+      reasonCode: "application_not_running",
+      retryable: true,
+    };
+  }
+  if (!atEnd) return undefined;
+  return {
+    state: action.state,
+    detail: tr(
+      state === "starting"
+        ? "ui.services.actionApplicationStillStarting"
+        : "ui.services.actionCompletedButNoNewer",
+    ),
+    reasonCode:
+      state === "starting"
+        ? "application_still_starting"
+        : "inventory_observation_timeout",
+    retryable: true,
+  };
+}
+
 /** A job still in flight, or one whose effect inventory has not confirmed yet. */
 export function isActionActive(job: TrackedServiceAction | undefined): boolean {
   if (!job) return false;
@@ -141,6 +368,8 @@ export function actionState(job: TrackedServiceAction): string {
       return "starting";
     case "inventory_observation_timeout":
       return "not_reported";
+    case "home_assistant_post_update_effect_unverified":
+      return "pending_verification";
     default:
       return job.state;
   }
@@ -157,12 +386,21 @@ export function actionFailed(job: TrackedServiceAction | undefined): boolean {
 /** A governed action card read as the job shape the tracker follows. */
 async function readActionCardAsJob(cardId: string): Promise<JobDetail> {
   const card = await getGovernedActionCard(cardId);
+  // The card ended without knowing its result. The server is still looking, so
+  // the action goes on here until the same card says what came of it.
+  const checking =
+    card.status === "failed" && card.guard_outcome?.state === "open";
+  const status = checking
+    ? "executing"
+    : card.guard_outcome?.state === "applied"
+      ? "completed"
+      : card.status;
   const state =
-    card.status === "completed" || card.status === "failed"
-      ? card.status
-      : card.status === "denied"
+    status === "completed" || status === "failed"
+      ? status
+      : status === "denied"
         ? "cancelled"
-        : card.status === "executing" || card.status === "verifying"
+        : status === "executing" || status === "verifying"
           ? "running"
           : "queued";
   // The card's codes are for the log and for agents. Evidence means the server
@@ -175,7 +413,7 @@ async function readActionCardAsJob(cardId: string): Promise<JobDetail> {
     type: "ril_action_card",
     state,
     progress: state === "completed" ? 100 : 0,
-    message: "",
+    message: checking ? serviceActionFailureText("checking") : "",
     error: failureKind ? serviceActionFailureText(failureKind) : undefined,
     result:
       failureKind === "planChanged"
@@ -412,6 +650,10 @@ export class ServiceActionTracker {
 
   stop(): void {
     this.#active = false;
+    this.jobs = Object.fromEntries(
+      Object.entries(this.jobs).filter(([, job]) => job.action !== "logs"),
+    );
+    for (const id of Object.keys(this.logs)) this.#settleLogs(id);
   }
 
   hasActiveJobs(): boolean {
@@ -447,9 +689,14 @@ export class ServiceActionTracker {
     update?: ApplicationUpdateSelection,
     operationId?: string,
   ): Promise<string | null> {
-    if (action === "logs" && (service as Partial<CanonicalService>).own_application) {
+    if (action === "logs" && isActionActive(this.jobs[service.id])) return null;
+    if (
+      action === "logs" &&
+      (service as Partial<CanonicalService>).own_application
+    ) {
       return this.ownApplicationLogs(service as unknown as CanonicalService);
     }
+    if (action !== "logs") this.#settleLogs(service.id);
     const historyId =
       action === "logs" ? undefined : `h${Date.now()}-${(this.#sequence += 1)}`;
     this.jobs = {
@@ -462,8 +709,10 @@ export class ServiceActionTracker {
         expectedInventoryRevision: service.inventory_revision,
         historyId,
         update,
+        ...(isHomeAssistantService(service) ? { homeAssistant: true } : {}),
       },
     };
+    const submitted = this.jobs[service.id];
     if (historyId) {
       const now = new Date().toISOString();
       this.history = [
@@ -501,7 +750,20 @@ export class ServiceActionTracker {
         update,
         operationId,
       );
-      if (!this.#active) return null;
+      if (
+        !this.#active ||
+        (action === "logs" && this.jobs[service.id] !== submitted)
+      )
+        return null;
+      if (
+        action === "logs" &&
+        (result.service_id !== service.id ||
+          result.action !== "logs" ||
+          result.action_card_id ||
+          !result.job_id?.trim())
+      ) {
+        throw new Error(tr("ui.services.serviceLogCollectionDidNot"));
+      }
       // A guardrail change is applied by the control plane before it answers,
       // so there is no job to follow - only a read model to re-read.
       if (SERVICE_LOCK_ACTIONS.has(action)) {
@@ -532,10 +794,16 @@ export class ServiceActionTracker {
       void this.#pollJobs();
       return null;
     } catch (err) {
-      if (!this.#active) return null;
+      if (
+        !this.#active ||
+        (action === "logs" && this.jobs[service.id] !== submitted)
+      )
+        return null;
       const error =
-        homeChangeRefusalText(err) ??
-        serviceActionFailureText(serviceActionFailureKind(err));
+        action === "logs"
+          ? tr("ui.services.serviceLogCollectionDidNot")
+          : (homeChangeRefusalText(err) ??
+            serviceActionFailureText(serviceActionFailureKind(err)));
       this.jobs = {
         ...this.jobs,
         [service.id]: {
@@ -550,18 +818,7 @@ export class ServiceActionTracker {
         },
       };
       this.#touchHistory(historyId, { state: "failed", detail: error });
-      if (action === "logs") {
-        const previous = this.logs[service.id];
-        this.logs = {
-          ...this.logs,
-          [service.id]: {
-            loading: false,
-            entries: previous?.entries ?? [],
-            nextCursor: previous?.nextCursor,
-            error,
-          },
-        };
-      }
+      if (action === "logs") this.#settleLogs(service.id, error);
       // The refused action was issued against what this page last read. Reading
       // it again is what lets the next attempt go through.
       void this.#hooks.refresh();
@@ -581,6 +838,7 @@ export class ServiceActionTracker {
   ): void {
     const known = this.jobs[service.id];
     if (known && (known.action !== "logs" || isActionActive(known))) return;
+    this.#settleLogs(service.id);
     this.jobs = {
       ...this.jobs,
       [service.id]: {
@@ -600,7 +858,9 @@ export class ServiceActionTracker {
    */
   async ownApplicationLogs(service: CanonicalService): Promise<string | null> {
     this.logs = { ...this.logs, [service.id]: { loading: true, entries: this.logs[service.id]?.entries ?? [] } };
+    const pending = this.logs[service.id];
     const answer = await readOwnApplicationLogs(service);
+    if (!this.#active || this.logs[service.id] !== pending) return null;
     if ("error" in answer) {
       this.logs = { ...this.logs, [service.id]: { loading: false, entries: [], error: answer.error } };
       return answer.error;
@@ -620,7 +880,7 @@ export class ServiceActionTracker {
   /** Fetch the next older page of logs once the previous collection settled. */
   loadMoreLogs(service: TrackableService): void {
     const nextCursor = this.logs[service.id]?.nextCursor;
-    if (!nextCursor || isActionActive(this.jobs[service.id])) return;
+    if (!nextCursor || this.logs[service.id]?.loading || isActionActive(this.jobs[service.id])) return;
     void this.run(service, "logs", nextCursor);
   }
 
@@ -636,39 +896,46 @@ export class ServiceActionTracker {
     );
   }
 
-  async #loadLogs(serviceId: string, cursor: string | undefined) {
+  #settleLogs(serviceId: string, error?: string): void {
+    const current = this.logs[serviceId];
+    if (!current?.loading && !error) return;
+    this.logs = {
+      ...this.logs,
+      [serviceId]: {
+        loading: false,
+        entries: current?.entries ?? [],
+        nextCursor: current?.nextCursor,
+        error,
+      },
+    };
+  }
+
+  async #loadLogs(serviceId: string, jobId: string, cursor?: string) {
     const previous = this.logs[serviceId];
+    const current = () =>
+      this.#active &&
+      this.jobs[serviceId]?.action === "logs" &&
+      this.jobs[serviceId]?.jobId === jobId &&
+      this.logs[serviceId] === previous;
     try {
       const page = await getManagedServiceLogs(serviceId, { cursor });
-      if (!this.#active) return;
-      if (page.status === "failed")
-        throw new Error(tr("ui.services.serviceLogsCouldNotBe"));
-      this.logs = {
-        ...this.logs,
-        [serviceId]: {
-          loading: false,
-          entries: cursor
-            ? [...(previous?.entries ?? []), ...page.entries]
-            : page.entries,
-          nextCursor: page.next_cursor,
-        },
-      };
-    } catch (err) {
-      if (!this.#active) return;
-      const error =
-        err instanceof Error
-          ? err.message
-          : tr("ui.services.serviceLogsCouldNotBe");
-      this.logs = {
-        ...this.logs,
-        [serviceId]: {
-          loading: false,
-          entries: previous?.entries ?? [],
-          nextCursor: previous?.nextCursor,
-          error,
-        },
-      };
+      if (!current()) return;
+      if (
+        page.service_id === serviceId &&
+        page.job_id === jobId &&
+        page.status === "completed"
+      ) {
+        const logs = serviceLogPage(page, previous, cursor);
+        if (logs) {
+          this.logs = { ...this.logs, [serviceId]: logs };
+          return;
+        }
+      }
+    } catch {
+      // Transport failures and mismatched receipts share a fixed local message.
     }
+    if (current())
+      this.#settleLogs(serviceId, tr("ui.services.serviceLogsCouldNotBe"));
   }
 
   async #pollJobs(): Promise<void> {
@@ -694,7 +961,11 @@ export class ServiceActionTracker {
       );
       if (!this.#active) return;
       const next = { ...this.jobs };
-      const completedLogs: Array<{ serviceId: string; cursor?: string }> = [];
+      const completedLogs: Array<{
+        serviceId: string;
+        jobId: string;
+        cursor?: string;
+      }> = [];
       let refreshInventory = false;
       for (const update of updates) {
         if (!update) continue;
@@ -702,6 +973,28 @@ export class ServiceActionTracker {
         if (!current || current.jobId !== update.action.jobId) continue;
         const state = normalizeJobState(update.job.state);
         const terminal = isActionTerminal(state);
+        if (current.action === "logs") {
+          if (current !== update.action) continue;
+          const matches = update.job.id === current.jobId;
+          const failed = !matches || (terminal && state !== "completed");
+          const detail = failed
+            ? tr("ui.services.serviceLogCollectionDidNot")
+            : undefined;
+          next[update.serviceId] = {
+            ...current,
+            state: matches ? state : "failed",
+            detail,
+          };
+          if (failed) this.#settleLogs(update.serviceId, detail);
+          else if (state === "completed") {
+            completedLogs.push({
+              serviceId: update.serviceId,
+              jobId: current.jobId,
+              cursor: current.logCursor,
+            });
+          }
+          continue;
+        }
         const outcome = jobOutcome(update.job.result);
         const applicationOutcome = applicationUpdateOutcome(update.job.result);
         const known = this.#hooks.reading(update.serviceId) !== undefined;
@@ -722,14 +1015,17 @@ export class ServiceActionTracker {
         next[update.serviceId] = {
           ...current,
           state,
-          converging: state === "completed" && current.action !== "logs",
+          converging: state === "completed",
           convergenceDeadline:
-            state === "completed" && current.action !== "logs"
+            state === "completed"
               ? Date.now() + convergenceWindowSeconds * 1000
               : undefined,
           reasonCode: applicationOutcome?.reason_code ?? outcome.reasonCode,
           retryable: outcome.retryable,
           applicationOutcome,
+          ...(state === "completed" && update.job.updated_at
+            ? { completedAt: update.job.updated_at }
+            : {}),
           detail,
         };
         this.#touchHistory(current.historyId, {
@@ -737,27 +1033,7 @@ export class ServiceActionTracker {
           detail,
         });
         if (state === "completed") {
-          if (current.action === "logs") {
-            completedLogs.push({
-              serviceId: update.serviceId,
-              cursor: current.logCursor,
-            });
-          } else {
-            refreshInventory = true;
-          }
-        } else if (terminal && current.action === "logs") {
-          const previousLogs = this.logs[update.serviceId];
-          this.logs = {
-            ...this.logs,
-            [update.serviceId]: {
-              loading: false,
-              entries: previousLogs?.entries ?? [],
-              nextCursor: previousLogs?.nextCursor,
-              error:
-                next[update.serviceId]?.detail ??
-                tr("ui.services.serviceLogCollectionDidNot"),
-            },
-          };
+          refreshInventory = true;
         } else if (terminal && outcome.reasonCode === "restart_plan_changed") {
           refreshInventory = true;
         }
@@ -765,7 +1041,7 @@ export class ServiceActionTracker {
       this.jobs = next;
       if (refreshInventory) void this.#hooks.refresh();
       for (const log of completedLogs) {
-        void this.#loadLogs(log.serviceId, log.cursor);
+        void this.#loadLogs(log.serviceId, log.jobId, log.cursor);
       }
     } finally {
       this.#polling = false;
@@ -775,6 +1051,37 @@ export class ServiceActionTracker {
   /** Re-read the inventory now, after a change that ran outside this tracker. */
   async refreshInventory(): Promise<void> {
     await this.#hooks.refresh();
+    if (this.#active) this.reconcileVerification();
+  }
+
+  /**
+   * Reconcile pending post-update Home Assistant verification against the
+   * already-loaded service reading (no extra poll). Only authoritative,
+   * exact-installation post-update functional-check proof transitions state.
+   */
+  reconcileVerification(): void {
+    let changed = false;
+    const next = { ...this.jobs };
+    for (const [serviceId, job] of Object.entries(next)) {
+      if (
+        job.converging ||
+        job.reasonCode !== "home_assistant_post_update_effect_unverified"
+      ) {
+        continue;
+      }
+      const reading = this.#hooks.reading(serviceId);
+      if (!hasAuthoritativePostUpdateEffect(job, reading)) continue;
+      const { reasonCode: _cleared, ...rest } = job;
+      const detail = verifiedHomeAssistantUpdateDetail(job);
+      const verified: TrackedServiceAction = { ...rest, detail };
+      next[serviceId] = verified;
+      this.#touchHistory(job.historyId, {
+        state: actionState(verified),
+        detail,
+      });
+      changed = true;
+    }
+    if (changed) this.jobs = next;
   }
 
   /** The converging jobs whose server has measured since it finished them. */
@@ -828,6 +1135,20 @@ export class ServiceActionTracker {
         (reading !== undefined &&
           reading.service.inventory_revision >
             action.expectedInventoryRevision);
+      if (
+        (action.action === "update" || action.action === "rollback_update") &&
+        (action.homeAssistant || isHomeAssistantService(read?.service))
+      ) {
+        const settled = settledHomeAssistantUpdate(action, reading, confirmed);
+        if (settled) {
+          next[serviceId] = { ...action, converging: false, ...settled };
+          this.#touchHistory(action.historyId, {
+            state: actionState(next[serviceId]),
+            detail: settled.detail,
+          });
+        }
+        continue;
+      }
       if (!confirmed && waited(action, true)) {
         const detail = tr("ui.services.actionCompletedButNoNewer");
         next[serviceId] = {
@@ -850,5 +1171,6 @@ export class ServiceActionTracker {
       }
     }
     this.jobs = next;
+    this.reconcileVerification();
   }
 }

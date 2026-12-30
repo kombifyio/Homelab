@@ -18,7 +18,14 @@ public sealed record HomeNodePaths
     public string DistributionDirectory => Path.Combine(
         Path.GetFullPath(StateDirectory), "home-node", "wsl", DistributionName);
 
-    public string BootstrapScriptPath => "/tmp/kombify-home-node/bootstrap.sh";
+    /// <summary>
+    /// Root's own directory inside the node. Only root can create an entry in <c>/var/lib</c>, so unlike a
+    /// fixed name in <c>/tmp</c> no other account can prepare it or swap the script that runs as root. It is on
+    /// disk because WSL may stop the idle node, and empty <c>/run</c>, while the pairing token is fetched.
+    /// </summary>
+    public const string BootstrapDirectory = "/var/lib/kombify-home-node";
+
+    public string BootstrapScriptPath => BootstrapDirectory + "/bootstrap.sh";
 
     public void Validate()
     {

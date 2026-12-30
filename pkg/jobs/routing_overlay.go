@@ -122,6 +122,9 @@ func recordDeployRoutingEvidence(job *Job, state *stackrouting.DesiredState, pat
 		if additional := state.AdditionalDomainNames(); len(additional) > 0 {
 			result["routing_additional_domains"] = additional
 		}
+		if removed := state.RemovedAdditionalDomainNames(); len(removed) > 0 {
+			result["routing_removed_additional_domains"] = removed
+		}
 		if state.LeaseID != "" {
 			result["routing_lease_id"] = state.LeaseID
 		}

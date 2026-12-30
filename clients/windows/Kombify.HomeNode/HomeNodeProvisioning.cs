@@ -23,6 +23,13 @@ public sealed record HomeNodeRequest
     /// </summary>
     public Func<CancellationToken, Task<string>>? PairingToken { get; init; }
 
+    /// <summary>
+    /// Supplies the server's verified per-architecture Linux Guard SHA-256 pin list
+    /// (<c>amd64=&lt;64-hex&gt;,arm64=&lt;64-hex&gt;</c>) from <c>GET /api/v1/workers/install-pins</c>
+    /// so <c>install.sh</c> enforces <c>HOMELAB_BINARY_SHA256</c> identically to normal enrollment.
+    /// </summary>
+    public Func<CancellationToken, Task<string>>? GuardBinaryPins { get; init; }
+
     /// <summary>The pin of a private-LAN control plane, when its install command carried one.</summary>
     public string? PrivateLanPin { get; init; }
 

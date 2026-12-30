@@ -365,6 +365,10 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 	}
 	jobID, err := h.orch.EnqueueStackKitLifecycle(wikiInstallContext(e, ownerID, tenantID), normalized)
 	if err != nil {
+		var firstSetup *jobs.FirstSetupRefusal
+		if errors.As(err, &firstSetup) {
+			return firstSetupJoinRefused(e, stackID, firstSetup)
+		}
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
 		}

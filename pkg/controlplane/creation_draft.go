@@ -30,6 +30,8 @@ type CreationDraft struct {
 	ExpiresAt time.Time
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// A conditional write names the draft it read. Zero requires absence.
+	ExpectedUpdatedAt *time.Time
 }
 
 // CreationDraftStore keeps one draft per tenant, owner and key. A read after
@@ -38,7 +40,7 @@ type CreationDraft struct {
 type CreationDraftStore interface {
 	GetCreationDraft(ctx context.Context, tenantID, ownerSubjectID, key string) (*CreationDraft, error)
 	PutCreationDraft(ctx context.Context, draft CreationDraft) (*CreationDraft, error)
-	DeleteCreationDraft(ctx context.Context, tenantID, ownerSubjectID, key string) error
+	DeleteCreationDraft(ctx context.Context, tenantID, ownerSubjectID, key string, expected *time.Time) error
 }
 
 // CreationDraftTTL is how long a draft outlives its last write.

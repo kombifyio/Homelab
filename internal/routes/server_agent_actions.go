@@ -61,9 +61,9 @@ const (
 	// agentChangeNoServer: records of the account, checks and previews, and
 	// the Guard's own protocol. Nothing changes on a server.
 	agentChangeNoServer
-	// agentChangeNewMachine: works on a machine or home that need not exist
-	// yet, so it may name nothing; what it does name must resolve as above.
-	agentChangeNewMachine
+	// agentChangeOptionalTarget: setup and plan checks may have no target yet.
+	// Any server or stack they do name must still resolve as above.
+	agentChangeOptionalTarget
 	// agentChangeUnattributed: reaches a server the request does not name (all
 	// servers, a binding, the other end of a move); refused while any is off.
 	agentChangeUnattributed
@@ -86,6 +86,7 @@ var agentChangeScopes = func() map[string]agentChangeScope {
 			"executeIONOSManagedWorkloadCommand",
 			"validateImport", "deletePairingToken", "createInstallCommand", "connectWizardRemoteServer", "validateTunnelUrl",
 			"analyzeSpec", "generateIaC", "generateIaCDirect", "previewIaC", "rejectLayoutRecommendation", "snoozeLayoutRecommendation", "recommendLayout",
+			"previewLayoutBlueprint", "forkLayoutBlueprint",
 			"runPipeline", "previewPipeline", "validatePipeline", "unifySpec", "validateSpec",
 			"createWalletItem", "deleteWalletItem", "updateWalletItem", "createWalletReauthProof", "revealWalletItem", "dismissWizardRun",
 			// Guard protocol: a server reports and proves itself.
@@ -93,10 +94,17 @@ var agentChangeScopes = func() map[string]agentChangeScope {
 			"exchangeWorkerIdentityToken", "ingestWorkerInventory", "touchWorkerInventory", "reportWorkerPosture", "exchangeWorkerReach",
 			"ingestWorkerTelemetry", "connectRILServer", "rotateRILServerCredential",
 		},
-		agentChangeNewMachine: {"prepareDeviceReadiness", "createStack", "importStack", "createWizardRun", "createHostPairing"},
+		agentChangeOptionalTarget: {
+			"prepareDeviceReadiness", "createStack", "importStack", "createWizardRun", "createHostPairing",
+			// Both validate a supplied plan without deploying or removing a
+			// container. A supplied stack_id still goes through the switch.
+			"verifyMcpBundleActivation", "startMcpBundleTeardown",
+		},
 		agentChangeUnattributed: {
 			"setSecurityUpdatePolicy", "installDependencies", "startTunnel", "stopTunnel", "resetSystemAccount",
 			"backupHomeAssistantInstance", "restoreHomeAssistantInstance", "updateHomeAssistantInstance",
+			// Their handlers admit only the owner's own sign-in in any case.
+			"approveHomeAssistantBackup", "withdrawHomeAssistantBackupApproval", "downloadHomeAssistantBackup",
 			"startHomeAssistantMigration", "confirmHomeAssistantMigration", "rollbackHomeAssistantMigration",
 			"abortWorkloadRelocation", "resolveWorkloadRelocation", "unwindWorkloadRelocation",
 		},
@@ -486,7 +494,7 @@ func (g *AgentActionGate) admit(ctx context.Context, tenants []string, ownerID s
 			return unattributed()
 		}
 	}
-	if len(change.named)+len(change.cards) == 0 && change.scope != agentChangeNewMachine {
+	if len(change.named)+len(change.cards) == 0 && change.scope != agentChangeOptionalTarget {
 		return unattributed()
 	}
 	return nil

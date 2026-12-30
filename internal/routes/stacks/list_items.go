@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 //nolint:goconst // Response keys intentionally mirror the stacks API schema.
@@ -14,7 +15,7 @@ func stackListItemFromStore(stack controlplane.Stack) map[string]any {
 	catalogRef := normalizeStackListKitRef(stringFromMaps("stackkit_catalog_ref", stack.RuntimeSummary, stack.Config))
 	desiredWorkloads, workloadSelectionSource := desiredWorkloadSelection(stack.Config)
 	e2eScenario := stackSpecMetadataString(stack.Config, "e2e_scenario")
-	return map[string]any{
+	item := map[string]any{
 		"id":                              stack.ID,
 		"kit_deployment_id":               stack.ID,
 		"homelab_id":                      stack.HomelabID,
@@ -57,6 +58,12 @@ func stackListItemFromStore(stack controlplane.Stack) map[string]any {
 		"created":                         formatAPITime(stack.CreatedAt),
 		"updated":                         formatAPITime(stack.UpdatedAt),
 	}
+	if spec, ok := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2]); ok {
+		if region, chosen := specv2.RegionOf(spec); chosen {
+			item["region"] = region
+		}
+	}
+	return item
 }
 
 func stackSpecMetadataString(config map[string]any, key string) string {

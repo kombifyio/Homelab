@@ -39,9 +39,12 @@ var autoWiringIdentifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}
 
 // AppliedUseCaseState is the server's applied state of one use case.
 type AppliedUseCaseState struct {
-	Slug                string
-	Alternative         string
-	EnabledAddOns       []string
+	Slug          string
+	Alternative   string
+	EnabledAddOns []string
+	// AddOn marks an add-on application beside the main one (Paperless-ngx
+	// beside Nextcloud). It is planned in AddOnEntries.
+	AddOn               bool
 	RelayReady          bool
 	CustodyBootstrapped bool
 	ApplyGeneration     int64
@@ -87,13 +90,19 @@ type AutoWiringPlan struct {
 	Entries         []AutoWiringEntry `json:"entries,omitempty"`
 	ReadyCount      int               `json:"readyCount"`
 	PendingCount    int               `json:"pendingCount"`
+	// AddOnEntries names the add-on applications, outside Entries and the
+	// counts: a reader that does not know the member skips it, while a slug
+	// repeated in Entries makes it refuse the whole plan.
+	AddOnEntries []AutoWiringEntry `json:"addOnEntries,omitempty"`
 }
 
 // BuildAutoWiringPlan discovers the auto-wiring entries for a server from the
 // release catalog and the applied use-case state. It fails closed on a missing
 // catalog or server id, a duplicate applied slug, an invalid or empty
 // slug/alternative identifier, invalid add-on identifiers or a negative apply
-// generation. Entries are sorted by slug.
+// generation. Entries holds one application per slug, sorted by slug;
+// AddOnEntries holds the add-on applications, sorted by slug and alternative,
+// and fails closed on one named twice.
 func BuildAutoWiringPlan(catalog *UseCaseCatalog, serverID string, applied []AppliedUseCaseState) (AutoWiringPlan, error) {
 	if catalog == nil {
 		return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: use-case catalog is required to build an auto-wiring plan")
@@ -105,7 +114,7 @@ func BuildAutoWiringPlan(catalog *UseCaseCatalog, serverID string, applied []App
 
 	plan := AutoWiringPlan{SchemaVersion: AutoWiringSchemaVersion, ServerID: serverID}
 	seen := make(map[string]struct{}, len(applied))
-	var entries []AutoWiringEntry
+	var entries, addOnEntries []AutoWiringEntry
 	for _, state := range applied {
 		if !autoWiringIdentifierPattern.MatchString(state.Slug) {
 			return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: invalid applied use-case slug %q", state.Slug)
@@ -118,21 +127,35 @@ func BuildAutoWiringPlan(catalog *UseCaseCatalog, serverID string, applied []App
 				return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: invalid enabled add-on %q for %q", addonID, state.Slug)
 			}
 		}
-		if _, duplicate := seen[state.Slug]; duplicate {
-			return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: duplicate applied use-case %q", state.Slug)
+		// A slash is no identifier character, so an add-on never meets a slug.
+		key := state.Slug
+		if state.AddOn {
+			key += "/" + state.Alternative
 		}
-		seen[state.Slug] = struct{}{}
+		if _, duplicate := seen[key]; duplicate {
+			return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: duplicate applied use-case %q", key)
+		}
+		seen[key] = struct{}{}
 		if state.ApplyGeneration < 0 {
 			return AutoWiringPlan{}, fmt.Errorf("stackkitrelease: negative apply generation %d for use-case %q", state.ApplyGeneration, state.Slug)
 		}
 		if state.ApplyGeneration > plan.ApplyGeneration {
 			plan.ApplyGeneration = state.ApplyGeneration
 		}
-		entries = append(entries, buildAutoWiringEntry(*catalog, state))
+		if state.AddOn {
+			addOnEntries = append(addOnEntries, buildAutoWiringEntry(*catalog, state))
+		} else {
+			entries = append(entries, buildAutoWiringEntry(*catalog, state))
+		}
 	}
 
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Slug < entries[j].Slug })
 	plan.Entries = entries
+	sort.Slice(addOnEntries, func(i, j int) bool {
+		a, b := addOnEntries[i], addOnEntries[j]
+		return a.Slug < b.Slug || (a.Slug == b.Slug && a.Alternative < b.Alternative)
+	})
+	plan.AddOnEntries = addOnEntries
 	for _, entry := range entries {
 		if entry.Ready {
 			plan.ReadyCount++
@@ -175,7 +198,10 @@ func buildAutoWiringEntry(catalog UseCaseCatalog, state AppliedUseCaseState) Aut
 	entry.Components = useCaseComponents(useCase, alternative.ID, state.EnabledAddOns)
 	entry.RuntimeAdapterRef = alternative.ProvidesRuntimeAdapterRef
 	entry.SupplyDockLeaseDimension = fmt.Sprintf("homelab.usecase.%s.%s", state.Slug, alternative.ID)
-	entry.ProductMCPTargets = autoWiringProductMCPTargets(useCase.AgentSurface, state.Slug, state.RelayReady)
+	if !state.AddOn {
+		// The use case declares its product MCPs for the main application.
+		entry.ProductMCPTargets = autoWiringProductMCPTargets(useCase.AgentSurface, state.Slug, state.RelayReady)
+	}
 	entry.CustodyBootstrapRequired = custodyRequired
 	entry.CustodyBootstrapPending = custodyPending
 	entry.RelayActivationDefault = state.RelayReady

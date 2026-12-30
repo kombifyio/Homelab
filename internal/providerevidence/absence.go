@@ -67,6 +67,10 @@ type Observation struct {
 	// Proxmox VM list after verifying VM.Audit on that id. It retains a 200
 	// response honestly instead of fabricating a provider 404.
 	AuthoritativeListAbsent string
+
+	// statement and operator are set only by RecordStatement.
+	statement *SealedStatement
+	operator  string
 }
 
 // Recorder persists absence observations under the tenant that owns them.
@@ -374,6 +378,13 @@ func buildAbsenceEvidence(
 	}
 	if observed.AuthoritativeListAbsent != "" {
 		pairs = append(pairs, [2]string{"authoritative_list_absent", observed.AuthoritativeListAbsent})
+	}
+	if observed.statement != nil {
+		pairs = append(pairs,
+			[2]string{"provider_statement_ref", observed.statement.Ref},
+			[2]string{"provider_statement_digest", observed.statement.Digest},
+			[2]string{"provider_statement_at", observed.statement.StatedAt.UTC().Format(time.RFC3339)},
+			[2]string{"operator", observed.operator})
 	}
 	document, err := json.Marshal(pairs)
 	if err != nil {

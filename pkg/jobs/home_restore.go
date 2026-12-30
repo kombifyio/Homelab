@@ -58,17 +58,22 @@ type HomeRestoreRecipient struct {
 	NodeRef   string
 }
 
-// HomeRestoreAuthority is the durable side of a restore. It alone knows the
-// store and its key; the job layer sees ciphertext only.
-type HomeRestoreAuthority interface {
-	// Pending is the restore this deploy has to carry out, or nil. It refuses
-	// when the restore cannot run on this server.
-	Pending(ctx context.Context, tenantID, stackID, jobID, serverID string) (*HomeRestoreRun, error)
+// homeRestoreOpener is the part of the authority that opens a copy.
+type homeRestoreOpener interface {
 	// Open records that kombify opens the copy now and tells the Owner, both or
 	// neither.
 	Open(ctx context.Context, run HomeRestoreRun) error
 	// Seal returns read-only access to the copy for exactly this server.
 	Seal(ctx context.Context, run HomeRestoreRun, recipient HomeRestoreRecipient) ([]byte, error)
+}
+
+// HomeRestoreAuthority is the durable side of a restore. It alone knows the
+// store and its key; the job layer sees ciphertext only.
+type HomeRestoreAuthority interface {
+	homeRestoreOpener
+	// Pending is the restore this deploy has to carry out, or nil. It refuses
+	// when the restore cannot run on this server.
+	Pending(ctx context.Context, tenantID, stackID, jobID, serverID string) (*HomeRestoreRun, error)
 	// Close ends the read access and records how the attempt ended. evidence is
 	// nil after a failure.
 	Close(ctx context.Context, run HomeRestoreRun, evidence *stackkitcommand.HomeRestoreEvidence, failure string) error
@@ -147,6 +152,12 @@ func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, bas
 			result[homeRestoreResultField] = restored
 		})
 	}
+	return prepareRestoredHome(ctx, sender, r.job.ID, base, release, admitTrust)
+}
+
+// prepareRestoredHome makes the restored settings those of this server and
+// returns the name of the StackSpec the copy brought.
+func prepareRestoredHome(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release, admitTrust advancedTrustAdmission) (string, error) {
 	// The copy brought the inventory of the lost server. This server's own one
 	// has to be there before anything is planned from the restored settings.
 	prepareCtx, cancel := context.WithTimeout(ctx, managedStackKitPreApplyTimeout)
@@ -156,7 +167,7 @@ func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, bas
 	request.AddressPrefix, request.BoundSpecPath = "", ""
 	if len(base.AdvancedTrustBundle) != 0 {
 		request.Operation = StackKitLifecycleAdvancedTrustImport
-		dispatched, result, commandID, err := r.onRestoredHome(prepareCtx, "-restored", request, release)
+		dispatched, result, commandID, err := onRestoredHome(prepareCtx, sender, jobID+"-restored", request, release)
 		if err != nil {
 			return "", err
 		}
@@ -173,7 +184,7 @@ func (r *deployRollout) restoreHome(ctx context.Context, run HomeRestoreRun, bas
 			// Command IDs are unique per server.
 			scope = fmt.Sprintf("-restored-%d", index+1)
 		}
-		_, _, _, err := r.onRestoredHome(prepareCtx, scope, request, release)
+		_, _, _, err := onRestoredHome(prepareCtx, sender, jobID+scope, request, release)
 		if err == nil {
 			return name, nil
 		}
@@ -203,17 +214,17 @@ func restoredSpecNames(base StackKitLifecycleRequest) []string {
 	return names
 }
 
-func (r *deployRollout) onRestoredHome(ctx context.Context, scope string, request StackKitLifecycleRequest, release stackkitrelease.Release) (dispatched *agentpb.StackKitCommand, result *agentpb.StackKitResult, commandID string, err error) {
+func onRestoredHome(ctx context.Context, sender StackKitCommandSender, scope string, request StackKitLifecycleRequest, release stackkitrelease.Release) (dispatched *agentpb.StackKitCommand, result *agentpb.StackKitResult, commandID string, err error) {
 	if request, err = NormalizeStackKitLifecycleRequest(request); err != nil {
 		return nil, nil, "", err
 	}
-	result, commandID, err = dispatchTypedStackKitOperation(ctx, r.cfg.StackKitCommander, r.job.ID+scope, request, release, func(command *agentpb.StackKitCommand) { dispatched = command })
+	result, commandID, err = dispatchTypedStackKitOperation(ctx, sender, scope, request, release, func(command *agentpb.StackKitCommand) { dispatched = command })
 	return dispatched, result, commandID, err
 }
 
 // openHomeOnServer runs the two commands of a restore: the server makes a
 // one-time key, and the store access sealed to it lets StackKits read the copy.
-func openHomeOnServer(ctx context.Context, authority HomeRestoreAuthority, sender StackKitCommandSender, run HomeRestoreRun, base StackKitLifecycleRequest, release stackkitrelease.Release) (*stackkitcommand.HomeRestoreEvidence, error) {
+func openHomeOnServer(ctx context.Context, authority homeRestoreOpener, sender StackKitCommandSender, run HomeRestoreRun, base StackKitLifecycleRequest, release stackkitrelease.Release) (*stackkitcommand.HomeRestoreEvidence, error) {
 	fail := func(operation, commandID string, err error) (*stackkitcommand.HomeRestoreEvidence, error) {
 		return nil, &typedStackKitOperationError{Operation: operation, CommandID: commandID, Err: err}
 	}

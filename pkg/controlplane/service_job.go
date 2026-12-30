@@ -20,6 +20,17 @@ type ServiceOperationJobStore interface {
 // latter may be reconciled, while the former must never re-enqueue that key.
 var ErrServiceOperationBusy = errors.New("controlplane: service operation remains unresolved")
 
+// ErrFirstSetupApprovalTaken refuses a job whose household approval another job
+// of the stack already carries, however that one ended. It is no ErrConflict:
+// the job ID is free and there is nothing to replay.
+var ErrFirstSetupApprovalTaken = errors.New("controlplane: the first setup approval belongs to another job")
+
+func firstSetupApprovalDigest(payload map[string]any) string {
+	approval, _ := payload["first_setup_approval"].(map[string]any)
+	digest, _ := approval["digest"].(string)
+	return digest
+}
+
 func serviceJobTarget(result, payload map[string]any, serviceID string) bool {
 	receipt, _ := result["service_action_receipt"].(map[string]any)
 	receiptID, _ := receipt["service_id"].(string)

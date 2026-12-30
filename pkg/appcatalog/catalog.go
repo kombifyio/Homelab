@@ -76,13 +76,19 @@ type Entry struct {
 	UseCaseSlug string `json:"use_case_slug,omitempty"`
 	// FirstClassPackage is the canonical StackKits package ID for a first_class app.
 	FirstClassPackage string `json:"first_class_package,omitempty"`
-	// AdoptionMode is the recommended adoption path ("adopt_in_place",
-	// "stack_it", or "connect_existing").
+	// AdoptionMode is the adoption path of the application by itself
+	// ("adopt_in_place", "stack_it", "connect_existing" or "unsupported"). How
+	// one installation runs can still rule it out.
 	AdoptionMode string `json:"adoption_mode,omitempty"`
 	// VendorName is the human-readable upstream vendor or project name.
 	VendorName string `json:"vendor_name,omitempty"`
 	// DocsURL is the upstream documentation or guide URL for the application.
 	DocsURL string `json:"docs_url,omitempty"`
+	// Summary and Links are what the owner says about an application of their
+	// own (its profile). A catalog application has none: GuideURL, Clients and
+	// Vendor describe it. An entry with Links names exactly these.
+	Summary string      `json:"summary,omitempty"`
+	Links   []EntryLink `json:"links,omitempty"`
 	// Infra entries are plumbing (proxy, updater, agent) and stay in the System
 	// bucket instead of becoming an Application.
 	Infra bool `json:"-"`
@@ -99,6 +105,15 @@ type Entry struct {
 	webScheme string
 	// icon is the mirrored icon slug when it differs from the id.
 	icon string
+}
+
+// EntryLink is one link an owner gave their own application, shown as text the
+// person opens. Platform is set only on a client link.
+type EntryLink struct {
+	Kind     string `json:"kind"`
+	Platform string `json:"platform,omitempty"`
+	Label    string `json:"label"`
+	URL      string `json:"url"`
 }
 
 // WebScheme is the scheme the default web port speaks: "https" only when the
@@ -251,7 +266,7 @@ type Subject struct {
 	// (RecognitionLabels): layer 1, read before the image.
 	Labels map[string]string
 	// Fingerprint is the application id the Guard proved over HTTP on the
-	// unit's own published port: layer 3, read after image and name.
+	// unit's own published port: layer 4 of Match.
 	Fingerprint string
 }
 
@@ -455,7 +470,9 @@ func Lookup(id string) *Entry {
 //  2. the image repository: the hand entries first, then the generated table;
 //  3. the unit, compose service or systemd name: the released catalog id, the
 //     hand name patterns, then a generated application id;
-//  4. the application the Guard proved over HTTP on the unit's own port.
+//  4. the application the Guard proved over HTTP on the unit's own port. It is
+//     proof where a name is a hint, so it overrules a name, except that of
+//     plumbing: a proxy answers with the application behind it.
 //
 // The most specific pattern wins within a layer; the earlier entry wins a tie.
 func Match(subject Subject) *Entry {
@@ -473,6 +490,17 @@ func Match(subject Subject) *Entry {
 			return withEvidence(entry, EvidenceImage)
 		}
 	}
+	named := matchByName(subject)
+	if subject.Fingerprint != "" && (named == nil || !named.Infra) {
+		if entry := lookupKnown(subject.Fingerprint, true); entry != nil {
+			return withEvidence(entry, EvidenceHTTPFingerprint)
+		}
+	}
+	return named
+}
+
+// matchByName is layer 3 of Match.
+func matchByName(subject Subject) *Entry {
 	candidates := [2]string{subject.Name, subject.ComposeService}
 	var tokenized [2][]string
 	for idx, raw := range candidates {
@@ -509,16 +537,16 @@ func Match(subject Subject) *Entry {
 			return withEvidence(entry, EvidenceName)
 		}
 	}
-	if subject.Fingerprint != "" {
-		if entry := lookupKnown(subject.Fingerprint, true); entry != nil {
-			return withEvidence(entry, EvidenceHTTPFingerprint)
-		}
-	}
 	return nil
 }
 
 func withEvidence(entry *Entry, evidence string) *Entry {
 	entry.Evidence = evidence
+	// A name is a hint: a foreign image called "wiki" is not the StackKits
+	// application of that name. Only an in-place application stays protected.
+	if (evidence == EvidenceName || evidence == EvidenceReleasedCatalog) && entry.AdoptionMode != AdoptionModeInPlace {
+		entry.AdoptionMode = AdoptionModeStackIt
+	}
 	return entry
 }
 

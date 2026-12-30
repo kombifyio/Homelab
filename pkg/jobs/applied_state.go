@@ -51,8 +51,10 @@ const (
 
 // AppliedStateCatalog is the use-case catalog Homelab runs with and the
 // archive digest of the pinned release it belongs to. It resolves workloads
-// only of a result produced by exactly that release.
+// only of a result produced by exactly that release. Servers are the active
+// servers of the job's deployment (AppliedStateActiveServers).
 type AppliedStateCatalog struct {
+	Servers []controlplane.ServerRuntime
 	Catalog *stackkitrelease.UseCaseCatalog
 	Release controlplane.AppliedRelease
 }
@@ -86,6 +88,8 @@ var appliedStateUnchangedOperations = []string{
 	StackKitLifecycleServiceRestart,
 	// monitoring_reconcile changes only the node's Uptime Kuma monitors, never a workload.
 	StackKitLifecycleMonitoringReconcile,
+	// application_setup changes settings inside an application, never which one runs.
+	StackKitLifecycleApplicationSetup, StackKitLifecycleApplicationSetupPreview,
 	StackKitLifecycleServicePilotLogSeed, StackKitLifecycleServicePilotLogClear,
 	StackKitLifecycleBackupRun, StackKitLifecycleBackupConfigure, StackKitLifecycleBackupRestore,
 	StackKitLifecycleBackupRestoreAbandon,
@@ -97,6 +101,12 @@ var appliedStateUnchangedOperations = []string{
 // running job of which does not make the record "changing".
 func AppliedStateUnchangedOperations() []string {
 	return append([]string(nil), appliedStateUnchangedOperations...)
+}
+
+// AppliedStateUnchangedOutcomes are the operations and the refusals before any
+// change that leave the record as it is (AppliedStateChangeForJob).
+func AppliedStateUnchangedOutcomes() []string {
+	return append(AppliedStateUnchangedOperations(), refusedBeforeChange...)
 }
 
 // appliedStateMutatingJobTypes change what a deployment runs outside the
@@ -159,7 +169,7 @@ func AppliedStateChangeForJob(job JobSnapshot, catalog AppliedStateCatalog) (App
 		}
 		return AppliedStateChange{}, false
 	case JobTypeStackKitLifecycle:
-		return appliedStateLifecycleChange(job, tenantID, stackID, invalidate, verify)
+		return appliedStateLifecycleChange(job, catalog.Servers, tenantID, stackID, invalidate, verify)
 	}
 	if !appliedStateMutatingJobTypes[job.Type] || job.StartedAt == nil {
 		return AppliedStateChange{}, false
@@ -193,16 +203,93 @@ func AppliedStateChangeForJob(job JobSnapshot, catalog AppliedStateCatalog) (App
 	return invalidate("", string(job.Type), AppliedStateReasonRolloutFailed, controlplane.AppliedRelease{})
 }
 
+// appliedStateNodeRef is the StackSpec node a lifecycle job ran on. The job of
+// a one-node kit names the server by its host name, while the result and the
+// rollout's record name the kit's node; the record keeps one row per node, so
+// both must use the node's name. A server that joined such a home has a node of
+// its own, which its server record names. known is false when nothing says which
+// row the job is about.
+func appliedStateNodeRef(payload map[string]interface{}, servers []controlplane.ServerRuntime) (nodeRef string, known bool) {
+	named := strings.TrimSpace(stringFromInterface(payload[nodeRefField]))
+	kit := NormalizeStackKitRef(firstNonEmpty(stringFromInterface(payload[stackKitRecordKey]),
+		stringFromInterface(payload["stackkit_catalog_ref"]), stringFromInterface(payload["catalog_ref"])))
+	if named == "" || (isNodeBesideOthers(named) && kit != DefaultBasementKitRef && kit != DefaultCloudKitRef) {
+		return named, true
+	}
+	agentID, joined := stringFromInterface(payload["agent_id"]), false
+	for _, server := range servers {
+		node := appliedStateServerNode(server)
+		if agentID != "" && server.WorkerID == agentID && node != "" {
+			return node, true
+		}
+		joined = joined || node == named
+	}
+	switch node, err := StackKitNodeRefForAgent(kit, named); {
+	case joined:
+		return named, true
+	case len(servers) > 1:
+		return named, false
+	case err == nil:
+		return node, true
+	}
+	// The job may not say its kit; the kits' node names are distinct.
+	return named, kit == "" && isOnlyKitNode(named)
+}
+
+func appliedStateServerNode(server controlplane.ServerRuntime) string {
+	return strings.TrimSpace(stringFromInterface(server.Metadata["spec_node_id"]))
+}
+
+// AppliedStateActiveServers are the servers that hold a deployment's nodes now.
+func AppliedStateActiveServers(servers []controlplane.ServerRuntime, stackID string) []controlplane.ServerRuntime {
+	var active []controlplane.ServerRuntime
+	for _, server := range servers {
+		if strings.TrimSpace(server.StackID) == stackID && server.DecommissionedAt == nil {
+			active = append(active, server)
+		}
+	}
+	return active
+}
+
+// AppliedStateChangeScope is the node StackChangeSince asks about. Jobs name
+// the only server of a one-node kit by its host name, so there every job of the
+// deployment counts; a node beside others has jobs that are not its own.
+func AppliedStateChangeScope(nodeRef string, active []controlplane.ServerRuntime) string {
+	if isNodeBesideOthers(nodeRef) || len(active) > 1 {
+		return nodeRef
+	}
+	return ""
+}
+
+// appliedStateOnlyNode reports a result that covers the one node of a one-node
+// kit in a deployment with one server.
+func appliedStateOnlyNode(verification controlplane.AppliedStateVerification, active []controlplane.ServerRuntime) bool {
+	only := verification.ScopeNodeRef
+	for node := range verification.NodeWorkloads {
+		if only != "" && node != only {
+			return false
+		}
+		only = node
+	}
+	return len(active) == 1 && isOnlyKitNode(only)
+}
+
 func appliedStateLifecycleChange(
 	job JobSnapshot,
+	servers []controlplane.ServerRuntime,
 	tenantID, stackID string,
 	invalidate func(nodeRef, operation, reason string, release controlplane.AppliedRelease) (AppliedStateChange, bool),
 	verify func(result map[string]interface{}, nodeRef, operation string, release controlplane.AppliedRelease, fromVerify bool) (AppliedStateChange, bool),
 ) (AppliedStateChange, bool) {
 	operation := strings.ToLower(stringFromInterface(job.Payload["operation"]))
-	nodeRef := stringFromInterface(job.Payload["node_ref"])
+	nodeRef, known := appliedStateNodeRef(job.Payload, servers)
 	if operation == "" || boolFromInterface(job.Payload["dry_run"]) {
 		return AppliedStateChange{}, false
+	}
+	changed := nodeRef
+	if !known {
+		// Any row may be the changed one, so none stays verified.
+		changed = ""
 	}
 	completed := job.State == JobStateCompleted && boolFromInterface(job.Result["success"])
 	// The release the node ran this command with.
@@ -224,7 +311,7 @@ func appliedStateLifecycleChange(
 		hasDrift, known := report["has_drift"].(bool)
 		switch {
 		case (known && hasDrift) || stringFromInterface(report["status"]) == "drifted":
-			return invalidate(nodeRef, operation, AppliedStateReasonDriftDetected, release)
+			return invalidate(changed, operation, AppliedStateReasonDriftDetected, release)
 		case known && job.StartedAt != nil && appliedStateDriftClean(report):
 			return AppliedStateChange{Confirmation: &controlplane.AppliedStateConfirmation{
 				TenantID: tenantID, StackID: stackID, NodeRef: nodeRef, CheckedAt: job.StartedAt.UTC(),
@@ -246,7 +333,7 @@ func appliedStateLifecycleChange(
 	if operation == StackKitLifecycleHomeReach && HomeReachLeftHome(job.Result) {
 		return AppliedStateChange{}, false
 	}
-	if operation == StackKitLifecycleApply && completed {
+	if operation == StackKitLifecycleApply && completed && known {
 		if change, ok := verify(job.Result, nodeRef, operation, release, false); ok {
 			return change, true
 		}
@@ -261,13 +348,13 @@ func appliedStateLifecycleChange(
 				return change, true
 			}
 		}
-		return invalidate(nodeRef, operation, AppliedStateReasonChangeSetVerify, release)
+		return invalidate(changed, operation, AppliedStateReasonChangeSetVerify, release)
 	}
 	if operation == StackKitLifecycleUpgrade || operation == StackKitLifecycleRollback {
 		// The node runs another release afterwards, or it is not known which.
 		release = controlplane.AppliedRelease{}
 	}
-	return invalidate(nodeRef, operation, AppliedStateReasonLifecycleChange, release)
+	return invalidate(changed, operation, AppliedStateReasonLifecycleChange, release)
 }
 
 // appliedStateDriftClean reads a drift report as clean only when it names no
@@ -367,6 +454,7 @@ func appliedStateVerification(jobID string, result map[string]interface{}, scope
 	if scopeNodeRef == "" && len(verification.NodeWorkloads) == 0 {
 		return controlplane.AppliedStateVerification{}, false
 	}
+	verification.OnlyNode = appliedStateOnlyNode(verification, catalog.Servers)
 	return verification, true
 }
 

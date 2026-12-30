@@ -30,6 +30,18 @@ type Request struct {
 	TenantID, OwnerID, StackID, NodeID, IdempotencyKey string
 	Placement                                          Placement
 }
+
+// LeaseID names the one guest reserved for this owner, stack and node. It is
+// the same before and after the reservation.
+func (r Request) LeaseID() string {
+	identity := guestIdentity(r)
+	return "substrate-" + hex.EncodeToString(identity[:20])
+}
+
+func guestIdentity(r Request) [sha256.Size]byte {
+	return sha256.Sum256([]byte(r.TenantID + "\x00" + r.OwnerID + "\x00" + r.StackID + "\x00" + r.NodeID))
+}
+
 type Result struct {
 	LeaseID     string `json:"lease_id"`
 	ServerID    string `json:"server_id"`
@@ -97,8 +109,8 @@ func (s *Service) Prepare(ctx context.Context, r Request) (Result, error) {
 	intentHash := hex.EncodeToString(hash[:])
 	requestKey := sha256.Sum256([]byte(r.TenantID + "\x00" + r.OwnerID + "\x00" + r.StackID + "\x00" + r.IdempotencyKey))
 	requestKeyHash := hex.EncodeToString(requestKey[:])
-	identity := sha256.Sum256([]byte(r.TenantID + "\x00" + r.OwnerID + "\x00" + r.StackID + "\x00" + r.NodeID))
-	leaseID := "substrate-" + hex.EncodeToString(identity[:20])
+	identity := guestIdentity(r)
+	leaseID := r.LeaseID()
 	// The lock spans the separate native admission transaction. It selects only
 	// a free slot; the native database unique constraint remains the final fence.
 	conn, err := tenantcontext.Database(ctx, s.db).Conn(ctx)

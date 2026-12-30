@@ -388,6 +388,70 @@
     {
       "version": "259_homelab_identity_join_job_type.sql",
       "sha256": "74d9d52458980748b30df53494ebdcb1e20ed3ad1ca24c078bb9acc74e09fea4"
+    },
+    {
+      "version": "260_remote_copy_max_bytes.additive.sql",
+      "sha256": "bdbf0f76df2d6f2a1a187f19c607dfb62bc414de9fedf00d191d717142783029"
+    },
+    {
+      "version": "261_support_replacement_offer_limits.sql",
+      "sha256": "3190fafadc00b1d1ef711eee6c0c3df3e50d2a162c8e4742843dbccdc44cb677"
+    },
+    {
+      "version": "262_home_graph_remove_areas.additive.sql",
+      "sha256": "6d1f00c3188cf1112c4d02a211e6488cbc27a30f7d49b6dda20f8718e8acf732"
+    },
+    {
+      "version": "263_home_graph_target.additive.sql",
+      "sha256": "27702efbd5f862ad305b97f610bf57dbda26a2e87812541bb6f9fa8914aec30b"
+    },
+    {
+      "version": "264_guard_connector.additive.sql",
+      "sha256": "abe7e24cdd1a5676ce184eecf0a2e2875a3b8c1aed26dbe9676dc12d1b586d5d"
+    },
+    {
+      "version": "265_ril_incidents.additive.sql",
+      "sha256": "fe8450ad4f34f09ab4b232a46b0cb92accf907f08a6d4cfdab4ec71cdea6a43c"
+    },
+    {
+      "version": "266_ril_incidents_datasubject_select.sql",
+      "sha256": "df187d3815e91c110e6e602879e41fb610a7935a6b2ac56dd7e6bcc8ee9254ba"
+    },
+    {
+      "version": "267_home_assistant_local_reads.sql",
+      "sha256": "8f73f30a0840913fc416915be3ba71d0bf080683cb780323d1f990739d8a5cfb"
+    },
+    {
+      "version": "268_backup_copy_release.additive.sql",
+      "sha256": "77460c2607c0f9d4967b1556c100430d9eb9d0bc55ce456339db1abc0a771afa"
+    },
+    {
+      "version": "269_former_copy_release.additive.sql",
+      "sha256": "534737b612801fcea86fb7f025985bb3d737cb81dbbc3df3c0299663d0ef4360"
+    },
+    {
+      "version": "270_home_assistant_observed_access.additive.sql",
+      "sha256": "6871d6d1f08691178c3995ec8d4ba8b26050c894479ac0e21b2fdc8d29061e37"
+    },
+    {
+      "version": "271_retained_read_access.additive.sql",
+      "sha256": "4dd12d5fd9001f0e112f49b51c2a7ecfbf53250df56a690f144120a2546a6fb9"
+    },
+    {
+      "version": "272_backup_copy_home_end.additive.sql",
+      "sha256": "2692dcd288813fe4705a99120007eed4d7e324740641c12d42b95fe48898554f"
+    },
+    {
+      "version": "273_former_copy_home_end.additive.sql",
+      "sha256": "ff1efcdc73d42a38bdfbad4c8ed81534e7ab24e46f720fe72205a597e098503d"
+    },
+    {
+      "version": "274_managed_copy_upload.additive.sql",
+      "sha256": "6a6def6b886af4165516f843372d556eaeda81b47696259c5826f28bc398a123"
+    },
+    {
+      "version": "275_own_application_recipes.sql",
+      "sha256": "a6981314ae27c1661d3a5c3837c2bd1961d65d56eb9121d85e8e923c8ccf0b8f"
     }
   ],
   "database_target": "core",

@@ -36,13 +36,13 @@ func (b BackupView) NoBackup() bool {
 }
 
 // BackupGap reports that the newest look at the backup, whatever its age, found
-// a snapshot nobody can vouch for: the repository did not open, or an Apply that
+// a snapshot nobody can vouch for: the repository did not open, or a change that
 // did not finish left applications no backup holds.
 func (v View) BackupGap() bool { return v.backupGap }
 
 func backupGap(posture *Posture) bool {
 	return posture != nil && posture.Backup.Status == ObservationObserved &&
-		(!posture.Backup.Ready || posture.Backup.ReasonCode == stackkitcommand.BackupApplyUnfinished)
+		(!posture.Backup.Ready || stackkitcommand.BackupLeavesApplicationsOut(posture.Backup.ReasonCode))
 }
 
 // BackupRunFailed reports that the newest look, whatever its age, found the last

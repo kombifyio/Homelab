@@ -98,6 +98,11 @@ func (r ManagedServiceRecovery) Recover(ctx context.Context, claim signals.Claim
 	if card.Status == "awaiting_approval" && (!card.OpenDefaultAllowed || card.RequiresHumanApproval || card.Approval != nil) {
 		return notAdmitted(claim, actions.ErrApprovalRequired)
 	}
+	// Only a card from before the installation changed its command channel gets
+	// here: bind prepares none. Trying again would not help either.
+	if r.Cards.ChannelUnsupported && card.Status == "awaiting_approval" {
+		return notAdmitted(claim, actions.ErrCommandChannelUnsupported)
+	}
 	begin.Now = time.Now().UTC()
 	completed, err := r.Cards.Launcher.Execute(ctx, begin)
 	// Completing the claim also retires a pending automatic card.

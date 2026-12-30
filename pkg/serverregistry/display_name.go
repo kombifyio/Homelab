@@ -50,22 +50,14 @@ func HostingerServerLabel(value string) string {
 	return value
 }
 
-// DisplayQualifier distinguishes one of several servers that still share a
-// display name after Hostinger SRV extraction. It prefers a provider id, then
-// offering, then a short durable id — never a second copy of the same name.
-func DisplayQualifier(providerID, offering, id string) string {
+// DisplayQualifier is the provider, or else the offering, of a server that
+// shares its display name with another one. Empty when neither is known.
+func DisplayQualifier(providerID, offering string) string {
 	if providerID = strings.TrimSpace(providerID); providerID != "" {
 		if label := HostingerServerLabel(providerID); label != "" {
 			return label
 		}
 		return providerID
 	}
-	if offering = strings.ReplaceAll(strings.TrimSpace(offering), "_", " "); offering != "" {
-		return offering
-	}
-	id = strings.TrimSpace(id)
-	if len(id) > 6 {
-		return id[len(id)-6:]
-	}
-	return id
+	return strings.ReplaceAll(strings.TrimSpace(offering), "_", " ")
 }

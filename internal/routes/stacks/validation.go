@@ -4,11 +4,17 @@ package stacks
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/kombifyio/homelab/internal/providercatalog"
+	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/specv2"
 
 	"gopkg.in/yaml.v3"
 )
@@ -44,6 +50,51 @@ func ParseYAMLOrJSON(data []byte) (map[string]interface{}, error) {
 	}
 
 	return result, nil
+}
+
+// isNativeImport identifies documents claiming Architecture v2, including
+// mixed or incomplete intent, so only StackKits decides whether they bind.
+func isNativeImport(spec map[string]any) bool {
+	version, _ := spec["apiVersion"].(string)
+	version = strings.TrimSpace(version)
+	return (strings.HasPrefix(version, "stackkit/") && version != "stackkit/v1") || len(specv2.MixedVersionFields(spec)) != 0
+}
+
+func (h importExportRouteHandlers) validateNativeImport(e *httpx.Event, document, inventory []byte) (specv2.CandidateValidation, error) {
+	validator := h.candidateValidator
+	if validator == nil {
+		validator, _ = currentSpecMigrator().(specv2.CandidateValidator)
+	}
+	if validator == nil {
+		slog.WarnContext(e.Request.Context(), "native_import_candidate_validation_unavailable", "reason", "validator_not_configured")
+		return specv2.CandidateValidation{}, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"Pinned StackKits candidate validation is temporarily unavailable", map[string]any{
+				detailsKeyReasonCode: "stack_spec_validation_unavailable", detailsKeyRetryable: true,
+			})
+	}
+	result, err := validator.ValidateCandidate(e.Request.Context(), document, inventory)
+	if err == nil {
+		return result, nil
+	}
+	if errors.Is(err, specv2.ErrCandidateValidationTooLarge) {
+		return specv2.CandidateValidation{}, httpx.Reject(e, http.StatusRequestEntityTooLarge, ksapi.ErrCodeBadRequest,
+			"Import candidate exceeds size limit", map[string]any{
+				detailsKeyReasonCode: "import_body_too_large", detailsKeyRetryable: false, "max_bytes": specv2.MaxCandidateSpecBytes,
+			})
+	}
+	if errors.Is(err, specv2.ErrCandidateValidationBusy) {
+		slog.WarnContext(e.Request.Context(), "native_import_candidate_validation_busy", "error", err)
+		e.Response.Header().Set("Retry-After", "2")
+		return specv2.CandidateValidation{}, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"StackKits candidate validation is temporarily busy; retry shortly", map[string]any{
+				detailsKeyReasonCode: "stack_spec_validation_busy", detailsKeyRetryable: true,
+			})
+	}
+	slog.WarnContext(e.Request.Context(), "native_import_candidate_validation_failed", "error", err)
+	return specv2.CandidateValidation{}, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+		"Pinned StackKits candidate validation is temporarily unavailable", map[string]any{
+			detailsKeyReasonCode: "stack_spec_validation_unavailable", detailsKeyRetryable: true,
+		})
 }
 
 // ValidateKombinationSpec validates a kombination spec and returns validation results.

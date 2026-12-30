@@ -10,16 +10,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
-	"github.com/kombifyio/homelab/pkg/monthlyruntime"
-	"github.com/kombifyio/homelab/pkg/runtimeidentity"
-	"github.com/kombifyio/homelab/pkg/serverregistry"
-	"github.com/kombifyio/homelab/pkg/vmleases"
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
 
@@ -86,33 +81,16 @@ func (h workerRouteHandlers) connectServer(e *httpx.Event) error {
 	if idempotencyErr != nil {
 		return httpx.BadRequest(e, idempotencyErr.Error(), nil)
 	}
-	if serverID := strings.TrimSpace(req.ServerID); serverID != "" {
-		if h.serverStore == nil {
-			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Server store is required for server connect", nil)
-		}
-		server, err := h.serverStore.GetServerRuntime(e.Request.Context(), tenantID, serverID)
-		if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (server == nil || server.OwnerSubjectID != ownerID)) {
-			return httpx.NotFound(e, "Server not found")
-		}
-		if err != nil {
-			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
-		}
+	if finished, err := h.rejectForeignConnectServer(e, tenantID, ownerID, strings.TrimSpace(req.ServerID)); finished {
+		return err
 	}
-	if workerID := strings.TrimSpace(req.RuntimeAgentID); workerID != "" {
-		worker, err := h.wst.GetWorker(e.Request.Context(), tenantID, workerID)
-		if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (worker == nil || worker.OwnerSubjectID != ownerID)) {
-			return httpx.NotFound(e, "Worker not found")
-		}
-		if err != nil {
-			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch worker", nil)
-		}
+	if finished, err := h.rejectForeignConnectWorker(e, tenantID, ownerID, strings.TrimSpace(req.RuntimeAgentID)); finished {
+		return err
 	}
 	stackID := strings.TrimSpace(req.StackID)
 	leaseID := strings.TrimSpace(req.LeaseID)
-	if leaseID != "" {
-		if !h.validateManagedRuntimeLeaseForConnect(e, tenantID, ownerID, stackID, leaseID) {
-			return nil
-		}
+	if leaseID != "" && !h.validateManagedRuntimeLeaseForConnect(e, tenantID, ownerID, stackID, leaseID) {
+		return nil
 	}
 	result, err := h.connectServerApplication(e.Request.Context(), workerConnectCommand{
 		TenantID: tenantID, OwnerID: ownerID, Request: req,
@@ -130,119 +108,52 @@ func (h workerRouteHandlers) connectServer(e *httpx.Event) error {
 	return h.writeWorkerEnrollmentResponse(e, result.Enrollment)
 }
 
-// connectServerApplication is the single application-level composition for
-// user-facing Connect and trusted demo reconciliation. It owns the stable
-// worker/server binding and one-way credential persistence; authenticated
-// heartbeat/inventory routes remain the sole observation and service authority.
-func (h workerRouteHandlers) connectServerApplication(ctx context.Context, command workerConnectCommand) (*workerConnectResult, error) {
-	if h.wst == nil {
-		return nil, fmt.Errorf("worker store is required")
-	}
-	tenantID := strings.TrimSpace(command.TenantID)
-	ownerID := strings.TrimSpace(command.OwnerID)
-	req := normalizeWorkerConnectRequest(command.Request)
-	stackID := strings.TrimSpace(req.StackID)
-	leaseID := strings.TrimSpace(req.LeaseID)
-	if tenantID == "" || ownerID == "" {
-		return nil, fmt.Errorf("%w: tenant and owner are required", controlplane.ErrConflict)
-	}
-	serverID := strings.TrimSpace(req.ServerID)
-	if leaseID != "" {
-		serverID = runtimeidentity.LeaseServerID(leaseID)
-	}
+// rejectForeignConnectServer answers a named server the caller does not own.
+// finished reports that the request has been answered.
+func (h workerRouteHandlers) rejectForeignConnectServer(e *httpx.Event, tenantID, ownerID, serverID string) (finished bool, _ error) {
 	if serverID == "" {
-		serverID = h.plannedServerIDForStack(ctx, tenantID, ownerID, stackID, false)
+		return false, nil
 	}
-	if serverID == "" {
-		serverID = "server_" + stableRouteID(tenantID, ownerID, stackID, req.Hostname)
+	if h.serverStore == nil {
+		return true, httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Server store is required for server connect", nil)
 	}
-	runtimeAgentID := strings.TrimSpace(req.RuntimeAgentID)
-	if runtimeAgentID == "" {
-		runtimeAgentID = "runtime_" + stableRouteID(tenantID, serverID)
+	server, err := h.serverStore.GetServerRuntime(e.Request.Context(), tenantID, serverID)
+	if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (server == nil || server.OwnerSubjectID != ownerID)) {
+		return true, httpx.NotFound(e, "Server not found")
 	}
+	if err != nil {
+		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
+	}
+	return false, nil
+}
 
-	serverMissing := false
-	serverNeedsEnrollment := false
-	if h.serverStore != nil {
-		existingServer, serverErr := h.serverStore.GetServerRuntime(ctx, tenantID, serverID)
-		if serverErr != nil && !errors.Is(serverErr, controlplane.ErrNotFound) {
-			return nil, serverErr
-		}
-		serverMissing = errors.Is(serverErr, controlplane.ErrNotFound)
-		if !serverMissing {
-			if canClaimPlannedServer(*existingServer, tenantID, ownerID, stackID, serverID) {
-				serverNeedsEnrollment = true
-			} else if err := validateServerConnectBinding(*existingServer, tenantID, ownerID, stackID, serverID, runtimeAgentID); err != nil {
-				return nil, err
-			}
-		}
+// rejectForeignConnectWorker answers a named worker the caller does not own.
+// finished reports that the request has been answered.
+func (h workerRouteHandlers) rejectForeignConnectWorker(e *httpx.Event, tenantID, ownerID, workerID string) (finished bool, _ error) {
+	if workerID == "" {
+		return false, nil
 	}
+	worker, err := h.wst.GetWorker(e.Request.Context(), tenantID, workerID)
+	if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (worker == nil || worker.OwnerSubjectID != ownerID)) {
+		return true, httpx.NotFound(e, "Worker not found")
+	}
+	if err != nil {
+		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch worker", nil)
+	}
+	return false, nil
+}
 
-	result := &workerConnectResult{
-		ServerCreated: serverMissing,
-		Enrollment: workerEnrollmentContext{
-			WorkerID: runtimeAgentID, ServerID: serverID, RuntimeAgentID: runtimeAgentID,
-			TenantID: tenantID, OwnerID: ownerID, StackID: stackID, LeaseID: leaseID, Accepted: true,
-		},
-	}
-	now := time.Now().UTC()
-	connectCapabilities := map[string]any{
-		"server_id":         serverID,
-		"runtime_agent_id":  runtimeAgentID,
-		"mode":              firstNonEmpty(req.Mode, "advanced"),
-		"connection_mode":   req.ConnectionMode,
-		"liveness_required": "guard_inventory",
-	}
-	if leaseID != "" {
-		connectCapabilities[runtimeLeaseIDKey] = leaseID
-	}
-	// Claim the immutable tenant+worker binding before any server projection or
-	// credential write. This is a declarative enrollment, not a heartbeat:
-	// LastSeenAt remains nil until authenticated Guard traffic arrives.
-	workerProjection := controlplane.Worker{
-		ID:             runtimeAgentID,
-		TenantID:       tenantID,
-		StackID:        stackID,
-		Hostname:       firstNonEmpty(req.Hostname, serverID),
-		OS:             req.OS,
-		Arch:           req.Arch,
-		Status:         "pending",
-		Approved:       true,
-		ApprovedAt:     &now,
-		LastSeenAt:     nil,
-		Type:           "runtime",
-		Provider:       req.Provider,
-		OwnerSubjectID: ownerID,
-		Capabilities:   connectCapabilities,
-	}
-	enrollmentStore, ok := h.workerEnrollmentStore()
-	if !ok {
-		return nil, errors.New("worker enrollment store is required")
-	}
-	workerClaim, workerErr := enrollmentStore.ClaimWorkerEnrollment(ctx, controlplane.WorkerEnrollmentClaim{
-		Binding: controlplane.WorkerEnrollmentBinding{
-			TenantID: tenantID, WorkerID: runtimeAgentID, OwnerSubjectID: ownerID,
-			StackID: stackID, ServerID: serverID, RuntimeAgentID: runtimeAgentID, LeaseID: leaseID,
-		},
-		Worker: workerProjection,
-	})
-	if workerErr != nil {
-		return nil, workerErr
-	}
-	if workerClaim == nil || workerClaim.Worker == nil {
-		return nil, errors.New("worker enrollment claim returned no worker")
-	}
-	worker := workerClaim.Worker
-	result.WorkerCreated = workerClaim.Created
-	if h.serverStore != nil && (serverMissing || serverNeedsEnrollment) {
-		source := firstNonEmpty(command.EnrollmentSource, "connect-request")
-		if err := h.projectServerEnrollmentWithMetadata(
-			ctx, *worker, serverID, leaseID, time.Now().UTC(), source, command.EnrollmentMetadata,
-		); err != nil {
-			return nil, err
-		}
-	}
-
+// applyWorkerConnectCredential mints, ensures or only reports the worker
+// credential, as the command's credential policy says.
+func (h workerRouteHandlers) applyWorkerConnectCredential(
+	ctx context.Context,
+	command workerConnectCommand,
+	identity workerConnectIdentity,
+	worker *controlplane.Worker,
+	result *workerConnectResult,
+) error {
+	tenantID, ownerID, stackID := identity.tenantID, identity.ownerID, identity.stackID
+	serverID, runtimeAgentID, req := identity.serverID, identity.runtimeAgentID, identity.req
 	policy := command.CredentialPolicy
 	if policy == "" {
 		policy = workerConnectCredentialStrict
@@ -252,7 +163,7 @@ func (h workerRouteHandlers) connectServerApplication(ctx context.Context, comma
 			tenantID, ownerID, serverID, runtimeAgentID, req,
 		)
 		if digestErr != nil {
-			return nil, digestErr
+			return digestErr
 		}
 		credential, credentialErr := h.ensureWorkerCredential(ctx, workerCredentialRequest{
 			TenantID: tenantID, OwnerID: ownerID, StackID: stackID,
@@ -261,7 +172,7 @@ func (h workerRouteHandlers) connectServerApplication(ctx context.Context, comma
 			AllowExisting: policy == workerConnectCredentialEnsure,
 		})
 		if credentialErr != nil {
-			return nil, credentialErr
+			return credentialErr
 		}
 		result.CredentialIssued = credential.Changed
 		result.Enrollment.AgentToken = credential.Token
@@ -269,11 +180,11 @@ func (h workerRouteHandlers) connectServerApplication(ctx context.Context, comma
 	} else if worker != nil {
 		state, stateErr := controlplane.WorkerCredentialStateFromWorker(*worker)
 		if stateErr != nil {
-			return nil, stateErr
+			return stateErr
 		}
 		result.Enrollment.CredentialGeneration = state.Generation
 	}
-	return result, nil
+	return nil
 }
 
 type workerCredentialRequest struct {
@@ -317,65 +228,105 @@ func (h workerRouteHandlers) ensureWorkerCredential(ctx context.Context, request
 	if !ok {
 		return result, errors.New("worker credential store is required")
 	}
-
 	for attempt := 0; attempt < workerCredentialCASAttempts; attempt++ {
-		worker, getErr := h.wst.GetWorker(ctx, request.TenantID, request.RuntimeAgentID)
-		if getErr != nil {
-			return result, getErr
-		}
-		state, stateErr := controlplane.WorkerCredentialStateFromWorker(*worker)
-		if stateErr != nil {
-			return result, stateErr
-		}
-		if state.TokenSHA256 != "" &&
-			state.IdempotencySHA256 == idempotencyDigest &&
-			state.RequestSHA256 != request.RequestDigest {
-			return result, fmt.Errorf("%w: idempotency key was already used for a different worker credential request", controlplane.ErrConflict)
-		}
-		if !request.Rotate && request.AllowExisting && state.TokenSHA256 != "" {
-			return workerCredentialResult{Generation: state.Generation}, nil
-		}
-		if state.TokenSHA256 != "" &&
-			state.IdempotencySHA256 == idempotencyDigest &&
-			state.RequestSHA256 == request.RequestDigest {
-			token, deriveErr := deriveWorkerCredential(secret, request, state.Generation)
-			if deriveErr != nil {
-				return result, deriveErr
-			}
-			if workerauth.SHA256Hex(token) != state.TokenSHA256 {
-				return result, fmt.Errorf("%w: configured worker token secret cannot reproduce the active credential", controlplane.ErrConflict)
-			}
-			return workerCredentialResult{Token: token, Generation: state.Generation}, nil
-		}
-		if request.Rotate {
-			if state.Generation != request.ExpectedGeneration {
-				return result, fmt.Errorf("%w: stale worker credential generation", controlplane.ErrConflict)
-			}
-		} else if state.TokenSHA256 != "" {
-			return result, fmt.Errorf("%w: idempotency key or request does not match the active worker credential", controlplane.ErrConflict)
-		} else if state.Generation != 0 {
-			return result, fmt.Errorf("%w: tokenless worker has non-zero credential generation", controlplane.ErrConflict)
-		}
-
-		nextGeneration := state.Generation + 1
-		token, deriveErr := deriveWorkerCredential(secret, request, nextGeneration)
-		if deriveErr != nil {
-			return result, deriveErr
-		}
-		next := controlplane.WorkerCredentialState{
-			TokenSHA256: workerauth.SHA256Hex(token), IdempotencySHA256: idempotencyDigest,
-			RequestSHA256: request.RequestDigest, Generation: nextGeneration,
-		}
-		if _, casErr := store.CompareAndSwapWorkerCredential(ctx, controlplane.WorkerCredentialCAS{
-			TenantID: request.TenantID, WorkerID: request.RuntimeAgentID,
-			Expected: state, Next: next,
-		}); casErr == nil {
-			return workerCredentialResult{Token: token, Generation: nextGeneration, Changed: true}, nil
-		} else if !errors.Is(casErr, controlplane.ErrConflict) {
-			return result, casErr
+		attempted, retry, attemptErr := h.attemptWorkerCredentialUpdate(ctx, store, secret, idempotencyDigest, request)
+		if !retry {
+			return attempted, attemptErr
 		}
 	}
 	return result, fmt.Errorf("%w: concurrent worker credential update did not converge", controlplane.ErrConflict)
+}
+
+// attemptWorkerCredentialUpdate runs one compare-and-swap round. retry is true
+// only when another writer changed the credential between read and swap.
+func (h workerRouteHandlers) attemptWorkerCredentialUpdate(
+	ctx context.Context,
+	store controlplane.WorkerCredentialStore,
+	secret []byte,
+	idempotencyDigest string,
+	request workerCredentialRequest,
+) (result workerCredentialResult, retry bool, err error) {
+	worker, getErr := h.wst.GetWorker(ctx, request.TenantID, request.RuntimeAgentID)
+	if getErr != nil {
+		return result, false, getErr
+	}
+	state, stateErr := controlplane.WorkerCredentialStateFromWorker(*worker)
+	if stateErr != nil {
+		return result, false, stateErr
+	}
+	replayed, finished, replayErr := replayWorkerCredential(secret, idempotencyDigest, request, state)
+	if finished {
+		return replayed, false, replayErr
+	}
+	if admitErr := admitWorkerCredentialAdvance(request, state); admitErr != nil {
+		return result, false, admitErr
+	}
+
+	nextGeneration := state.Generation + 1
+	token, deriveErr := deriveWorkerCredential(secret, request, nextGeneration)
+	if deriveErr != nil {
+		return result, false, deriveErr
+	}
+	next := controlplane.WorkerCredentialState{
+		TokenSHA256: workerauth.SHA256Hex(token), IdempotencySHA256: idempotencyDigest,
+		RequestSHA256: request.RequestDigest, Generation: nextGeneration,
+	}
+	_, casErr := store.CompareAndSwapWorkerCredential(ctx, controlplane.WorkerCredentialCAS{
+		TenantID: request.TenantID, WorkerID: request.RuntimeAgentID,
+		Expected: state, Next: next,
+	})
+	if casErr == nil {
+		return workerCredentialResult{Token: token, Generation: nextGeneration, Changed: true}, false, nil
+	}
+	if !errors.Is(casErr, controlplane.ErrConflict) {
+		return result, false, casErr
+	}
+	return result, true, nil
+}
+
+// replayWorkerCredential answers a request the active credential already
+// satisfies. finished is false when the generation has to advance.
+func replayWorkerCredential(
+	secret []byte,
+	idempotencyDigest string,
+	request workerCredentialRequest,
+	state controlplane.WorkerCredentialState,
+) (result workerCredentialResult, finished bool, err error) {
+	if state.TokenSHA256 != "" &&
+		state.IdempotencySHA256 == idempotencyDigest &&
+		state.RequestSHA256 != request.RequestDigest {
+		return workerCredentialResult{}, true, fmt.Errorf("%w: idempotency key was already used for a different worker credential request", controlplane.ErrConflict)
+	}
+	if !request.Rotate && request.AllowExisting && state.TokenSHA256 != "" {
+		return workerCredentialResult{Generation: state.Generation}, true, nil
+	}
+	if state.TokenSHA256 != "" &&
+		state.IdempotencySHA256 == idempotencyDigest &&
+		state.RequestSHA256 == request.RequestDigest {
+		token, deriveErr := deriveWorkerCredential(secret, request, state.Generation)
+		if deriveErr != nil {
+			return workerCredentialResult{}, true, deriveErr
+		}
+		if workerauth.SHA256Hex(token) != state.TokenSHA256 {
+			return workerCredentialResult{}, true, fmt.Errorf("%w: configured worker token secret cannot reproduce the active credential", controlplane.ErrConflict)
+		}
+		return workerCredentialResult{Token: token, Generation: state.Generation}, true, nil
+	}
+	return result, false, nil
+}
+
+// admitWorkerCredentialAdvance fences who may move to the next generation.
+func admitWorkerCredentialAdvance(request workerCredentialRequest, state controlplane.WorkerCredentialState) error {
+	if request.Rotate {
+		if state.Generation != request.ExpectedGeneration {
+			return fmt.Errorf("%w: stale worker credential generation", controlplane.ErrConflict)
+		}
+	} else if state.TokenSHA256 != "" {
+		return fmt.Errorf("%w: idempotency key or request does not match the active worker credential", controlplane.ErrConflict)
+	} else if state.Generation != 0 {
+		return fmt.Errorf("%w: tokenless worker has non-zero credential generation", controlplane.ErrConflict)
+	}
+	return nil
 }
 
 func deriveWorkerCredential(secret []byte, request workerCredentialRequest, generation int64) (string, error) {
@@ -496,37 +447,9 @@ func (h workerRouteHandlers) rotateServerCredential(e *httpx.Event) error {
 		return httpx.BadRequest(e, "expected_credential_generation must be a non-negative integer", nil)
 	}
 	serverID := strings.TrimSpace(e.Request.PathValue("id"))
-	server, serverErr := h.serverStore.GetServerRuntime(e.Request.Context(), tenantID, serverID)
-	if errors.Is(serverErr, controlplane.ErrNotFound) {
-		return httpx.NotFound(e, "Server not found")
-	}
-	if serverErr != nil {
-		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to load server credential binding", nil)
-	}
-	if strings.TrimSpace(server.OwnerSubjectID) != ownerID {
-		// Another owner's server answers exactly like a missing one
-		// (platform-s95wlq).
-		return httpx.NotFound(e, "Server not found")
-	}
-	if strings.TrimSpace(server.WorkerID) == "" {
-		return httpx.Forbidden(e, "Not allowed")
-	}
-	if bindingErr := validateServerConnectBinding(
-		*server, tenantID, ownerID, server.StackID, server.ID, server.WorkerID,
-	); bindingErr != nil {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Server credential binding conflicts with runtime inventory", nil)
-	}
-	worker, workerErr := h.wst.GetWorker(e.Request.Context(), tenantID, server.WorkerID)
-	if errors.Is(workerErr, controlplane.ErrNotFound) {
-		return httpx.NotFound(e, "Runtime agent not found")
-	}
-	if workerErr != nil {
-		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to load runtime agent credential binding", nil)
-	}
-	if bindingErr := validateWorkerConnectBinding(
-		*worker, tenantID, ownerID, server.StackID, server.ID, server.WorkerID,
-	); bindingErr != nil {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Server credential binding conflicts with runtime inventory", nil)
+	server, worker, finished, err := h.loadRotatableWorkerCredential(e, tenantID, ownerID, serverID)
+	if finished {
+		return err
 	}
 	requestDigest, digestErr := workerCredentialRotationRequestDigest(
 		tenantID, ownerID, server.StackID, server.ID, server.WorkerID,
@@ -578,109 +501,46 @@ func workerCredentialRotationRequestDigest(
 	})
 }
 
-func canClaimPlannedServer(server controlplane.ServerRuntime, tenantID, ownerID, stackID, serverID string) bool {
-	return strings.TrimSpace(server.ID) == serverID &&
-		strings.TrimSpace(server.TenantID) == tenantID &&
-		strings.TrimSpace(server.OwnerSubjectID) == ownerID &&
-		strings.TrimSpace(server.StackID) == stackID &&
-		strings.TrimSpace(server.WorkerID) == "" &&
-		strings.TrimSpace(server.NodeID) == "" &&
-		strings.TrimSpace(server.LifecycleState) == string(serverregistry.LifecyclePlanned)
-}
-
-func validateWorkerConnectBinding(worker controlplane.Worker, tenantID, ownerID, stackID, serverID, runtimeAgentID string) error {
-	if strings.TrimSpace(worker.ID) != runtimeAgentID ||
-		strings.TrimSpace(worker.TenantID) != tenantID ||
-		strings.TrimSpace(worker.OwnerSubjectID) != ownerID ||
-		strings.TrimSpace(worker.StackID) != stackID ||
-		strings.TrimSpace(stringFromAny(worker.Capabilities["server_id"])) != serverID ||
-		strings.TrimSpace(stringFromAny(worker.Capabilities["runtime_agent_id"])) != runtimeAgentID {
-		return fmt.Errorf("%w: runtime agent is already bound to another tenant, owner, stack, or server", controlplane.ErrConflict)
+// loadRotatableWorkerCredential loads the server and runtime agent whose
+// credential the owner may rotate. finished reports that the request has been
+// answered.
+func (h workerRouteHandlers) loadRotatableWorkerCredential(
+	e *httpx.Event,
+	tenantID, ownerID, serverID string,
+) (_ *controlplane.ServerRuntime, _ *controlplane.Worker, finished bool, _ error) {
+	server, serverErr := h.serverStore.GetServerRuntime(e.Request.Context(), tenantID, serverID)
+	if errors.Is(serverErr, controlplane.ErrNotFound) {
+		return nil, nil, true, httpx.NotFound(e, "Server not found")
 	}
-	return nil
-}
-
-func validateServerConnectBinding(server controlplane.ServerRuntime, tenantID, ownerID, stackID, serverID, runtimeAgentID string) error {
-	if strings.TrimSpace(server.ID) != serverID ||
-		strings.TrimSpace(server.TenantID) != tenantID ||
-		strings.TrimSpace(server.OwnerSubjectID) != ownerID ||
-		strings.TrimSpace(server.StackID) != stackID ||
-		strings.TrimSpace(server.WorkerID) != runtimeAgentID ||
-		strings.TrimSpace(server.NodeID) != serverID {
-		return fmt.Errorf("%w: server is already bound to another tenant, owner, stack, or runtime agent", controlplane.ErrConflict)
+	if serverErr != nil {
+		return nil, nil, true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to load server credential binding", nil)
 	}
-	return nil
-}
-
-func (h workerRouteHandlers) plannedServerIDForStack(ctx context.Context, tenantID, ownerID, stackID string, requireUnboundWorker bool) string {
-	if h.serverStore == nil || strings.TrimSpace(stackID) == "" {
-		return ""
+	if strings.TrimSpace(server.OwnerSubjectID) != ownerID {
+		// Another owner's server answers exactly like a missing one
+		// (platform-s95wlq).
+		return nil, nil, true, httpx.NotFound(e, "Server not found")
 	}
-	servers, err := h.serverStore.ListServerRuntimesByTenant(ctx, tenantID, stackID)
-	if err != nil {
-		return ""
+	if strings.TrimSpace(server.WorkerID) == "" {
+		return nil, nil, true, httpx.Forbidden(e, "Not allowed")
 	}
-	for _, server := range servers {
-		// A fresh pairing grants access to an additional machine, not permission
-		// to replace an incumbent worker's identity or runtime credential.
-		if requireUnboundWorker && (strings.TrimSpace(server.WorkerID) != "" || strings.TrimSpace(server.LeaseID) != "") {
-			continue
-		}
-		if server.OwnerSubjectID == ownerID && server.LifecycleState != "decommissioned" {
-			return server.ID
-		}
+	if bindingErr := validateServerConnectBinding(
+		*server, tenantID, ownerID, server.StackID, server.ID, server.WorkerID,
+	); bindingErr != nil {
+		return nil, nil, true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Server credential binding conflicts with runtime inventory", nil)
 	}
-	return ""
-}
-
-// validateManagedRuntimeLeaseForConnect keeps the user-facing connect route
-// from minting a lease-bound agent token for an arbitrary, inactive, or
-// cross-tenant lease. The configured lease lister is the authority; if it is
-// absent or unavailable, the managed enrollment fails closed.
-func (h workerRouteHandlers) validateManagedRuntimeLeaseForConnect(e *httpx.Event, tenantID, ownerID, stackID, leaseID string) bool {
-	if h.managedRuntimeLeases == nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Managed runtime lease authority is unavailable; enrollment was not issued", nil)
-		return false
+	worker, workerErr := h.wst.GetWorker(e.Request.Context(), tenantID, server.WorkerID)
+	if errors.Is(workerErr, controlplane.ErrNotFound) {
+		return nil, nil, true, httpx.NotFound(e, "Runtime agent not found")
 	}
-	inventory, ok := h.managedRuntimeLeases.(managedRuntimeLeaseInventoryLister)
-	if !ok {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Managed runtime execution authority is unavailable; enrollment was not issued", nil)
-		return false
+	if workerErr != nil {
+		return nil, nil, true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to load runtime agent credential binding", nil)
 	}
-	records, err := inventory.ListInventoryByTenant(e.Request.Context(), strings.TrimSpace(tenantID))
-	if err != nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Managed runtime lease authority could not be verified; enrollment was not issued", nil)
-		return false
+	if bindingErr := validateWorkerConnectBinding(
+		*worker, tenantID, ownerID, server.StackID, server.ID, server.WorkerID,
+	); bindingErr != nil {
+		return nil, nil, true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Server credential binding conflicts with runtime inventory", nil)
 	}
-	var matched *vmleases.LeaseInventoryRecord
-	for index := range records {
-		if strings.TrimSpace(string(records[index].Lease.ID)) != strings.TrimSpace(leaseID) {
-			continue
-		}
-		if matched != nil {
-			_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Managed runtime lease authority returned duplicate inventory; enrollment was not issued", nil)
-			return false
-		}
-		matched = &records[index]
-	}
-	if matched == nil {
-		_ = httpx.Forbidden(e, "Managed runtime lease was not found for this tenant")
-		return false
-	}
-	lease := matched.Lease
-	if strings.TrimSpace(lease.Subject.OrgID) != strings.TrimSpace(tenantID) ||
-		!managedRuntimeLeaseVisibleToOwner(lease, tenantID, ownerID) ||
-		!managedRuntimeLeaseActive(lease) ||
-		!monthlyruntime.IsMonthlyRuntimeMetadata(lease.Metadata) ||
-		strings.TrimSpace(lease.Metadata["stack_id"]) != strings.TrimSpace(stackID) {
-		_ = httpx.Forbidden(e, "Managed runtime lease does not match this tenant, owner, stack, or lifecycle")
-		return false
-	}
-	if !matched.NativeActive() {
-		_ = httpx.Forbidden(e, "Managed runtime lease is not active under Homelab Runtime provider control")
-		return false
-	}
-	return true
+	return server, worker, false, nil
 }
 
 func readWorkerConnectRequest(e *httpx.Event) (workerConnectRequest, error) {

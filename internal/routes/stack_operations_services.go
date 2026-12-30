@@ -7,10 +7,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
+
+// Only the catalog ID is needed to choose the application's entry page.
+type stackOperationCatalog struct {
+	ID string `json:"id"`
+}
 
 type stackOperationService struct {
 	ID             string         `json:"id,omitempty"`
@@ -26,6 +32,20 @@ type stackOperationService struct {
 	ObservedState  string         `json:"observed_state,omitempty"`
 	Access         map[string]any `json:"access,omitempty"`
 	AllowedActions []string       `json:"allowed_actions,omitempty"`
+	// Ownership and catalog identity are only available from the runtime projection.
+	ManagementState string                 `json:"management_state,omitempty"`
+	Catalog         *stackOperationCatalog `json:"catalog,omitempty"`
+	// HostUnit marks a unit of the server's operating system (apparmor.service)
+	// that is no app of the homelab. The server's Services tab keeps it out of
+	// the person's list and shows it only in the technical block.
+	HostUnit bool `json:"host_unit,omitempty"`
+}
+
+// serviceIsHostUnit is true for a systemd unit of the server itself: one that
+// belongs to no application, observed or declared.
+func serviceIsHostUnit(row controlplane.ServiceRuntime) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(row.ServiceKey)), "systemd/") &&
+		resolveServiceApplication(row).Key == appcatalog.SystemKey
 }
 
 func (h stackOperationsRouteHandlers) operationServicesFromStoreWithReads(ctx context.Context, tenantID string, stack *controlplane.Stack, servers []stackOperationServer, reads *stackOperationReads) []stackOperationService {
@@ -80,7 +100,7 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 		}
 	}
 	rows = projectDeclaredServiceControls(rows, serverRows)
-	projector := serviceRuntimeHandlers{now: func() time.Time { return time.Now().UTC() }}
+	projector := serviceRuntimeHandlers{now: func() time.Time { return time.Now().UTC() }, commandChannelUnsupported: h.commandChannelUnsupported}
 	result := make([]stackOperationService, 0, len(rows))
 	for _, row := range rows {
 		if serviceLeftOutOfLists(row) {
@@ -92,6 +112,10 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 			continue
 		}
 		projected := projector.response(row, server)
+		var catalog *stackOperationCatalog
+		if projected.Catalog != nil && projected.Catalog.ID != "" {
+			catalog = &stackOperationCatalog{ID: projected.Catalog.ID}
+		}
 		targetName := row.ServerID
 		if name, ok := serverNames[row.ServerID]; ok {
 			targetName = name
@@ -102,7 +126,9 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 			Status: projected.Health.State, URL: stringFromAnyMap(projected.Access, serviceAccessURLKey),
 			Port: intFromAnyMap(row.Metadata, "port"), TargetServer: targetName, TargetServerID: row.ServerID,
 			DesiredState: projected.DesiredState, ObservedState: projected.ObservedState,
+			ManagementState: projected.ManagementState, Catalog: catalog,
 			Access: projected.Access, AllowedActions: projected.AllowedActions,
+			HostUnit: serviceIsHostUnit(row),
 		})
 	}
 	return result

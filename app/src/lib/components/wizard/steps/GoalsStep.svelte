@@ -1,12 +1,14 @@
 <script lang="ts">
+  import { useWizardField } from "#lib/wizard/validation-context.js";
   import CreationGoals from "../CreationGoals.svelte";
+  import BlueprintCheck from "../blueprint/BlueprintCheck.svelte";
+  import type { ApprovedBlueprintHandoff } from "../blueprint/gallery-model.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr } from "#lib/i18n.svelte.js";
-  import { onMount } from "svelte";
-  import { Check } from "@lucide/svelte";
+  import { Check, ChevronDown } from "@lucide/svelte";
   import { SegmentedControl, Toggle } from "@kombiverselabs/ui/primitives";
-  import { SettingsRow, SettingsSection } from "@kombiverselabs/ui/settings";
+  import { SettingsRow } from "@kombiverselabs/ui/settings";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
   import type {
     HomelabAccessFacts,
@@ -14,24 +16,20 @@
   } from "#lib/creation/use-case-access.js";
   import {
     defaultDashboardSurface,
-    STACK_DEFAULT_BOOTSTRAP_LEVEL,
     WORKLOAD_BOOTSTRAP_LEVELS,
     type DashboardSurface,
     type UseCaseAccessChoice,
     type WizardDeploymentLane,
     type WorkloadBootstrapLevel,
   } from "#lib/wizard/types.js";
-  import {
-    bootstrapLevelFromSetupAutonomy,
-    setupAutonomyFromBootstrapLevel,
-  } from "#lib/api/operatorProfile.js";
+  import { setupAutonomyFromBootstrapLevel } from "#lib/api/operatorProfile.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
-  import {
-    acceleratorFromGpu,
-    type SetupHardwareHints,
-  } from "@kombiverselabs/ui/usecase";
-  import type { UseCaseCatalogView } from "#lib/api/useCaseCatalog.js";
+  import type { SetupHardwareHints } from "@kombiverselabs/ui/usecase";
+  import type {
+    BlueprintProfile,
+    UseCaseCatalogView,
+  } from "#lib/api/useCaseCatalog.js";
   import type { DetectedExistingApp } from "#lib/api/unifier.js";
   import type {
     CreationStackChoices,
@@ -54,18 +52,23 @@
     onGoalChange,
     onSettingChange,
     recommendationState = { phase: "idle" },
+    setupDefaults,
+    hardware = {},
     detectedExistingApps = [],
     onAdoptExistingApp,
     onOverrideExistingApp,
     useCaseCatalog = new Map(),
+    blueprintProfiles = [],
+    blueprintStackId,
+    blueprintServerId,
     catalogState = "ready",
     onCatalogReload,
     ondisclose,
     focusGoal,
+    installedGoals = [],
     goalsStage = "pick",
     onGoalsStage,
     asksUseCaseAccess = false,
-    lanReachable = false,
     onFitRecovery,
     bareMode = false,
     asksSetupDepth = false,
@@ -90,6 +93,9 @@
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
     useCaseCatalog?: Map<string, UseCaseCatalogView>;
+    blueprintProfiles?: BlueprintProfile[];
+    blueprintStackId?: string;
+    blueprintServerId?: string;
     /**
      * Where the release catalog stands. Cards need it: without it every use
      * case would read "Coming soon", which is a lie when the catalog merely
@@ -104,12 +110,15 @@
     }) => void;
     /** The one use case the person came for; the step shows only it. */
     focusGoal?: string;
+    setupDefaults: CreationStackChoices;
+    hardware?: SetupHardwareHints;
+    /** Use cases the homelab already runs: shown as installed, not chosen again. */
+    installedGoals?: readonly string[];
     /** The choice or the configuration; the wizard frame owns it. */
     goalsStage?: CreationStage;
     onGoalsStage: (stage: CreationStage) => void;
     /** The focused use case decides its own reach and people. */
     asksUseCaseAccess?: boolean;
-    lanReachable?: boolean;
     onFitRecovery?: (recovery: ServerFitRecovery) => void;
     bareMode?: boolean;
     /** A new stack: its default setup depth is asked here. */
@@ -131,33 +140,9 @@
     ...advancedGoalQuestions,
   ]);
   const catalog = $derived(useCaseCatalog);
+  const catalogField = useWizardField("catalog");
 
-  // The strongest approved server (a GPU first, then memory) drives the
-  // guided setup's hardware recommendations. Without servers or access the
-  // catalog defaults stay.
-  let hardware = $state<SetupHardwareHints>({});
   const creation = useCreationContext();
-  onMount(() => {
-    creation.inventory
-      .listWorkers()
-      .then((workers) => {
-        const best = workers
-          .filter((worker) => worker.approved)
-          .sort(
-            (a, b) =>
-              Number(Boolean(acceleratorFromGpu(b.gpu))) -
-                Number(Boolean(acceleratorFromGpu(a.gpu))) ||
-              (b.ram_mb ?? 0) - (a.ram_mb ?? 0),
-          )[0];
-        if (best)
-          hardware = {
-            gpu: acceleratorFromGpu(best.gpu) ? best.gpu : undefined,
-            ramMb: best.ram_mb || undefined,
-            server: best.hostname || undefined,
-          };
-      })
-      .catch(() => {});
-  });
 
   // -- reach and people of the focused use case ------------------------------
   // The homelab default is shown as the preselected choice; a different
@@ -264,10 +249,7 @@
   let savingLevel = $state<WorkloadBootstrapLevel>();
   let levelSaveFailed = $state(false);
   const stackLevel = $derived<WorkloadBootstrapLevel>(
-    savingLevel ??
-      (asksSetupDepth
-        ? bootstrapLevelFromSetupAutonomy(creation.experience.setupAutonomy)
-        : STACK_DEFAULT_BOOTSTRAP_LEVEL),
+    savingLevel ?? setupDefaults.bootstrapLevel,
   );
   const levelLabel = (level: WorkloadBootstrapLevel) =>
     ({
@@ -305,22 +287,28 @@
     { id: "self-hosted-homepage", key: "homepage" },
     { id: "kombify-native", key: "kombifyNative" },
   ] as const;
-  const surfaceNote = $derived(
+  const surfaceKey = $derived(
+    SURFACES.find((surface) => surface.id === shownSurface)?.key ?? "homepage",
+  );
+  const homelabSummary = $derived(
     [
-      tr(
-        `wizard.goals.dashboard.${SURFACES.find((surface) => surface.id === shownSurface)?.key ?? "homepage"}.body`,
-      ),
-      shownSurface === "kombify-native" && !cloudConnected
-        ? tr("wizard.goals.dashboard.kombifyNative.needsCloud")
-        : "",
-      shownSurface === "self-hosted-homepage" && stackLevel === "clean"
-        ? tr("wizard.goals.dashboard.homepage.cleanNotice")
+      asksSetupDepth && !bareMode ? levelLabel(stackLevel) : "",
+      asksDashboardSurface
+        ? tr(`wizard.goals.dashboard.${surfaceKey}.label`)
         : "",
     ]
       .filter(Boolean)
-      .join(" "),
+      .join(" · "),
+  );
+  const surfaceWarning = $derived(
+    shownSurface === "kombify-native" && !cloudConnected
+      ? tr("wizard.goals.dashboard.kombifyNative.needsCloud")
+      : shownSurface === "self-hosted-homepage" && stackLevel === "clean"
+        ? tr("wizard.goals.dashboard.homepage.cleanNotice")
+        : "",
   );
   const stackChoices = $derived<CreationStackChoices>({
+    ...setupDefaults,
     bootstrapLevel: stackLevel,
     bare: bareMode,
     dashboardSurface: asksDashboardSurface ? shownSurface : undefined,
@@ -336,17 +324,16 @@
 </script>
 
 {#snippet homelab()}
-  <SettingsSection
-    id="creation-homelab"
-    title={tr("wizard.goals.homelab.title")}
-    class="creation-homelab"
-  >
+  <details id="creation-homelab" class="creation-homelab">
+    <summary>
+      <strong>{tr("wizard.goals.homelab.title")}</strong>
+      <span>{homelabSummary}</span>
+      <ChevronDown size={16} aria-hidden="true" />
+    </summary>
     {#if asksSetupDepth && !bareMode}
       <SettingsRow
         label={tr("wizard.bootstrapLevels.title")}
-        description={levelSaveFailed
-          ? tr("wizard.bootstrapLevels.saveFailed")
-          : tr("wizard.bootstrapLevels.stackDefault")}
+        description={tr("wizard.bootstrapLevels.stackDefault")}
         layout="stack"
       >
         <SegmentedControl
@@ -365,7 +352,7 @@
     {#if asksDashboardSurface}
       <SettingsRow
         label={tr("wizard.goals.dashboard.heading")}
-        description={surfaceNote}
+        description={tr(`wizard.goals.dashboard.${surfaceKey}.body`)}
         layout="stack"
       >
         <SegmentedControl
@@ -381,7 +368,15 @@
         />
       </SettingsRow>
     {/if}
-  </SettingsSection>
+  </details>
+  {#if levelSaveFailed}
+    <p class="text-sm text-destructive" role="alert">
+      {tr("wizard.bootstrapLevels.saveFailed")}
+    </p>
+  {/if}
+  {#if asksDashboardSurface && surfaceWarning}
+    <p class="text-sm text-muted-foreground" role="status">{surfaceWarning}</p>
+  {/if}
 {/snippet}
 
 <div class="goals-step space-y-8" data-testid="easy-step-1">
@@ -404,7 +399,9 @@
       aria-busy="true"
       data-testid="use-case-catalog-loading"
     >
-      <LoadingNote label={tr("wizard.catalog.loading")} />
+      <div id={catalogField.errorId} tabindex="-1">
+        <LoadingNote label={catalogField.message || tr("wizard.catalog.loading")} />
+      </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-hidden="true">
         {#each Array(6) as _, index (index)}
           <div
@@ -414,18 +411,50 @@
       </div>
     </div>
   {:else if catalogState === "error"}
-    <ErrorCallout
-      title={tr("wizard.catalog.errorTitle")}
-      message={tr("wizard.catalog.errorBody")}
-      onRetry={onCatalogReload}
-      retryLabel={tr("wizard.catalog.reload")}
-      testId="use-case-catalog-error"
-    />
+    <div id={catalogField.errorId} tabindex="-1">
+      <ErrorCallout
+        title={tr("wizard.catalog.errorTitle")}
+        message={catalogField.message || tr("wizard.catalog.errorBody")}
+        onRetry={onCatalogReload}
+        retryLabel={tr("wizard.catalog.reload")}
+        testId="use-case-catalog-error"
+      />
+    </div>
   {:else}
+    {#if !focusGoal && blueprintProfiles.length && (blueprintStackId || (blueprintServerId && !bareMode))}
+      {#key JSON.stringify( [blueprintStackId, blueprintServerId, bareMode, stackLevel, blueprintProfiles] )}
+        <BlueprintCheck
+          profiles={blueprintProfiles}
+          target={blueprintStackId
+            ? { stack_id: blueprintStackId }
+            : { server_id: blueprintServerId! }}
+          level={bareMode ? "clean" : stackLevel}
+          onapply={(handoff: ApprovedBlueprintHandoff) => {
+            for (const [goalKey, enabled] of Object.entries(handoff.goals)) {
+              if (enabled) onGoalChange(goalKey as GoalConfigKey, true);
+            }
+            for (const [goalKey, settings] of Object.entries(
+              handoff.useCaseSettings,
+            )) {
+              for (const [setting, value] of Object.entries(settings)) {
+                onSettingChange(goalKey as GoalConfigKey, setting, value);
+              }
+            }
+            if (Object.keys(handoff.workloadBootstrapLevels).length > 0) {
+              config.workloadBootstrapLevels = {
+                ...config.workloadBootstrapLevels,
+                ...handoff.workloadBootstrapLevels,
+              };
+            }
+          }}
+        />
+      {/key}
+    {/if}
     <CreationGoals
       bind:config
       {questions}
       {catalog}
+      {blueprintProfiles}
       runtimeCatalog={useCaseCatalog}
       {onGoalChange}
       {onSettingChange}
@@ -436,13 +465,6 @@
       proStarters={recommendationState.phase === "resolved"
         ? recommendationState.result.pro_starters
         : undefined}
-      serverFit={recommendationState.phase === "resolved"
-        ? recommendationState.result.server_fit
-        : undefined}
-      selectionGuidance={recommendationState.phase === "resolved"
-        ? recommendationState.result.selection
-        : undefined}
-      {lanReachable}
       onStarterAlternative={(alt: ProStarterAlternative) => {
         if (alt.kind === "use_owned_server" && alt.server_id) {
           onFitRecovery?.({ action: "use_owned_server", server_id: alt.server_id, server_name: alt.server_name });
@@ -464,6 +486,7 @@
       {onOverrideExistingApp}
       {hardware}
       focus={focusGoal}
+      {installedGoals}
       stage={goalsStage}
       onstagechange={onGoalsStage}
       {stackChoices}
@@ -635,6 +658,33 @@
   .access-label {
     color: var(--muted-foreground);
     font-size: 12px;
+  }
+  .creation-homelab summary {
+    display: flex;
+    align-items: center;
+    gap: 6px 12px;
+    min-height: 40px;
+    cursor: pointer;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .creation-homelab summary::-webkit-details-marker {
+    display: none;
+  }
+  .creation-homelab summary span {
+    flex: 1 1 10rem;
+    color: var(--muted-foreground);
+  }
+  .creation-homelab summary :global(svg) {
+    flex: none;
+    margin-inline-start: auto;
+  }
+  .creation-homelab[open] summary :global(svg) {
+    transform: rotate(180deg);
+  }
+  .creation-homelab summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   .access-row :global(.access-choice),
   :global(.creation-homelab .homelab-choice) {

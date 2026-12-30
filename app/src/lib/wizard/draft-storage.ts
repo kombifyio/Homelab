@@ -10,6 +10,7 @@
  * that still carries one. It ends when the creation is accepted, the person
  * chooses to leave, or it expires.
  */
+import { isCreationAccountChanged } from "#lib/api/errors.js";
 import {
   discardCreationDraft,
   getCreationDraft,
@@ -19,6 +20,7 @@ import {
   CREATION_STEP_KEYS,
   type CreationStepKey,
 } from "#lib/creation/core/steps.js";
+import { draftSession } from "./draft-session.js";
 import type { StackConfig } from "./types";
 
 export interface WizardDraft {
@@ -88,32 +90,53 @@ const position = (
 
 // One queue per draft: a write never overtakes an earlier one, and a discard
 // waits for the writes before it, so nothing written earlier brings it back.
-const queues = new Map<string, Promise<unknown>>();
-function enqueue(key: string, work: () => Promise<unknown>): Promise<void> {
-  const next = (queues.get(key) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(work);
+const queues = new Map<string, Promise<boolean>>();
+const WRITE_TIMEOUT_MS = 15_000;
+
+/**
+ * Runs `work` after the writes before it and says whether it arrived. Nothing
+ * is sent, or sent again after a renewed sign-in, once `session` has ended.
+ */
+function enqueue(
+  key: string,
+  session: AbortSignal,
+  work: (signal: AbortSignal) => Promise<unknown>,
+): Promise<boolean> {
+  const next = (queues.get(key) ?? Promise.resolve(true)).then(async () => {
+    if (session.aborted) return false;
+    const request = new AbortController();
+    const stop = () => request.abort();
+    const timeout = setTimeout(stop, WRITE_TIMEOUT_MS);
+    session.addEventListener("abort", stop);
+    try {
+      await work(request.signal);
+      return !session.aborted && !request.signal.aborted;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      session.removeEventListener("abort", stop);
+    }
+  });
   queues.set(key, next);
-  return next.then(
-    () => {
-      if (queues.get(key) === next) queues.delete(key);
-    },
-    () => {
-      if (queues.get(key) === next) queues.delete(key);
-    },
-  );
+  void next.then(() => {
+    if (queues.get(key) === next) queues.delete(key);
+  });
+  return next;
 }
 
 /**
- * Keeps the draft. A failed write is not shown: the wizard keeps working
- * without a draft, and the next change writes it again.
+ * Keeps the draft and says whether Homelab has it. A failed write is not
+ * shown: the wizard keeps working without a draft, and the next change writes
+ * it again.
  */
 export function saveWizardDraft(
   key: string,
   process: string,
   draft: WizardDraft,
   order?: readonly CreationStepKey[],
-): Promise<void> {
+  session: AbortSignal = draftSession(),
+): Promise<boolean> {
   const furthest =
     position(draft.furthest, order) > position(draft.step, order)
       ? draft.furthest
@@ -122,41 +145,56 @@ export function saveWizardDraft(
     string,
     unknown
   >;
-  return enqueue(key, () =>
-    putCreationDraft(key, { process, step: draft.step, furthest, answers }),
+  return enqueue(key, session, (signal) =>
+    putCreationDraft(
+      key,
+      { process, step: draft.step, furthest, answers },
+      signal,
+    ),
   );
 }
 
-/** The kept draft, or null when there is none or it cannot be read. */
+export function draftReadFailure(cause: unknown, retry: () => void) {
+  return {
+    message: isCreationAccountChanged(cause)
+      ? ("ui.homeAssistantMove.accountUnverified" as const)
+      : ("wizard.goals.saved.unavailable" as const),
+    retry,
+  };
+}
+
+export type DraftReadFailure = ReturnType<typeof draftReadFailure>;
+
+/** Only an explicitly empty slot permits starting a new draft. */
 export async function loadWizardDraft(
   key: string,
   order?: readonly CreationStepKey[],
 ): Promise<WizardDraft | null> {
-  try {
-    await wizardDraftWritten(key);
-    const stored = await getCreationDraft(key);
-    if (!stored || !isRecord(stored.answers)) return null;
-    const step = stepOf(stored.step) ?? "goals";
-    const furthest = stepOf(stored.furthest);
-    return {
-      step,
-      furthest:
-        furthest && position(furthest, order) >= position(step, order)
-          ? furthest
-          : step,
-      config: stored.answers as unknown as StackConfig,
-    };
-  } catch {
-    return null;
-  }
+  await wizardDraftWritten(key);
+  const stored = await getCreationDraft(key);
+  if (stored === null) return null;
+  if (!isRecord(stored.answers)) throw new Error("creation_draft_unreadable");
+  const step = stepOf(stored.step) ?? "goals";
+  const furthest = stepOf(stored.furthest);
+  return {
+    step,
+    furthest:
+      furthest && position(furthest, order) >= position(step, order)
+        ? furthest
+        : step,
+    config: stored.answers as unknown as StackConfig,
+  };
 }
 
 /** Resolves once every write already started for this draft is done. */
 export async function wizardDraftWritten(key: string): Promise<void> {
-  await queues.get(key)?.catch(() => undefined);
+  await queues.get(key);
 }
 
 /** Ends the draft once the writes before it are done. */
-export function clearWizardDraft(key: string): Promise<void> {
-  return enqueue(key, () => discardCreationDraft(key)).catch(() => undefined);
+export async function clearWizardDraft(
+  key: string,
+  session: AbortSignal = draftSession(),
+): Promise<void> {
+  await enqueue(key, session, (signal) => discardCreationDraft(key, signal));
 }

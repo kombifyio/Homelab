@@ -2,6 +2,8 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -28,6 +30,9 @@ var ErrHomeAddressUnavailable = errors.New("the home's own address is unavailabl
 type HomeAddressDispatcher struct {
 	sender          StackKitCommandSender
 	releaseResolver func() (*stackkitrelease.Release, error)
+	// jobID is set for the steps of a job. It names each of its changes, so that
+	// a change is sent once however often the job comes back to it.
+	jobID string
 }
 
 // NewHomeAddressDispatcher returns nil without a sender.
@@ -80,8 +85,18 @@ func (d *HomeAddressDispatcher) run(ctx context.Context, target HostOperationTar
 	if release == nil {
 		return stackkitcommand.HomeAddress{}, errors.New("pinned published StackKits release is not configured")
 	}
-	if command.CommandId, err = newHostOperationCommandID(); err != nil {
-		return stackkitcommand.HomeAddress{}, err
+	if d.jobID != "" && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS {
+		// A change may have been sent before, by this process too. Its record is
+		// read first and its answer taken; an unclear one is not sent again.
+		command.CommandId = homeAddressCommandID(d.jobID, target.AgentID, command.Operation)
+		ctx = contextWithEarlierCommands(ctx)
+	} else {
+		if command.CommandId, err = newHostOperationCommandID(); err != nil {
+			return stackkitcommand.HomeAddress{}, err
+		}
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS {
+			ctx = contextWithNewRead(ctx)
+		}
 	}
 	command.TimeoutSeconds = int32(HomeAddressCommandTimeout / time.Second)
 	command.Release = grpcserver.StackKitReleasePinFor(*release)
@@ -96,6 +111,12 @@ func (d *HomeAddressDispatcher) run(ctx context.Context, target HostOperationTar
 		return stackkitcommand.HomeAddress{}, err
 	}
 	return stackkitcommand.ParseHomeAddress(command, result)
+}
+
+// homeAddressCommandID names one change of a job on one server.
+func homeAddressCommandID(jobID, agentID string, operation agentpb.StackKitOperation) string {
+	sum := sha256.Sum256([]byte(jobID + "\x00" + agentID + "\x00" + operation.String()))
+	return "homeaddr-" + hex.EncodeToString(sum[:16])
 }
 
 // HomeAddressName makes the DNS label an address is built from out of the name

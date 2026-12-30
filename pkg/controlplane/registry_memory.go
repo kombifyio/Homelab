@@ -32,7 +32,19 @@ func (s *MemoryStore) UpsertNode(_ context.Context, node Node) (*Node, error) {
 func (s *MemoryStore) UpsertService(_ context.Context, service Service) (*Service, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.upsertServiceLocked(service), nil
+}
 
+func (s *MemoryStore) RecordService(_ context.Context, service Service, replace bool) (*Service, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.svcs[service.ID]; ok && (!replace || existing.TenantID != service.TenantID || !RecordedByHand(existing)) {
+		return nil, ErrConflict
+	}
+	return s.upsertServiceLocked(service), nil
+}
+
+func (s *MemoryStore) upsertServiceLocked(service Service) *Service {
 	now := s.now()
 	if existing, ok := s.svcs[service.ID]; ok {
 		service.CreatedAt = existing.CreatedAt
@@ -46,7 +58,7 @@ func (s *MemoryStore) UpsertService(_ context.Context, service Service) (*Servic
 	service.UpdatedAt = now
 	service.Metadata = cloneMap(service.Metadata)
 	s.svcs[service.ID] = service
-	return cloneService(service), nil
+	return cloneService(service)
 }
 
 func (s *MemoryStore) ListNodesByStack(_ context.Context, tenantID, stackID string) ([]Node, error) {
@@ -125,6 +137,22 @@ func (s *MemoryStore) DeleteService(_ context.Context, tenantID, serviceID strin
 	service, ok := s.svcs[serviceID]
 	if !ok || service.TenantID != tenantID {
 		return ErrNotFound
+	}
+	delete(s.svcs, serviceID)
+	delete(s.serviceRuntime, serviceID)
+	return nil
+}
+
+func (s *MemoryStore) DeleteRecordedService(_ context.Context, tenantID, serviceID, marker string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	service, ok := s.svcs[serviceID]
+	if !ok || service.TenantID != tenantID {
+		return ErrNotFound
+	}
+	if _, marked := service.Metadata[marker]; !marked || !RecordedByHand(service) {
+		return ErrConflict
 	}
 	delete(s.svcs, serviceID)
 	delete(s.serviceRuntime, serviceID)

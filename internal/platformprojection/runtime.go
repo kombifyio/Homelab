@@ -144,28 +144,38 @@ func databaseConfig(dsnEnv, pinEnv, database, role, channel string) (*pgx.ConnCo
 	if raw == "" || err != nil || cfg.User != role || cfg.Password == "" || cfg.Database != database {
 		return nil, "", errors.New("platform projection requires exact separate role and verify-full TLS")
 	}
-	if cfg.TLSConfig == nil || cfg.TLSConfig.InsecureSkipVerify || cfg.TLSConfig.ServerName == "" || len(cfg.Fallbacks) != 0 {
+	if (cfg.Port != 5432 && cfg.Port != 6432) || tenantdb.RequireOriginTLS(cfg, "") != nil {
 		return nil, "", errors.New("platform projection requires verify-full TLS without fallback")
 	}
 	if !safeRuntimeParams(cfg.RuntimeParams) {
 		return nil, "", errors.New("platform projection refuses session authority overrides")
 	}
-	expected, err := databasePin(pinEnv, database, cfg.Host, channel)
+	expected, err := DatabasePin(pinEnv, database, cfg.Host, channel)
 	if err != nil {
 		return nil, "", err
 	}
 	return cfg, expected, nil
 }
 
-func databasePin(pinEnv, database, host, channel string) (string, error) {
+// DatabasePin checks physical identity and channel before opening a projection pool.
+// Preview requires a matching pair. Stable rejects either half of a Stage pair.
+func DatabasePin(pinEnv, database, host, channel string) (string, error) {
 	expected := strings.TrimSpace(os.Getenv(pinEnv))
 	name, system, ok := strings.Cut(expected, "@")
 	if !ok || name != database || len(system) < 10 || strings.Trim(system, "0123456789") != "" {
 		return "", errors.New("platform projection requires physical database identity")
 	}
-	stageHost := "kombify-stg-pg-8146d168.pgv20v39ze9j4j3d3dwbj6p979.c0.eu-central-1.aws.pg.clickhouse.cloud"
-	stage := system == "7699436836349883199" || host == stageHost
-	if (channel == "stable" && stage) || (channel == "preview" && (system != "7699436836349883199" || host != stageHost)) {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	stageSystems := map[string]string{
+		"kombify-stg-pg-8146d168.pgv20v39ze9j4j3d3dwbj6p979.c0.eu-central-1.aws.pg.clickhouse.cloud": "7699436836349883199",
+		"aws-eu-central-1-2.pg.psdb.cloud": "7713014634239438939",
+	}
+	for stageHost, id := range stageSystems {
+		if channel == "stable" && (host == stageHost || system == id) {
+			return "", errors.New("platform projection database release channel mismatch")
+		}
+	}
+	if channel == "preview" && stageSystems[host] != system {
 		return "", errors.New("platform projection database release channel mismatch")
 	}
 	return expected, nil

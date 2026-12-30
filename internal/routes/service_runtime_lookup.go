@@ -39,6 +39,22 @@ func (h *serviceRuntimeHandlers) loadServiceRuntime(ctx context.Context, tenantI
 	return service, nil
 }
 
+// jobWithPayload reads one job with its recorded owner, service and request.
+// PostgreSQL leaves the payload out of GetJob, so a check against it must read
+// here. The payload is for the check only and never part of an answer.
+func (h *serviceRuntimeHandlers) jobWithPayload(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error) {
+	return readJobWithPayload(ctx, h.jobs, tenantID, jobID)
+}
+
+func readJobWithPayload(ctx context.Context, store controlplane.JobStore, tenantID, jobID string) (*controlplane.Job, error) {
+	if reader, ok := store.(interface {
+		GetJobForRecovery(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error)
+	}); ok {
+		return reader.GetJobForRecovery(ctx, tenantID, jobID)
+	}
+	return store.GetJob(ctx, tenantID, jobID)
+}
+
 func (h *serviceRuntimeHandlers) loadPlacedServiceRuntime(ctx context.Context, tenantID, serviceID string) (*controlplane.ServiceRuntime, error) {
 	service, err := h.store.GetServiceRuntime(ctx, tenantID, serviceID)
 	if errors.Is(err, controlplane.ErrNotFound) {

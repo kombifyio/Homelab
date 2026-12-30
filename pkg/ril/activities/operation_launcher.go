@@ -63,7 +63,7 @@ func driftOperationOutcome(run *workflow.Run, card *actions.GovernedCard) error 
 		}
 		// Run.Error may contain transport or SQL text. Only stable authority
 		// reasons are exposed; every other failure uses unavailable guidance.
-		for _, reason := range []string{"card_not_found", "approval_required", "grant_required", "connector_binding_required", "connector_grant_insufficient", "execution_admission_rejected", "execution_in_progress"} {
+		for _, reason := range []string{"card_not_found", "approval_required", "grant_required", "connector_binding_required", "connector_grant_insufficient", "outcome_unresolved", "execution_admission_rejected", "execution_in_progress"} {
 			if run.Error == reason || run.Context["failure_reason"] == reason {
 				return failureFromReason(reason)
 			}
@@ -90,7 +90,8 @@ func driftOperationRun(input actions.BeginExecution, card, recovery *actions.Gov
 	if card.Approval == nil || recovery.Approval == nil || card.Approval.ActorSubjectID != input.OwnerSubjectID ||
 		recovery.Approval.ActorSubjectID != input.OwnerSubjectID || card.Approval.ReceiptRef != "approval:"+card.ID ||
 		(!terminal && (!input.Now.Before(card.Approval.ValidUntil) || !input.Now.Before(recovery.Approval.ValidUntil))) ||
-		(recovery.Status != "approved" && recovery.Status != "executing" && recovery.Status != "verifying" && recovery.Status != "completed") {
+		(card.Status == "approved" && recovery.Status != "approved") ||
+		(recovery.Status != "approved" && recovery.Status != "executing" && recovery.Status != "verifying" && recovery.Status != "completed" && recovery.Status != "failed") {
 		return nil, actions.ErrApprovalRequired
 	}
 	if strings.TrimSpace(input.ExecutionID) == "" || strings.TrimSpace(input.TraceID) == "" || strings.TrimSpace(input.IdempotencyKey) == "" {

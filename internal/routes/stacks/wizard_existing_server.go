@@ -308,6 +308,13 @@ func (h wizardRunHandlers) resolveWizardJoinExistingServer(e *httpx.Event, run *
 		return true, writeWizardExistingServerError(e, err)
 	}
 	joiningServerID := strings.TrimSpace(run.request.Intent.Server.ExistingServerID)
+	if err := h.crud.orch.AdmitExistingServerFirstSetup(e.Request.Context(), run.tenantID, run.ownerID, stack.ID, joiningServerID); err != nil {
+		var refusal *jobs.FirstSetupRefusal
+		if errors.As(err, &refusal) {
+			return true, firstSetupJoinRefused(e, stack.ID, refusal)
+		}
+		return true, writeWizardExistingServerError(e, err)
+	}
 	if handled, capErr := h.recheckExistingServerAttestedCapacity(e, run, joiningServerID, true); handled || capErr != nil {
 		return true, capErr
 	}
@@ -339,6 +346,10 @@ func (h wizardRunHandlers) finishWizardJoinExistingServer(e *httpx.Event, run *w
 		requests, err := h.crud.orch.PrepareWizardExtend(prepareCtx, run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, run.joinBaseSpec, projection.Spec)
 		if err != nil {
 			h.recordWizardRunFailure(ctx, run, outcome, "join_change_set_unavailable")
+			var firstSetup *jobs.FirstSetupRefusal
+			if errors.As(err, &firstSetup) {
+				return firstSetupJoinRefused(e, stack.ID, firstSetup)
+			}
 			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
 				return refusal
 			}
@@ -356,6 +367,10 @@ func (h wizardRunHandlers) finishWizardJoinExistingServer(e *httpx.Event, run *w
 		jobID, err := h.crud.orch.EnqueueStackKitLifecycle(ctx, request)
 		if err != nil {
 			h.recordWizardRunFailure(ctx, run, outcome, "join_change_set_dispatch_failed")
+			var firstSetup *jobs.FirstSetupRefusal
+			if errors.As(err, &firstSetup) {
+				return firstSetupJoinRefused(e, stack.ID, firstSetup)
+			}
 			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
 				return refusal
 			}
@@ -695,20 +710,21 @@ func existingServerWorkerFromRecord(record controlplane.Worker, serverID string,
 	}
 	if record.LastSeenAt != nil && now.Sub(record.LastSeenAt.UTC()) <= 10*time.Minute {
 		if sample, ok := controlplane.HostMetricSample(host); ok {
-			observed := false
+			axes := 0
 			if sample.CPU != nil && worker.Capabilities.CPU > 0 {
 				worker.Usage.CPU = int(math.Ceil(*sample.CPU / 100 * float64(worker.Capabilities.CPU)))
-				observed = true
+				axes++
 			}
 			if sample.Memory != nil && worker.Capabilities.RAM > 0 {
 				worker.Usage.RAM = int(math.Ceil(*sample.Memory / 100 * float64(worker.Capabilities.RAM)))
-				observed = true
+				axes++
 			}
 			if sample.Disk != nil && worker.Capabilities.Disk > 0 {
 				worker.Usage.Disk = int(math.Ceil(*sample.Disk / 100 * float64(worker.Capabilities.Disk)))
-				observed = true
+				axes++
 			}
-			worker.UsageObserved = observed
+			// A partial reading leaves an axis unknown, not idle.
+			worker.UsageObserved = axes == 3
 		}
 	}
 	return worker

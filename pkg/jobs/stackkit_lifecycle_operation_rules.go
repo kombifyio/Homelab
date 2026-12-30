@@ -65,6 +65,9 @@ var lifecycleOperationRules = map[string]lifecycleOperationRule{
 	stackKitStepHostSSHApply:           requireOwnerApproval,
 	stackKitStepHomeRestoreRecipient:   requireOwnerApproval,
 	stackKitStepHomeRestore:            requireOwnerApproval,
+
+	StackKitLifecycleApplicationSetup:        validateApplicationSetupRequest,
+	StackKitLifecycleApplicationSetupPreview: validateApplicationSetupRequest,
 }
 
 func noOperationInputs(*StackKitLifecycleRequest) error { return nil }
@@ -231,6 +234,9 @@ func validateServiceLogsRequest(req *StackKitLifecycleRequest) error {
 	if req.LogTail < 1 || req.LogTail > 200 {
 		return fmt.Errorf("service_logs tail must be between 1 and 200")
 	}
+	if !stackkitcommand.ValidServiceLogCursor(req.LogCursor) {
+		return fmt.Errorf("service_logs requires a cursor from a previous log page")
+	}
 	return nil
 }
 
@@ -261,9 +267,11 @@ func validateRestoreActivationRequest(req *StackKitLifecycleRequest) error {
 }
 
 // namesStagedRestoreOnly reports a request for the real activation of one exact
-// staged result.
+// staged result. Restoring a server names its backup instead and stages it
+// itself.
 func namesStagedRestoreOnly(req StackKitLifecycleRequest) bool {
-	return stackKitSnapshotAnchorPattern.MatchString(req.RestoreResultID) && req.SnapshotAnchorID == "" && !req.DryRun && !req.Offline
+	staged := stackKitSnapshotAnchorPattern.MatchString(req.RestoreResultID) || req.RestoreResultID == "" && isServerRestore(req)
+	return staged && req.SnapshotAnchorID == "" && !req.DryRun && !req.Offline
 }
 
 // admitsRestoreActivation: Basement admits activation on its one node; a

@@ -78,13 +78,25 @@ const storeStillNeeded = `r.store_wiped_at IS NULL AND NOT r.store_given_up
 	AND EXISTS (SELECT 1 FROM stacks s WHERE s.tenant_id = r.tenant_id AND s.id = r.stack_id AND s.deleted_at IS NULL)
 	AND NOT ` + presentStoreComplete
 
+// Giving up a store closes the way back even when there is time left
+// for a personal download. Recheck at the write, after any lock wait.
+const formerStoreKept = `r.store_wiped_at IS NULL AND NOT r.store_given_up
+	AND r.copies_home_binding = '' AND r.copies_erasure_request = ''
+	AND (r.store_wipe_after IS NULL OR r.store_wipe_after > clock_timestamp() + interval '5 minutes')`
+
+// SameStore binds a delayed decision to the exact former generation.
+func (c *KeyChange) SameStore(other *KeyChange) bool {
+	return c != nil && other != nil && c.ID == other.ID && c.storeRef == other.storeRef &&
+		c.Bucket == other.Bucket && c.Endpoint == other.Endpoint && c.TokenID == other.TokenID
+}
+
 // PendingKeyChange returns the unfinished change of a home's store, or nil.
 func PendingKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef string) (*KeyChange, error) {
 	change := &KeyChange{}
 	err := tx.QueryRowContext(ctx, `
 		SELECT r.id, r.idempotency_key, r.store_ref, r.store_bucket, r.store_endpoint, r.store_token_id, r.store_token_revoked_at IS NOT NULL, r.created_at,
 			r.copy_at, r.home_record_at, r.copy_bytes, r.copy_photos,
-			r.store_wiped_at IS NULL AND (r.store_wipe_after IS NULL OR r.store_wipe_after > now() + interval '5 minutes')
+			`+formerStoreKept+`
 		FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = $3 AND `+keyChangeRow+` AND r.restored_at IS NULL
 	`, tenantID, stackID, nodeRef).Scan(&change.ID, &change.IdempotencyKey, &change.storeRef, &change.Bucket, &change.Endpoint, &change.TokenID,
 		&change.TokenRevoked, &change.Since, &change.CopyAt, &change.RecordAt, &change.Bytes, &change.Photos, &change.Kept)
@@ -176,7 +188,7 @@ func replaceStore(ctx context.Context, tx *sql.Tx, tenantID, stackID string, nex
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE stack_backup_stores SET generation = $3, wiped_at = now(), token_revoked_at = now(), wipe_after = NULL,
+		UPDATE stack_backup_stores SET generation = $3, wiped_at = now(), token_revoked_at = now(), wipe_after = NULL, `+ClearCopyRelease+`,
 			custody_attestation_evidence = NULL, attested_at = NULL,
 			node_backup_target_ref = NULL, node_custody_attestation_ref = NULL, node_binding_recorded_at = NULL
 		WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = ''
@@ -289,27 +301,33 @@ func CancelKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID string, 
 		return errors.New("the former store of the home has an unknown name")
 	}
 	statement := `
-		WITH former AS (SELECT * FROM stack_home_restores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' AND id = $3),
+		WITH former AS (SELECT * FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = '' AND r.id = $3
+			AND r.store_ref = $5 AND r.store_token_id = $6 AND r.store_bucket = $7 AND r.store_endpoint = $8
+			AND r.store_token_revoked_at IS NOT NULL AND r.state = 'restored' AND ` + keyChangeRow + ` AND r.restored_at IS NULL
+			AND ` + formerStoreKept + ` FOR UPDATE),
 		unused AS (SELECT * FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = ''),
 		put_back AS (
 			UPDATE stack_backup_stores o SET generation = $4, bucket = former.store_bucket, endpoint = former.store_endpoint,
 				kopia_repo_password_enc = former.store_password_enc, token_id = former.store_token_id, token_revoked_at = former.store_token_revoked_at,
-				wipe_after = NULL, wiped_at = NULL, custody_attestation_evidence = NULL, attested_at = NULL,
+				wipe_after = NULL, ` + ClearCopyRelease + `, wiped_at = NULL, custody_attestation_evidence = NULL, attested_at = NULL,
 				node_backup_target_ref = NULL, node_custody_attestation_ref = NULL, node_binding_recorded_at = NULL
-			FROM former WHERE o.tenant_id = former.tenant_id AND o.stack_id = former.stack_id AND o.node_ref = former.node_ref)
+			FROM former WHERE o.tenant_id = former.tenant_id AND o.stack_id = former.stack_id AND o.node_ref = former.node_ref
+				AND o.copies_home_binding = '' AND o.copies_erasure_request = '' AND o.wipe_after IS NULL
+				AND (o.copies_write_until IS NULL OR o.copies_write_until <= clock_timestamp())
+			RETURNING o.tenant_id, o.stack_id, o.node_ref)
 	`
-	arguments := []any{tenantID, stackID, change.ID, former}
+	arguments := []any{tenantID, stackID, change.ID, former, change.storeRef, change.TokenID, change.Bucket, change.Endpoint}
 	if made {
 		// The unused store waits in the row instead and is emptied by the next sweep.
-		statement += `UPDATE stack_home_restores r SET store_ref = $5, store_bucket = unused.bucket, store_endpoint = unused.endpoint,
+		statement += `UPDATE stack_home_restores r SET ` + ClearCopyRelease + `, store_ref = $9, store_bucket = unused.bucket, store_endpoint = unused.endpoint,
 				store_password_enc = unused.kopia_repo_password_enc, store_token_id = unused.token_id, store_token_revoked_at = unused.token_revoked_at,
-				store_wipe_after = now(), store_given_up = true, store_owner_key = NOT $6, store_copied = false, restored_at = now()
-			FROM unused WHERE r.tenant_id = $1 AND r.id = $3`
+				store_wipe_after = now(), store_given_up = true, store_owner_key = NOT $10, store_copied = false, restored_at = now()
+			FROM unused, put_back p WHERE r.tenant_id = p.tenant_id AND r.stack_id = p.stack_id AND r.node_ref = p.node_ref AND r.id = $3`
 		arguments = append(arguments, StoreRef(stackID, generation), ownerKeepsKey)
 	} else {
-		statement += `DELETE FROM stack_home_restores r USING unused WHERE r.tenant_id = $1 AND r.id = $3`
+		statement += `DELETE FROM stack_home_restores r USING put_back p WHERE r.tenant_id = p.tenant_id AND r.stack_id = p.stack_id AND r.node_ref = p.node_ref AND r.id = $3`
 	}
-	if _, err := tx.ExecContext(ctx, statement, arguments...); err != nil {
+	if err := recordedStoreChange(tx.ExecContext(ctx, statement, arguments...)); err != nil {
 		return fmt.Errorf("put the former store of the home back: %w", err)
 	}
 	// The row speaks of the store that is back, whatever was written meanwhile.
@@ -380,10 +398,12 @@ func FinishKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID string, 
 
 // MarkKeyChangeTokenRevoked records that the token of the former store is gone
 // at the provider.
-func MarkKeyChangeTokenRevoked(ctx context.Context, tx *sql.Tx, tenantID string, change *KeyChange) error {
-	_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_token_revoked_at = COALESCE(store_token_revoked_at, now()) WHERE tenant_id = $1 AND id = $2`,
-		tenantID, change.ID)
-	return err
+func MarkKeyChangeTokenRevoked(ctx context.Context, tx *sql.Tx, tenantID, stackID string, change *KeyChange) error {
+	result, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_token_revoked_at = COALESCE(store_token_revoked_at, clock_timestamp())
+		WHERE tenant_id = $1 AND id = $2 AND store_token_id = $3 AND old_server_id = '' AND restored_at IS NULL
+			AND stack_id = $4 AND node_ref = '' AND store_ref = $5 AND store_bucket = $6 AND store_endpoint = $7`,
+		tenantID, change.ID, change.TokenID, stackID, change.storeRef, change.Bucket, change.Endpoint)
+	return recordedStoreChange(result, err)
 }
 
 // FormerStoresLeft reports a former store of the home's server that kombify

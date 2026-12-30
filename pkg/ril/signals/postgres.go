@@ -15,6 +15,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/incidents"
 )
 
 const maxDeliveryAttempts = 8
@@ -187,6 +188,15 @@ func (o *PostgresOutbox) emitTx(ctx context.Context, tx *sql.Tx, input Observati
 			envelope.ServerID == record.Envelope.ServerID && envelope.ServiceID == record.Envelope.ServiceID {
 			return record, false, nil
 		}
+		// Repeated observations for the same adopted-HA incident episode keep
+		// the first committed signal and bound action card rather than failing
+		// the Guard inventory transaction on an updated observation timestamp.
+		if input.AlertRule == AlertRuleAdoptedHAIncident &&
+			envelope.IncidentKey != "" && record.Envelope.IncidentKey == envelope.IncidentKey &&
+			envelope.SignalID == record.Envelope.SignalID && envelope.UserID == record.Envelope.UserID &&
+			envelope.ServerID == record.Envelope.ServerID && envelope.ServiceID == record.Envelope.ServiceID {
+			return record, false, nil
+		}
 		// Actionability is decided once, at the first insert; a replay
 		// compares only the producer-owned envelope.
 		envelope.Actionable = record.Envelope.Actionable
@@ -231,6 +241,9 @@ func (o *PostgresOutbox) createGovernedCard(ctx context.Context, tx *sql.Tx, res
 		TenantID: input.TenantID, OwnerSubjectID: input.UserID, ServerID: input.ServerID,
 		ServiceID: input.ServiceID, AlertRule: input.AlertRule,
 		Source: input.Source, Severity: input.Severity,
+		IncidentKey: envelope.IncidentKey, ContainerID: envelope.ContainerID,
+		RepairAction: envelope.RepairAction,
+		Server:       input.runtimeServer, Service: input.runtimeService, Incident: input.runtimeIncident,
 	})
 	if err != nil {
 		return err
@@ -244,6 +257,15 @@ func (o *PostgresOutbox) createGovernedCard(ctx context.Context, tx *sql.Tx, res
 		Template: template,
 	}); err != nil {
 		return err
+	}
+	if input.AlertRule == AlertRuleAdoptedHAIncident && strings.TrimSpace(envelope.IncidentKey) != "" {
+		episodeID := ""
+		if input.runtimeIncident != nil {
+			episodeID = input.runtimeIncident.EpisodeID
+		}
+		if _, bindErr := incidents.BindActionCardTx(ctx, tx, input.TenantID, envelope.IncidentKey, episodeID, envelope.ActionCardID, input.ReceivedAt); bindErr != nil {
+			return bindErr
+		}
 	}
 	envelope.Actionable = true
 	payload, err := json.Marshal(envelope)

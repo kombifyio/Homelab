@@ -23,8 +23,11 @@ import (
 
 // Reasons why the key cannot change hands now, beside those of a restore.
 const (
+	ReasonArchiveUpload     = "home_assistant_upload"
+	ReasonHomeChanging      = "home_changing"
 	ReasonNotIncluded       = "copy_not_included"
 	ReasonCopyRunning       = "copy_running"
+	ReasonProtectedCopy     = "protected_home_assistant_copy"
 	ReasonRecoveryNotReady  = "recovery_not_ready"
 	ReasonServerUnreachable = "server_unreachable"
 	ReasonKombifyHoldsKey   = "kombify_holds_key"
@@ -173,8 +176,12 @@ func (k *copyKeyFacts) keyRefusal() string {
 		return ReasonSubscriptionEnded
 	case k.copyState != "included":
 		return ReasonNotIncluded
+	case k.busy:
+		return ReasonHomeChanging
 	case k.copying:
 		return ReasonCopyRunning
+	case k.change != nil && !k.change.Kept:
+		return ReasonFirstCopyPending
 	case k.change == nil && (k.hasStore || k.kept) && (!k.hasStore || !k.lastCopy.Valid || !k.record.Valid):
 		return ReasonFirstCopyPending
 	case k.next() == keyHeldByKombify && k.change == nil && k.oldRelease:
@@ -199,8 +206,9 @@ func (k *copyKeyFacts) keyView() *CopyKeyView {
 	case k.copyError == "waiting_for_release":
 		view.Change.Problem = ReasonReleaseTooOld
 	case !k.failedAt.Valid || view.Change.Running:
-	case k.copyError == ReasonServerUnreachable:
-		view.Change.Problem = ReasonServerUnreachable
+	case k.copyError == ReasonServerUnreachable || k.copyError == ReasonArchiveUpload || k.copyError == ReasonCopyChanged ||
+		k.copyError == ReasonProtectedCopy || k.copyError == ReasonCopyNotReadable:
+		view.Change.Problem = k.copyError
 	default:
 		view.Change.Problem = problemCopyFailed
 	}
@@ -224,6 +232,30 @@ func (s *Service) ReadCopyKey(ctx context.Context, home Home) (*CopyKeyView, err
 	return k.keyView(), nil
 }
 
+func changingStores(ctx context.Context, tx *sql.Tx, home Home, includeEarlier bool) (*backupstore.KeyChangeInventory, error) {
+	inventory, err := backupstore.ReadKeyChangeInventory(ctx, tx, home.TenantID, home.StackID, backupstore.KeyChangeScope{OwnerTakesKey: includeEarlier})
+	switch {
+	case errors.Is(err, backupstore.ErrArchiveWriting):
+		return nil, &Refusal{Reason: ReasonArchiveUpload}
+	case errors.Is(err, backupstore.ErrChangingStore):
+		return nil, &Refusal{Reason: ReasonCopyChanged}
+	}
+	return inventory, err
+}
+
+func (s *Service) checkChangingStores(ctx context.Context, stores *backupstore.KeyChangeInventory) error {
+	ctx, cancel := context.WithTimeout(ctx, copyCheckWait)
+	defer cancel()
+	err := stores.Inspect(ctx, s.checkKeyChange)
+	if errors.Is(err, backupstore.ErrRetainedCopy) {
+		return &Refusal{Reason: ReasonProtectedCopy}
+	}
+	if err != nil {
+		return &Refusal{Reason: ReasonCopyNotReadable}
+	}
+	return nil
+}
+
 // ChangeCopyKey has holder keep the key of the home's copies. Everything that
 // can refuse is asked before anything is written; for the Owner's own key that
 // includes a recovery key the Owner confirmed, because without it nobody could
@@ -231,8 +263,15 @@ func (s *Service) ReadCopyKey(ctx context.Context, home Home) (*CopyKeyView, err
 // nothing; asking for the one before a running change ends that change.
 func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempotencyKey string, recovery RecoveryCheck) (*CopyKeyView, error) {
 	var k *copyKeyFacts
+	var stores *backupstore.KeyChangeInventory
+	includeEarlier := false
 	if err := s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) (err error) {
 		k, err = readCopyKeyFacts(ctx, tx, home)
+		if err != nil || k.next() == holder || k.keyRefusal() != "" {
+			return err
+		}
+		includeEarlier = k.change == nil && holder == keyHeldByOwner
+		stores, err = changingStores(ctx, tx, home, includeEarlier)
 		return err
 	}); err != nil {
 		return nil, err
@@ -243,6 +282,9 @@ func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempote
 	}
 	if reason := k.keyRefusal(); reason != "" {
 		return nil, &Refusal{Reason: reason}
+	}
+	if err := s.checkChangingStores(ctx, stores); err != nil {
+		return nil, err
 	}
 	oldRelease, from := k.oldRelease, k.change
 	if from != nil {
@@ -267,6 +309,9 @@ func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempote
 		if _, err = lockHome(ctx, tx, home); err != nil {
 			return err
 		}
+		if err = backupstore.LockHomeEndTx(ctx, tx, home.TenantID, home.StackID); err != nil {
+			return err
+		}
 		if k, err = readCopyKeyFacts(ctx, tx, home); err != nil {
 			return err
 		}
@@ -277,19 +322,22 @@ func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempote
 		if reason := k.keyRefusal(); reason != "" {
 			return &Refusal{Reason: reason}
 		}
-		if (k.change == nil) != (from == nil) || from != nil && (k.change.ID != from.ID || !k.change.TokenRevoked) {
+		if (k.change == nil) != (from == nil) || from != nil && (!k.change.SameStore(from) || !k.change.TokenRevoked) {
 			return &Refusal{Reason: ReasonCopyRunning}
+		}
+		current, err := changingStores(ctx, tx, home, includeEarlier)
+		if err != nil {
+			return err
+		}
+		if !stores.Same(current) {
+			return &Refusal{Reason: ReasonCopyChanged}
 		}
 		nextCopy := backupjobs.NextCopyNight(home.StackID, time.Now())
 		switch {
 		case k.change == nil:
 			err = backupstore.BeginKeyChange(ctx, tx, home.TenantID, home.StackID, uuid.NewString(), idempotencyKey, nextCopy)
-		case k.change.Kept:
-			err = backupstore.CancelKeyChange(ctx, tx, home.TenantID, home.StackID, k.change, nextCopy)
 		default:
-			// The former store ends with its plan or its home. The way back is a
-			// change of its own once the new store holds a complete copy.
-			err = backupstore.ErrFirstCopyPending
+			err = backupstore.CancelKeyChange(ctx, tx, home.TenantID, home.StackID, k.change, nextCopy)
 		}
 		if errors.Is(err, backupstore.ErrFirstCopyPending) {
 			return &Refusal{Reason: ReasonFirstCopyPending}
@@ -334,7 +382,7 @@ func (s *Service) closeFormerStore(ctx context.Context, home Home, change *backu
 		return fmt.Errorf("end the former access to the copies: %w", err)
 	}
 	return s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) error {
-		return backupstore.MarkKeyChangeTokenRevoked(ctx, tx, home.TenantID, change)
+		return backupstore.MarkKeyChangeTokenRevoked(ctx, tx, home.TenantID, home.StackID, change)
 	})
 }
 

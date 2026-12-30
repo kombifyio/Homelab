@@ -45,6 +45,23 @@ func Error(e *Event, status int, code api.ErrorCode, message string, details any
 			"details": details,
 		})
 	}
+	// Name the refusal cause in a header the Gateway counts (`gateway.origin.refused`):
+	// it reads headers only, never the body, so an origin refusal without the
+	// reason_code header is counted with no cause at all.
+	if m, ok := details.(map[string]any); ok {
+		if reason, ok := m["reason_code"].(string); ok && reason != "" && len(reason) <= 64 {
+			valid := true
+			for _, r := range reason {
+				if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				e.Response.Header().Set("X-Kombify-Error-Reason", reason)
+			}
+		}
+	}
 	return e.JSON(status, api.ErrorResponse{
 		Error: api.ErrorDetail{Code: code, Message: message, Details: details},
 	})

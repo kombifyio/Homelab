@@ -1,14 +1,14 @@
 {
   "schemaVersion": "stackkits-use-case-catalog/v1",
   "release": {
-    "tag": "v0.70.16",
-    "version": "0.70.16",
-    "sourceSha": "e872c3359403a2d4a4e873a0d19888cd188f642f",
-    "publicSourceSha": "ecddbe855259e41280452a100568a16cdaae6083",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.70.16"
+    "tag": "v0.72.61",
+    "version": "0.72.61",
+    "sourceSha": "7ff649595efcae5dfa40e3171dace9ff12b7706f",
+    "publicSourceSha": "f98135277b1c6d085d934faceb34db5077ebff0e",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.72.61"
   },
-  "generatedAt": "2026-12-25T13:35:55Z",
-  "generatorVersion": "0.70.16",
+  "generatedAt": "2026-12-30T16:41:47Z",
+  "generatorVersion": "0.72.61",
   "catalog": {
     "platformCatalog": {
       "apiVersion": "stackkits-platform-catalog/v1",
@@ -850,7 +850,58 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "agent-steps",
+                  "type": "number",
+                  "label": "Steps per task",
+                  "help": "How many steps the assistant may take before it has to finish.",
+                  "default": 10,
+                  "min": 1,
+                  "max": 100,
+                  "step": 1
+                },
+                {
+                  "key": "answer-wait-minutes",
+                  "type": "number",
+                  "label": "Wait for an answer",
+                  "help": "The app gives up on a slow answer after this time.",
+                  "default": 5,
+                  "min": 5,
+                  "max": 240,
+                  "step": 1,
+                  "unit": "minutes"
+                },
+                {
+                  "key": "model-keep-minutes",
+                  "type": "number",
+                  "label": "Keep the model ready",
+                  "help": "The model stays in memory this long after the last question, so the next answer starts faster.",
+                  "default": 5,
+                  "min": 1,
+                  "max": 1440,
+                  "step": 1,
+                  "unit": "minutes"
+                },
+                {
+                  "key": "protect-workspaces",
+                  "type": "boolean",
+                  "label": "Protect workspaces",
+                  "help": "Nobody can delete a workspace while this is on.",
+                  "default": false
+                },
+                {
+                  "key": "session-days",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 30,
+                  "min": 1,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                }
+              ],
               "secretRefs": [
                 "owner-password",
                 "session-key"
@@ -957,7 +1008,19 @@
                       "storageGB": 1
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "anythingllm",
+                    "default": "2g",
+                    "maximum": "6g"
+                  },
+                  {
+                    "componentId": "ollama",
+                    "default": "10g",
+                    "maximum": "30g"
+                  }
+                ]
               }
             ]
           },
@@ -965,34 +1028,118 @@
             "configuration": {
               "settings": [
                 {
+                  "key": "context-length",
+                  "type": "number",
+                  "label": "Text the model remembers",
+                  "help": "More text helps in long chats and needs more memory on your server.",
+                  "default": 8192,
+                  "min": 2048,
+                  "max": 131072,
+                  "step": 1024,
+                  "unit": "tokens"
+                },
+                {
+                  "key": "follow-up-questions",
+                  "type": "boolean",
+                  "label": "Suggest next questions",
+                  "help": "The assistant proposes questions after each answer, which takes some extra computing time.",
+                  "default": true
+                },
+                {
                   "key": "kombify-connector",
                   "type": "boolean",
-                  "label": "kombify connector"
+                  "label": "kombify connector",
+                  "help": "Connects the models on your server with your kombify account.",
+                  "default": false
+                },
+                {
+                  "key": "language",
+                  "type": "string",
+                  "label": "Default language",
+                  "help": "The language people see until they choose their own.",
+                  "default": "auto",
+                  "options": [
+                    "auto",
+                    "en",
+                    "de",
+                    "fr",
+                    "es",
+                    "it"
+                  ],
+                  "optionLabels": {
+                    "auto": "Follow the browser",
+                    "de": "Deutsch",
+                    "en": "English",
+                    "es": "Español",
+                    "fr": "Français",
+                    "it": "Italiano"
+                  }
+                },
+                {
+                  "key": "model-keep-minutes",
+                  "type": "number",
+                  "label": "Keep the model ready",
+                  "help": "The model stays in memory this long after the last question, so the next answer starts faster.",
+                  "default": 5,
+                  "min": 1,
+                  "max": 1440,
+                  "step": 1,
+                  "unit": "minutes"
                 },
                 {
                   "key": "model-pack-coding",
                   "type": "boolean",
-                  "label": "Coding model pack"
+                  "label": "Coding model pack",
+                  "help": "Downloads a model for your editor and for coding agents.",
+                  "default": false
                 },
                 {
                   "key": "model-pack-general",
                   "type": "boolean",
-                  "label": "General model pack"
+                  "label": "General model pack",
+                  "help": "Downloads an everyday chat model when you apply the change.",
+                  "default": false
                 },
                 {
                   "key": "model-pack-vision",
                   "type": "boolean",
-                  "label": "Vision model pack"
+                  "label": "Vision model pack",
+                  "help": "Downloads a model that understands the pictures you add to a chat.",
+                  "default": false
                 },
                 {
                   "key": "model-size",
                   "type": "string",
                   "label": "Model size",
+                  "help": "Larger models answer better and need more memory.",
+                  "default": "small",
                   "options": [
                     "small",
                     "medium",
                     "large"
-                  ]
+                  ],
+                  "optionLabels": {
+                    "large": "Large",
+                    "medium": "Medium",
+                    "small": "Small"
+                  }
+                },
+                {
+                  "key": "parallel-answers",
+                  "type": "number",
+                  "label": "Answers at the same time",
+                  "help": "Each answer that runs at the same time needs more memory.",
+                  "default": 1,
+                  "min": 1,
+                  "max": 8,
+                  "step": 1
+                },
+                {
+                  "key": "team-channels",
+                  "type": "boolean",
+                  "label": "Channels",
+                  "help": "Adds chat rooms that people and the assistant share.",
+                  "default": false
                 }
               ],
               "secretRefs": [
@@ -1101,7 +1248,19 @@
                       "storageGB": 1
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "ollama",
+                    "default": "10g",
+                    "maximum": "30g"
+                  },
+                  {
+                    "componentId": "open-webui",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           }
@@ -1113,7 +1272,80 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "agent-idle-minutes",
+                      "type": "number",
+                      "label": "Stop a stuck task after",
+                      "help": "A task that does nothing for this long is stopped.",
+                      "default": 30,
+                      "min": 5,
+                      "max": 1440,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "agent-steps",
+                      "type": "number",
+                      "label": "Steps per task",
+                      "help": "How many steps the assistant may take before it has to finish.",
+                      "default": 500,
+                      "min": 10,
+                      "max": 2000,
+                      "step": 10
+                    },
+                    {
+                      "key": "background-notices",
+                      "type": "string",
+                      "label": "Messages about background work",
+                      "help": "What the assistant tells you about work that runs in the background.",
+                      "default": "concise",
+                      "options": [
+                        "concise",
+                        "all",
+                        "result",
+                        "error",
+                        "off"
+                      ],
+                      "optionLabels": {
+                        "all": "Everything",
+                        "concise": "Short updates",
+                        "error": "Only errors",
+                        "off": "Nothing",
+                        "result": "Only the result"
+                      }
+                    },
+                    {
+                      "key": "schedule-idle-minutes",
+                      "type": "number",
+                      "label": "Stop a stuck scheduled task after",
+                      "help": "A scheduled task that does nothing for this long is stopped.",
+                      "default": 10,
+                      "min": 1,
+                      "max": 1440,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "session-hours",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 12,
+                      "min": 1,
+                      "max": 720,
+                      "step": 1,
+                      "unit": "hours"
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "UTC",
+                      "format": "time-zone"
+                    }
+                  ],
                   "secretRefs": [
                     "dashboard-password",
                     "dashboard-session-secret"
@@ -1175,7 +1407,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "hermes",
+                        "default": "3g",
+                        "maximum": "9g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1187,7 +1426,51 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "database-copies",
+                      "type": "boolean",
+                      "label": "Extra copies of the database",
+                      "help": "The app also writes its own copies next to its data; your server backup runs either way.",
+                      "default": true
+                    },
+                    {
+                      "key": "database-copy-days",
+                      "type": "number",
+                      "label": "Keep extra copies for",
+                      "help": "Older copies are removed.",
+                      "default": 7,
+                      "min": 1,
+                      "max": 90,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "disable-registration",
+                      "type": "boolean",
+                      "label": "Disable new account registration",
+                      "help": "Nobody can create another account; turn this on once everyone in your home has one.",
+                      "default": false
+                    },
+                    {
+                      "key": "max-upload-size",
+                      "type": "number",
+                      "label": "Largest upload",
+                      "help": "Larger files are refused.",
+                      "default": 10,
+                      "min": 1,
+                      "max": 500,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "schedules",
+                      "type": "boolean",
+                      "label": "Work on a schedule",
+                      "help": "Agents start planned work on their own; turn this off to start everything yourself.",
+                      "default": true
+                    }
+                  ],
                   "secretRefs": [
                     "database-password",
                     "session-secret"
@@ -1267,7 +1550,19 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "paperclip",
+                        "default": "4g",
+                        "maximum": "12g"
+                      },
+                      {
+                        "componentId": "paperclip-postgres",
+                        "default": "1g",
+                        "maximum": "3g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1279,7 +1574,67 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "answer-wait-minutes",
+                      "type": "number",
+                      "label": "Wait for an answer",
+                      "help": "The app gives up on a slow answer after this time.",
+                      "default": 10,
+                      "min": 1,
+                      "max": 240,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "cpu-threads",
+                      "type": "number",
+                      "label": "Processor threads per job",
+                      "help": "More threads finish one job sooner and leave less for other apps.",
+                      "default": 4,
+                      "min": 1,
+                      "max": 64,
+                      "step": 1
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "warning",
+                      "options": [
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 2,
+                      "min": 1,
+                      "max": 16,
+                      "step": 1
+                    },
+                    {
+                      "key": "result-keep-minutes",
+                      "type": "number",
+                      "label": "Keep results ready for",
+                      "help": "Other apps can fetch a finished result for this long.",
+                      "default": 5,
+                      "min": 1,
+                      "max": 1440,
+                      "step": 1,
+                      "unit": "minutes"
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "docling",
@@ -1338,14 +1693,24 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "docling",
+                        "default": "6g",
+                        "maximum": "18g"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
                   "settings": [],
-                  "secretRefs": []
+                  "secretRefs": [],
+                  "notApplicable": {
+                    "reason": "Every request brings its own options, and the server reads nothing else at start except a file that Tika developers write themselves."
+                  }
                 },
                 "id": "tika",
                 "name": "tika",
@@ -1403,7 +1768,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "tika",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1415,7 +1787,48 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "answer-wait-minutes",
+                      "type": "number",
+                      "label": "Wait for an answer",
+                      "help": "The app gives up on a slow answer after this time.",
+                      "default": 100,
+                      "min": 1,
+                      "max": 600,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "worker-processes",
+                      "type": "number",
+                      "label": "Server processes",
+                      "help": "More processes answer more requests at once and need more memory.",
+                      "default": 1,
+                      "min": 1,
+                      "max": 8,
+                      "step": 1
+                    }
+                  ],
                   "secretRefs": [
                     "master-key"
                   ]
@@ -1476,7 +1889,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "litellm",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1492,7 +1912,10 @@
                     {
                       "key": "comfyui-api-nodes",
                       "type": "boolean",
-                      "label": "ComfyUI API nodes"
+                      "label": "ComfyUI API nodes",
+                      "help": "ComfyUI may send prompts and pictures to outside providers, which can cost money on your account there.",
+                      "default": false,
+                      "widens": "external-data"
                     }
                   ],
                   "secretRefs": []
@@ -1588,7 +2011,14 @@
                           "storageGB": 1
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "comfyui",
+                        "default": "28g",
+                        "maximum": "84g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1600,7 +2030,60 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "image-proxy",
+                      "type": "boolean",
+                      "label": "Load pictures through your server",
+                      "help": "Websites in the results do not see who looks at their pictures.",
+                      "default": false
+                    },
+                    {
+                      "key": "private-search-links",
+                      "type": "boolean",
+                      "label": "Keep searches out of the address",
+                      "help": "Your browser history no longer shows what you searched for, and you cannot share a search as a link.",
+                      "default": false
+                    },
+                    {
+                      "key": "safe-search",
+                      "type": "string",
+                      "label": "Safe search",
+                      "help": "Filters adult content out of the results until someone chooses another filter.",
+                      "default": "off",
+                      "options": [
+                        "off",
+                        "moderate",
+                        "strict"
+                      ],
+                      "optionLabels": {
+                        "moderate": "Moderate",
+                        "off": "Off",
+                        "strict": "Strict"
+                      }
+                    },
+                    {
+                      "key": "search-suggestions",
+                      "type": "string",
+                      "label": "Suggestions while typing",
+                      "help": "The service you choose sees what people type into the search box.",
+                      "default": "duckduckgo",
+                      "options": [
+                        "off",
+                        "duckduckgo",
+                        "startpage",
+                        "brave",
+                        "wikipedia"
+                      ],
+                      "optionLabels": {
+                        "brave": "Brave",
+                        "duckduckgo": "DuckDuckGo",
+                        "off": "Off",
+                        "startpage": "Startpage",
+                        "wikipedia": "Wikipedia"
+                      }
+                    }
+                  ],
                   "secretRefs": [
                     "searxng-secret"
                   ]
@@ -1661,7 +2144,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "searxng",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1676,7 +2166,10 @@
                   "settings": [],
                   "secretRefs": [
                     "server-token"
-                  ]
+                  ],
+                  "notApplicable": {
+                    "reason": "Language, voices and upload size come from a file that belongs to the release; the app does not read owner values at start yet."
+                  }
                 },
                 "id": "speechkit",
                 "name": "speechkit",
@@ -1734,7 +2227,29 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "speechkit",
+                        "default": "1g",
+                        "maximum": "3g"
+                      },
+                      {
+                        "componentId": "speechkit-discovery",
+                        "default": "64m",
+                        "maximum": "192m"
+                      },
+                      {
+                        "componentId": "speechkit-stt",
+                        "default": "3g",
+                        "maximum": "9g"
+                      },
+                      {
+                        "componentId": "speechkit-tts",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1746,7 +2261,48 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "max-request-size",
+                      "type": "number",
+                      "label": "Largest request",
+                      "help": "Larger requests are refused.",
+                      "default": 32,
+                      "min": 1,
+                      "max": 1024,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "search-threads",
+                      "type": "number",
+                      "label": "Processor threads per search",
+                      "help": "More threads answer sooner; 0 lets the app decide.",
+                      "default": 0,
+                      "min": 0,
+                      "max": 64,
+                      "step": 1
+                    }
+                  ],
                   "secretRefs": [
                     "api-key"
                   ]
@@ -1807,7 +2363,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "qdrant",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1894,7 +2457,59 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "keepalive-seconds",
+                      "type": "number",
+                      "label": "Check the connection every",
+                      "help": "A shorter time notices a lost connection sooner and uses more battery.",
+                      "default": 45,
+                      "min": 10,
+                      "max": 300,
+                      "step": 1,
+                      "unit": "seconds"
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "warning",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "message-size-kb",
+                      "type": "number",
+                      "label": "Longest message",
+                      "help": "Longer messages are refused.",
+                      "default": 4,
+                      "min": 1,
+                      "max": 64,
+                      "step": 1,
+                      "unit": "KB"
+                    },
+                    {
+                      "key": "request-burst",
+                      "type": "number",
+                      "label": "Messages in a row",
+                      "help": "A device may send this many messages at once before it has to slow down.",
+                      "default": 60,
+                      "min": 10,
+                      "max": 1000,
+                      "step": 1
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "ntfy-live",
@@ -1929,7 +2544,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "ntfy-live",
+                        "default": "256m",
+                        "maximum": "768m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -1941,7 +2563,81 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "history-days",
+                      "type": "number",
+                      "label": "Keep past runs",
+                      "help": "Older runs disappear from the history.",
+                      "default": 30,
+                      "min": 30,
+                      "max": 365,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "max-run-minutes",
+                      "type": "number",
+                      "label": "Longest run",
+                      "help": "A run that takes longer is stopped.",
+                      "default": 10,
+                      "min": 1,
+                      "max": 120,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "max-upload-size",
+                      "type": "number",
+                      "label": "Largest upload",
+                      "help": "Larger files are refused.",
+                      "default": 25,
+                      "min": 1,
+                      "max": 500,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 1,
+                      "min": 1,
+                      "max": 10,
+                      "step": 1
+                    },
+                    {
+                      "key": "poll-interval-minutes",
+                      "type": "number",
+                      "label": "Look for new events every",
+                      "help": "Services that do not report changes on their own are asked this often.",
+                      "default": 5,
+                      "min": 1,
+                      "max": 1440,
+                      "step": 1,
+                      "unit": "minutes"
+                    }
+                  ],
                   "secretRefs": [
                     "database-password",
                     "encryption-key",
@@ -2004,13 +2700,105 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "activepieces",
+                        "default": "1g",
+                        "maximum": "3g"
+                      },
+                      {
+                        "componentId": "activepieces-postgres",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      },
+                      {
+                        "componentId": "activepieces-valkey",
+                        "default": "256m",
+                        "maximum": "768m"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "history-days",
+                      "type": "number",
+                      "label": "Keep past runs",
+                      "help": "Older runs disappear from the history.",
+                      "default": 14,
+                      "min": 1,
+                      "max": 365,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "keep-successful-runs",
+                      "type": "boolean",
+                      "label": "Keep successful runs",
+                      "help": "Turn this off to keep only failed runs and save space.",
+                      "default": true
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "max-upload-size",
+                      "type": "number",
+                      "label": "Largest upload",
+                      "help": "Larger files are refused.",
+                      "default": 200,
+                      "min": 1,
+                      "max": 2000,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "session-days",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 7,
+                      "min": 1,
+                      "max": 90,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "America/New_York",
+                      "format": "time-zone"
+                    },
+                    {
+                      "key": "workflow-templates",
+                      "type": "boolean",
+                      "label": "Offer workflow templates",
+                      "help": "Shows the public template library inside the app.",
+                      "default": true
+                    }
+                  ],
                   "secretRefs": [
                     "database-password",
                     "encryption-key"
@@ -2072,7 +2860,19 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "n8n",
+                        "default": "1g",
+                        "maximum": "3g"
+                      },
+                      {
+                        "componentId": "n8n-postgres",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -2242,7 +3042,7 @@
             "default": {
               "id": "workbench-host",
               "name": "T3 Code / Workbench host",
-              "note": "Pinned headless Workbench Cloud Linux host (`t3 serve`)",
+              "note": "Pinned headless Workbench Cloud Linux host (`kombify serve`)",
               "realization": "install",
               "workloadRef": "dev-workbench",
               "alternativeRef": "workbench-host"
@@ -2418,7 +3218,121 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "attachment-size",
+                  "type": "number",
+                  "label": "Largest attachment",
+                  "help": "Files that people attach to issues and releases may be this large.",
+                  "default": 2048,
+                  "min": 1,
+                  "max": 8192,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "default-branch",
+                  "type": "string",
+                  "label": "Name of the first branch",
+                  "help": "New repositories start with this branch.",
+                  "default": "main",
+                  "maxLength": 100,
+                  "pattern": "[A-Za-z0-9][A-Za-z0-9._/-]*"
+                },
+                {
+                  "key": "default-theme",
+                  "type": "string",
+                  "label": "Default look",
+                  "help": "The look people see until they choose their own.",
+                  "default": "auto",
+                  "options": [
+                    "auto",
+                    "light",
+                    "dark"
+                  ],
+                  "optionLabels": {
+                    "auto": "Follow the device",
+                    "dark": "Dark",
+                    "light": "Light"
+                  }
+                },
+                {
+                  "key": "instance-name",
+                  "type": "string",
+                  "label": "Name of the app",
+                  "help": "The name people see at the top of the page and in the browser tab.",
+                  "default": "Forgejo: Beyond coding. We forge.",
+                  "maxLength": 60
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 50,
+                  "min": 1,
+                  "max": 2048,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "mirror-interval-hours",
+                  "type": "number",
+                  "label": "Update mirrors every",
+                  "help": "Copies of outside repositories are refreshed this often.",
+                  "default": 8,
+                  "min": 1,
+                  "max": 168,
+                  "step": 1,
+                  "unit": "hours"
+                },
+                {
+                  "key": "open-signups",
+                  "type": "boolean",
+                  "label": "Let people create their own account",
+                  "help": "Anyone who can open the app can create an account, so turn this on only while you are adding people.",
+                  "default": false,
+                  "widens": "self-signup"
+                },
+                {
+                  "key": "session-days",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 31,
+                  "min": 1,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "owner-password"
               ]
@@ -2479,13 +3393,134 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "forgejo",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "attachment-size",
+                  "type": "number",
+                  "label": "Largest attachment",
+                  "help": "Files that people attach to issues and releases may be this large.",
+                  "default": 100,
+                  "min": 1,
+                  "max": 8192,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "default-branch",
+                  "type": "string",
+                  "label": "Name of the first branch",
+                  "help": "New repositories start with this branch.",
+                  "default": "main",
+                  "maxLength": 100,
+                  "pattern": "[A-Za-z0-9][A-Za-z0-9._/-]*"
+                },
+                {
+                  "key": "default-theme",
+                  "type": "string",
+                  "label": "Default look",
+                  "help": "The look people see until they choose their own.",
+                  "default": "auto",
+                  "options": [
+                    "auto",
+                    "light",
+                    "dark"
+                  ],
+                  "optionLabels": {
+                    "auto": "Follow the device",
+                    "dark": "Dark",
+                    "light": "Light"
+                  }
+                },
+                {
+                  "key": "instance-name",
+                  "type": "string",
+                  "label": "Name of the app",
+                  "help": "The name people see at the top of the page and in the browser tab.",
+                  "default": "Gitea: Git with a cup of tea",
+                  "maxLength": 60
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 50,
+                  "min": 1,
+                  "max": 2048,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "mirror-interval-hours",
+                  "type": "number",
+                  "label": "Update mirrors every",
+                  "help": "Copies of outside repositories are refreshed this often.",
+                  "default": 8,
+                  "min": 1,
+                  "max": 168,
+                  "step": 1,
+                  "unit": "hours"
+                },
+                {
+                  "key": "open-signups",
+                  "type": "boolean",
+                  "label": "Let people create their own account",
+                  "help": "Anyone who can open the app can create an account, so turn this on only while you are adding people.",
+                  "default": false,
+                  "widens": "self-signup"
+                },
+                {
+                  "key": "session-days",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 31,
+                  "min": 1,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "owner-password"
               ]
@@ -2546,7 +3581,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "gitea",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           }
@@ -2559,7 +3601,10 @@
               {
                 "configuration": {
                   "settings": [],
-                  "secretRefs": []
+                  "secretRefs": [],
+                  "notApplicable": {
+                    "reason": "Model, language and limits live in the settings page of OpenHands; its start variables only name paths and ports."
+                  }
                 },
                 "id": "openhands",
                 "name": "openhands",
@@ -2635,7 +3680,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "openhands",
+                        "default": "6g",
+                        "maximum": "18g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -2647,7 +3699,50 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "max-request-size",
+                      "type": "number",
+                      "label": "Largest request",
+                      "help": "Larger requests are refused.",
+                      "default": 10,
+                      "min": 1,
+                      "max": 500,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "max-run-seconds",
+                      "type": "number",
+                      "label": "Longest run",
+                      "help": "A run that takes longer is stopped.",
+                      "default": 60,
+                      "min": 10,
+                      "max": 3600,
+                      "step": 1,
+                      "unit": "seconds"
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 4,
+                      "min": 1,
+                      "max": 20,
+                      "step": 1
+                    },
+                    {
+                      "key": "queue-length",
+                      "type": "number",
+                      "label": "Waiting jobs",
+                      "help": "Further jobs wait in line; beyond this number they are refused.",
+                      "default": 10,
+                      "min": 0,
+                      "max": 100,
+                      "step": 1
+                    }
+                  ],
                   "secretRefs": [
                     "token"
                   ]
@@ -2708,7 +3803,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "browserless",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -2720,7 +3822,48 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "max-run-hours",
+                      "type": "number",
+                      "label": "Longest run",
+                      "help": "A run that takes longer is stopped.",
+                      "default": 1,
+                      "min": 1,
+                      "max": 24,
+                      "step": 1,
+                      "unit": "hours"
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 2,
+                      "min": 1,
+                      "max": 16,
+                      "step": 1
+                    }
+                  ],
                   "secretRefs": [
                     "registration-token"
                   ]
@@ -2781,13 +3924,89 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "forgejo-runner",
+                        "default": "4g",
+                        "maximum": "12g"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "approval-mode",
+                      "type": "string",
+                      "label": "Ask before running",
+                      "help": "Changes from this group wait for your approval before they run.",
+                      "default": "forks",
+                      "options": [
+                        "forks",
+                        "pull-requests",
+                        "all-events"
+                      ],
+                      "optionLabels": {
+                        "all-events": "Every change",
+                        "forks": "Outside contributors",
+                        "pull-requests": "Every pull request"
+                      }
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "max-run-minutes",
+                      "type": "number",
+                      "label": "Longest run",
+                      "help": "A run that takes longer is stopped.",
+                      "default": 60,
+                      "min": 5,
+                      "max": 120,
+                      "step": 1,
+                      "unit": "minutes"
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 2,
+                      "min": 1,
+                      "max": 16,
+                      "step": 1
+                    },
+                    {
+                      "key": "session-hours",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 72,
+                      "min": 1,
+                      "max": 720,
+                      "step": 1,
+                      "unit": "hours"
+                    }
+                  ],
                   "secretRefs": [
                     "agent-secret",
                     "forge-client",
@@ -2850,7 +4069,19 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "woodpecker-agent",
+                        "default": "4g",
+                        "maximum": "12g"
+                      },
+                      {
+                        "componentId": "woodpecker-server",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -2862,7 +4093,30 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "disk-size",
+                      "type": "number",
+                      "label": "Size of the disk",
+                      "help": "The disk can grow later but never shrink.",
+                      "default": 32,
+                      "min": 32,
+                      "max": 2048,
+                      "step": 1,
+                      "unit": "GB"
+                    },
+                    {
+                      "key": "vm-memory",
+                      "type": "number",
+                      "label": "Memory for Windows",
+                      "help": "Your server needs this much free memory while Windows runs.",
+                      "default": 4,
+                      "min": 2,
+                      "max": 5,
+                      "step": 1,
+                      "unit": "GB"
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "dockur-windows",
@@ -2921,13 +4175,59 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "dockur-windows",
+                        "default": "6g",
+                        "maximum": "18g"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "screen-density",
+                      "type": "number",
+                      "label": "Size of text and icons",
+                      "help": "A higher value shows larger text and icons.",
+                      "default": 320,
+                      "min": 120,
+                      "max": 640,
+                      "step": 10,
+                      "unit": "dpi"
+                    },
+                    {
+                      "key": "screen-fps",
+                      "type": "number",
+                      "label": "Pictures per second",
+                      "help": "More pictures look smoother and need more processor time.",
+                      "default": 15,
+                      "min": 5,
+                      "max": 60,
+                      "step": 1
+                    },
+                    {
+                      "key": "screen-size",
+                      "type": "string",
+                      "label": "Screen",
+                      "help": "The size of the virtual screen.",
+                      "default": "phone",
+                      "options": [
+                        "phone",
+                        "phone-large",
+                        "tablet"
+                      ],
+                      "optionLabels": {
+                        "phone": "Phone (720 x 1280)",
+                        "phone-large": "Large phone (1080 x 1920)",
+                        "tablet": "Tablet (1200 x 1920)"
+                      }
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "redroid",
@@ -2986,7 +4286,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "redroid",
+                        "default": "4g",
+                        "maximum": "12g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -2998,7 +4305,56 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "disable-sharing",
+                      "type": "boolean",
+                      "label": "Turn off shared links",
+                      "help": "Nobody can publish a session as a link on opencode.ai.",
+                      "default": false
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "schedules",
+                      "type": "boolean",
+                      "label": "Work on a schedule",
+                      "help": "Agents start planned work on their own; turn this off to start everything yourself.",
+                      "default": true
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "UTC",
+                      "format": "time-zone"
+                    },
+                    {
+                      "key": "undo-history",
+                      "type": "boolean",
+                      "label": "Undo file changes",
+                      "help": "The app remembers earlier states of your files, which takes space in large projects.",
+                      "default": true
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "opencode",
@@ -3057,16 +4413,24 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "opencode",
+                        "default": "4g",
+                        "maximum": "12g"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
                   "settings": [],
-                  "secretRefs": [
-                    "release-token"
-                  ]
+                  "secretRefs": [],
+                  "notApplicable": {
+                    "reason": "The host only starts the workbench runtime; you choose agents, models and limits in the workbench itself."
+                  }
                 },
                 "id": "workbench-host",
                 "name": "workbench-host",
@@ -3103,7 +4467,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "workbench-host",
+                        "default": "4g",
+                        "maximum": "12g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -3341,7 +4712,62 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "disable-registration",
+                  "type": "boolean",
+                  "label": "Disable new account registration",
+                  "help": "Nobody can create another account; turn this on once everyone in your home has one.",
+                  "default": false
+                },
+                {
+                  "key": "instance-name",
+                  "type": "string",
+                  "label": "Name of the app",
+                  "help": "The name people see at the top of the page and in the browser tab.",
+                  "default": "Cloudreve",
+                  "maxLength": 60
+                },
+                {
+                  "key": "login-captcha",
+                  "type": "boolean",
+                  "label": "Ask for a code at sign-in",
+                  "help": "People type the characters from a picture, which slows down password guessing.",
+                  "default": false
+                },
+                {
+                  "key": "max-edit-size",
+                  "type": "number",
+                  "label": "Largest file to edit in the browser",
+                  "help": "You can still download larger files and change them on your own device.",
+                  "default": 50,
+                  "min": 1,
+                  "max": 500,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "parallel-transfers",
+                  "type": "number",
+                  "label": "Transfers at the same time",
+                  "help": "More at once finish sooner on a fast connection.",
+                  "default": 4,
+                  "min": 1,
+                  "max": 16,
+                  "step": 1
+                },
+                {
+                  "key": "session-days",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 14,
+                  "min": 1,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                }
+              ],
               "secretRefs": []
             },
             "id": "cloudreve",
@@ -3451,13 +4877,122 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "cloudreve",
+                    "default": "1g",
+                    "maximum": "3g"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "language",
+                  "type": "string",
+                  "label": "Default language",
+                  "help": "The language people see until they choose their own.",
+                  "default": "en",
+                  "options": [
+                    "en",
+                    "de",
+                    "fr",
+                    "es",
+                    "it"
+                  ],
+                  "optionLabels": {
+                    "de": "Deutsch",
+                    "en": "English",
+                    "es": "Español",
+                    "fr": "Français",
+                    "it": "Italiano"
+                  }
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "warning",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 512,
+                  "min": 16,
+                  "max": 16384,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "phone-region",
+                  "type": "string",
+                  "label": "Country for phone numbers",
+                  "help": "Two letters such as DE, so people can leave out the country code.",
+                  "default": "",
+                  "maxLength": 2,
+                  "pattern": "[A-Z]{2}"
+                },
+                {
+                  "key": "script-memory",
+                  "type": "number",
+                  "label": "Memory per page",
+                  "help": "Raise this when large files or pages fail to load.",
+                  "default": 512,
+                  "min": 256,
+                  "max": 4096,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "session-days",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 15,
+                  "min": 1,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                },
+                {
+                  "key": "trash-days",
+                  "type": "number",
+                  "label": "Empty the trash after",
+                  "help": "Deleted items can be restored for this long, then they are gone for good.",
+                  "default": 30,
+                  "min": 1,
+                  "max": 3650,
+                  "step": 1,
+                  "unit": "days"
+                }
+              ],
               "secretRefs": [
                 "database-password",
                 "owner-password"
@@ -3519,13 +5054,115 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "nextcloud",
+                    "default": "3g",
+                    "maximum": "9g"
+                  },
+                  {
+                    "componentId": "nextcloud-postgres",
+                    "default": "1g",
+                    "maximum": "3g"
+                  },
+                  {
+                    "componentId": "nextcloud-valkey",
+                    "default": "256m",
+                    "maximum": "768m"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "archive-size",
+                  "type": "number",
+                  "label": "Largest folder download",
+                  "help": "A larger folder cannot be downloaded in one piece.",
+                  "default": 1,
+                  "min": 1,
+                  "max": 100,
+                  "step": 1,
+                  "unit": "GB"
+                },
+                {
+                  "key": "language",
+                  "type": "string",
+                  "label": "Default language",
+                  "help": "The language people see until they choose their own.",
+                  "default": "en",
+                  "options": [
+                    "en",
+                    "de",
+                    "fr",
+                    "es",
+                    "it"
+                  ],
+                  "optionLabels": {
+                    "de": "Deutsch",
+                    "en": "English",
+                    "es": "Español",
+                    "fr": "Français",
+                    "it": "Italiano"
+                  }
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "error",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "share-link-min-length",
+                  "type": "number",
+                  "label": "Shortest password for shared links",
+                  "help": "The password of a shared link needs at least this many characters.",
+                  "default": 8,
+                  "min": 8,
+                  "max": 64,
+                  "step": 1,
+                  "unit": "characters"
+                },
+                {
+                  "key": "space-quota",
+                  "type": "number",
+                  "label": "Storage per space",
+                  "help": "A space cannot grow beyond this size; 0 means no limit.",
+                  "default": 0,
+                  "min": 0,
+                  "max": 100000,
+                  "step": 1,
+                  "unit": "GB"
+                },
+                {
+                  "key": "unfinished-upload-hours",
+                  "type": "number",
+                  "label": "Keep interrupted uploads for",
+                  "help": "An interrupted upload can continue for this long.",
+                  "default": 24,
+                  "min": 1,
+                  "max": 168,
+                  "step": 1,
+                  "unit": "hours"
+                }
+              ],
               "secretRefs": [
                 "owner-password"
               ]
@@ -3586,7 +5223,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "opencloud",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           }
@@ -3598,7 +5242,127 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "date-order",
+                      "type": "string",
+                      "label": "Order of dates",
+                      "help": "How the app reads a date such as 04/05/2026 in a document.",
+                      "default": "day-first",
+                      "options": [
+                        "day-first",
+                        "month-first",
+                        "year-first"
+                      ],
+                      "optionLabels": {
+                        "day-first": "Day, month, year",
+                        "month-first": "Month, day, year",
+                        "year-first": "Year, month, day"
+                      }
+                    },
+                    {
+                      "key": "delete-duplicates",
+                      "type": "boolean",
+                      "label": "Remove duplicates",
+                      "help": "A file you have already added is deleted instead of waiting in the import folder.",
+                      "default": false
+                    },
+                    {
+                      "key": "ocr-languages",
+                      "type": "string",
+                      "label": "Languages in your documents",
+                      "help": "Text recognition reads these languages; the choice applies to new documents.",
+                      "default": "eng",
+                      "options": [
+                        "eng",
+                        "deu",
+                        "fra",
+                        "spa",
+                        "ita",
+                        "deu+eng",
+                        "fra+eng",
+                        "spa+eng",
+                        "ita+eng"
+                      ],
+                      "optionLabels": {
+                        "deu": "Deutsch",
+                        "deu+eng": "Deutsch + English",
+                        "eng": "English",
+                        "fra": "Français",
+                        "fra+eng": "Français + English",
+                        "ita": "Italiano",
+                        "ita+eng": "Italiano + English",
+                        "spa": "Español",
+                        "spa+eng": "Español + English"
+                      }
+                    },
+                    {
+                      "key": "ocr-mode",
+                      "type": "string",
+                      "label": "Read text in scans",
+                      "help": "When the app reads the text in a scan itself.",
+                      "default": "auto",
+                      "options": [
+                        "auto",
+                        "redo",
+                        "force",
+                        "off"
+                      ],
+                      "optionLabels": {
+                        "auto": "When a page has no text",
+                        "force": "Always, and turn every page into a picture",
+                        "off": "Never",
+                        "redo": "Always, and replace earlier recognition"
+                      }
+                    },
+                    {
+                      "key": "parallel-jobs",
+                      "type": "number",
+                      "label": "Jobs at the same time",
+                      "help": "More jobs at once finish sooner but need more memory and processor time.",
+                      "default": 1,
+                      "min": 1,
+                      "max": 8,
+                      "step": 1
+                    },
+                    {
+                      "key": "session-days",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 14,
+                      "min": 1,
+                      "max": 365,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "split-by-barcode",
+                      "type": "boolean",
+                      "label": "Split stacks at barcode pages",
+                      "help": "A page with the PATCHT barcode starts a new document.",
+                      "default": false
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "UTC",
+                      "format": "time-zone"
+                    },
+                    {
+                      "key": "trash-days",
+                      "type": "number",
+                      "label": "Empty the trash after",
+                      "help": "Deleted items can be restored for this long, then they are gone for good.",
+                      "default": 30,
+                      "min": 1,
+                      "max": 3650,
+                      "step": 1,
+                      "unit": "days"
+                    }
+                  ],
                   "secretRefs": [
                     "database-password",
                     "owner-password",
@@ -3661,13 +5425,107 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "paperless",
+                        "default": "2g",
+                        "maximum": "6g"
+                      },
+                      {
+                        "componentId": "paperless-postgres",
+                        "default": "1g",
+                        "maximum": "3g"
+                      },
+                      {
+                        "componentId": "paperless-valkey",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               },
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "disable-registration",
+                      "type": "boolean",
+                      "label": "Disable new account registration",
+                      "help": "Nobody can create another account; turn this on once everyone in your home has one.",
+                      "default": false
+                    },
+                    {
+                      "key": "invitation-days",
+                      "type": "number",
+                      "label": "Invitations stay valid for",
+                      "help": "An invitation nobody uses stops working after this time.",
+                      "default": 7,
+                      "min": 1,
+                      "max": 90,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "max-upload-size",
+                      "type": "number",
+                      "label": "Largest upload",
+                      "help": "Larger files are refused.",
+                      "default": 25,
+                      "min": 1,
+                      "max": 2000,
+                      "step": 1,
+                      "unit": "MB"
+                    },
+                    {
+                      "key": "ocr-languages",
+                      "type": "string",
+                      "label": "Languages in your documents",
+                      "help": "Text recognition reads these languages; the choice applies to new documents.",
+                      "default": "eng",
+                      "options": [
+                        "eng",
+                        "deu",
+                        "fra",
+                        "spa",
+                        "ita",
+                        "deu+eng",
+                        "fra+eng",
+                        "spa+eng",
+                        "ita+eng"
+                      ],
+                      "optionLabels": {
+                        "deu": "Deutsch",
+                        "deu+eng": "Deutsch + English",
+                        "eng": "English",
+                        "fra": "Français",
+                        "fra+eng": "Français + English",
+                        "ita": "Italiano",
+                        "ita+eng": "Italiano + English",
+                        "spa": "Español",
+                        "spa+eng": "Español + English"
+                      }
+                    },
+                    {
+                      "key": "read-text",
+                      "type": "boolean",
+                      "label": "Read text in documents",
+                      "help": "You find a document by its content only while this is on.",
+                      "default": true
+                    },
+                    {
+                      "key": "trash-days",
+                      "type": "number",
+                      "label": "Empty the trash after",
+                      "help": "Deleted items can be restored for this long, then they are gone for good.",
+                      "default": 30,
+                      "min": 1,
+                      "max": 3650,
+                      "step": 1,
+                      "unit": "days"
+                    }
+                  ],
                   "secretRefs": [
                     "session-key"
                   ]
@@ -3704,7 +5562,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "papra",
+                        "default": "1g",
+                        "maximum": "3g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -3716,7 +5581,26 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "editor-plugins",
+                      "type": "boolean",
+                      "label": "Extensions",
+                      "help": "Adds the extra tools that come with the editors.",
+                      "default": true
+                    },
+                    {
+                      "key": "max-upload-size",
+                      "type": "number",
+                      "label": "Largest upload",
+                      "help": "Larger files are refused.",
+                      "default": 100,
+                      "min": 10,
+                      "max": 2000,
+                      "step": 1,
+                      "unit": "MB"
+                    }
+                  ],
                   "secretRefs": [
                     "jwt-secret"
                   ]
@@ -3777,7 +5661,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "euro-office",
+                        "default": "4g",
+                        "maximum": "12g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -3877,7 +5768,44 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "console-lines",
+                  "type": "number",
+                  "label": "Lines in the console",
+                  "help": "How many earlier lines you see when you open the console.",
+                  "default": 150,
+                  "min": 50,
+                  "max": 2000,
+                  "step": 10
+                },
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 100,
+                  "min": 1,
+                  "max": 10240,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "restart-crashed",
+                  "type": "boolean",
+                  "label": "Restart crashed servers",
+                  "help": "A game server that stops unexpectedly starts again by itself.",
+                  "default": true
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "application-api-key",
                 "client-api-key",
@@ -3942,13 +5870,77 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "panel",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  },
+                  {
+                    "componentId": "panel-cache",
+                    "default": "256m",
+                    "maximum": "768m"
+                  },
+                  {
+                    "componentId": "panel-database",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  },
+                  {
+                    "componentId": "wings",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "activity-days",
+                  "type": "number",
+                  "label": "Keep the activity log for",
+                  "help": "Older entries are removed.",
+                  "default": 90,
+                  "min": 1,
+                  "max": 3650,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "max-edit-size",
+                  "type": "number",
+                  "label": "Largest file to edit in the browser",
+                  "help": "You can still download larger files and change them on your own device.",
+                  "default": 4,
+                  "min": 1,
+                  "max": 50,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "session-hours",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 12,
+                  "min": 1,
+                  "max": 720,
+                  "step": 1,
+                  "unit": "hours"
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "app-key",
                 "application-api-key",
@@ -4015,7 +6007,29 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "panel",
+                    "default": "1g",
+                    "maximum": "3g"
+                  },
+                  {
+                    "componentId": "panel-cache",
+                    "default": "256m",
+                    "maximum": "768m"
+                  },
+                  {
+                    "componentId": "panel-database",
+                    "default": "768m",
+                    "maximum": "2304m"
+                  },
+                  {
+                    "componentId": "wings",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
@@ -4156,7 +6170,53 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "language",
+                  "type": "string",
+                  "label": "Default language",
+                  "help": "The language people see until they choose their own.",
+                  "default": "auto",
+                  "options": [
+                    "auto",
+                    "en",
+                    "de",
+                    "fr",
+                    "es",
+                    "it"
+                  ],
+                  "optionLabels": {
+                    "auto": "Follow the browser",
+                    "de": "Deutsch",
+                    "en": "English",
+                    "es": "Español",
+                    "fr": "Français",
+                    "it": "Italiano"
+                  }
+                },
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 5,
+                  "min": 1,
+                  "max": 100,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "session-minutes",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 30,
+                  "min": 5,
+                  "max": 1440,
+                  "step": 5,
+                  "unit": "minutes"
+                }
+              ],
               "secretRefs": [
                 "session-key"
               ]
@@ -4241,13 +6301,43 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "roundcube",
+                    "default": "256m",
+                    "maximum": "768m"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 25,
+                  "min": 1,
+                  "max": 200,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "script-memory",
+                  "type": "number",
+                  "label": "Memory per page",
+                  "help": "Raise this when large files or pages fail to load.",
+                  "default": 128,
+                  "min": 64,
+                  "max": 1024,
+                  "step": 1,
+                  "unit": "MB"
+                }
+              ],
               "secretRefs": []
             },
             "id": "snappymail",
@@ -4282,7 +6372,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "snappymail",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
@@ -4298,7 +6395,10 @@
                   "settings": [],
                   "secretRefs": [
                     "admin-password"
-                  ]
+                  ],
+                  "notApplicable": {
+                    "reason": "Stalwart keeps its whole configuration in its own database, which you change in its administration page."
+                  }
                 },
                 "id": "stalwart",
                 "name": "stalwart",
@@ -4380,7 +6480,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "stalwart",
+                        "default": "1g",
+                        "maximum": "3g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -4452,7 +6559,10 @@
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "Coolify keeps its settings in its own database, which you change in its dashboard."
+              }
             },
             "id": "coolify",
             "name": "coolify",
@@ -4689,7 +6799,10 @@
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "Emby keeps language, libraries, transcoding and access in its own dashboard; its start variables only name the user and the devices."
+              }
             },
             "id": "emby",
             "name": "emby",
@@ -4747,14 +6860,24 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "emby",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "Jellyfin keeps language, libraries, transcoding and access in its own dashboard; its start variables only name folders."
+              }
             },
             "id": "jellyfin",
             "name": "jellyfin",
@@ -4830,7 +6953,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "jellyfin",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           }
@@ -4842,7 +6972,48 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "podcast-retries",
+                      "type": "number",
+                      "label": "Give up on a podcast after",
+                      "help": "After this many failed checks in a row the app stops looking for new episodes.",
+                      "default": 24,
+                      "min": 1,
+                      "max": 1000,
+                      "step": 1
+                    },
+                    {
+                      "key": "podcast-wait-seconds",
+                      "type": "number",
+                      "label": "Wait for a podcast server",
+                      "help": "The app gives up a download when the server does not answer in this time.",
+                      "default": 30,
+                      "min": 5,
+                      "max": 600,
+                      "step": 1,
+                      "unit": "seconds"
+                    },
+                    {
+                      "key": "session-days",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 30,
+                      "min": 1,
+                      "max": 365,
+                      "step": 1,
+                      "unit": "days"
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "UTC",
+                      "format": "time-zone"
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "audiobookshelf",
@@ -4901,7 +7072,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "audiobookshelf",
+                        "default": "1g",
+                        "maximum": "3g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -4913,7 +7091,97 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "allow-downloads",
+                      "type": "boolean",
+                      "label": "Allow downloads",
+                      "help": "People can save songs and albums on their own device.",
+                      "default": true
+                    },
+                    {
+                      "key": "default-theme",
+                      "type": "string",
+                      "label": "Default look",
+                      "help": "The look people see until they choose their own.",
+                      "default": "dark",
+                      "options": [
+                        "auto",
+                        "light",
+                        "dark"
+                      ],
+                      "optionLabels": {
+                        "auto": "Follow the device",
+                        "dark": "Dark",
+                        "light": "Light"
+                      }
+                    },
+                    {
+                      "key": "language",
+                      "type": "string",
+                      "label": "Default language",
+                      "help": "The language people see until they choose their own.",
+                      "default": "auto",
+                      "options": [
+                        "auto",
+                        "en",
+                        "de",
+                        "fr",
+                        "es",
+                        "it"
+                      ],
+                      "optionLabels": {
+                        "auto": "Follow the browser",
+                        "de": "Deutsch",
+                        "en": "English",
+                        "es": "Español",
+                        "fr": "Français",
+                        "it": "Italiano"
+                      }
+                    },
+                    {
+                      "key": "online-info",
+                      "type": "boolean",
+                      "label": "Load artist information",
+                      "help": "Pictures and biographies come from outside services, which see the artist names.",
+                      "default": true
+                    },
+                    {
+                      "key": "public-links",
+                      "type": "boolean",
+                      "label": "Allow share links",
+                      "help": "People can share music through a link that works without an account.",
+                      "default": true
+                    },
+                    {
+                      "key": "scan-schedule",
+                      "type": "string",
+                      "label": "Extra library scan",
+                      "help": "New music usually appears by itself; a regular scan also finds changes on network drives.",
+                      "default": "off",
+                      "options": [
+                        "off",
+                        "hourly",
+                        "daily"
+                      ],
+                      "optionLabels": {
+                        "daily": "Every day",
+                        "hourly": "Every hour",
+                        "off": "Off"
+                      }
+                    },
+                    {
+                      "key": "session-hours",
+                      "type": "number",
+                      "label": "Stay signed in for",
+                      "help": "After this time people sign in again.",
+                      "default": 48,
+                      "min": 1,
+                      "max": 720,
+                      "step": 1,
+                      "unit": "hours"
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "navidrome",
@@ -4972,7 +7240,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "navidrome",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -5060,7 +7335,15 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "lan-listener",
+                  "type": "boolean",
+                  "label": "Open to devices in your home network",
+                  "help": "Your router and other devices at home can use the app directly; it stays unreachable from the internet.",
+                  "default": false
+                }
+              ],
               "secretRefs": [
                 "owner-password"
               ]
@@ -5202,7 +7485,63 @@
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "default-theme",
+                  "type": "string",
+                  "label": "Default look",
+                  "help": "The look people see until they choose their own.",
+                  "default": "auto",
+                  "options": [
+                    "auto",
+                    "light",
+                    "dark",
+                    "high-contrast"
+                  ],
+                  "optionLabels": {
+                    "auto": "Follow the device",
+                    "dark": "Dark",
+                    "high-contrast": "High contrast",
+                    "light": "Light"
+                  }
+                },
+                {
+                  "key": "lan-listener",
+                  "type": "boolean",
+                  "label": "Open to devices in your home network",
+                  "help": "Your router and other devices at home can use the app directly; it stays unreachable from the internet.",
+                  "default": false
+                },
+                {
+                  "key": "query-history-days",
+                  "type": "number",
+                  "label": "Keep the history for",
+                  "help": "0 keeps no history on the disk.",
+                  "default": 0,
+                  "min": 0,
+                  "max": 365,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "query-log",
+                  "type": "boolean",
+                  "label": "Write down requests",
+                  "help": "You see which device asked for which address, and so does everyone else who can open the app.",
+                  "default": false
+                },
+                {
+                  "key": "session-minutes",
+                  "type": "number",
+                  "label": "Stay signed in for",
+                  "help": "After this time people sign in again.",
+                  "default": 30,
+                  "min": 5,
+                  "max": 1440,
+                  "step": 5,
+                  "unit": "minutes"
+                }
+              ],
               "secretRefs": [
                 "owner-password"
               ]
@@ -5239,7 +7578,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "pihole",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
@@ -5359,7 +7705,7 @@
             "depth": "summary",
             "help": "Recognise faces and search photos by what is in them. Needs more memory on the Node.",
             "default": true,
-            "realization": "recorded"
+            "realization": "install"
           },
           {
             "id": "library-volume",
@@ -5582,7 +7928,28 @@
                 {
                   "key": "disable-registration",
                   "type": "boolean",
-                  "label": "Disable new account registration"
+                  "label": "Disable new account registration",
+                  "help": "Nobody can create another account; turn this on once everyone in your home has one.",
+                  "default": false
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
                 }
               ],
               "secretRefs": [
@@ -5701,13 +8068,93 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "ente-gateway",
+                    "default": "128m",
+                    "maximum": "384m"
+                  },
+                  {
+                    "componentId": "ente-museum",
+                    "default": "768m",
+                    "maximum": "2304m"
+                  },
+                  {
+                    "componentId": "ente-postgres",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  },
+                  {
+                    "componentId": "ente-s3",
+                    "default": "256m",
+                    "maximum": "768m"
+                  },
+                  {
+                    "componentId": "ente-web",
+                    "default": "384m",
+                    "maximum": "1152m"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "machine-learning",
+                  "type": "boolean",
+                  "label": "Faces and smart search",
+                  "help": "Recognises faces and finds photos by what is in them; this needs more memory on your server.",
+                  "default": true
+                },
+                {
+                  "key": "model-keep-minutes",
+                  "type": "number",
+                  "label": "Keep the model ready",
+                  "help": "The model stays in memory this long after the last question, so the next answer starts faster.",
+                  "default": 5,
+                  "min": 1,
+                  "max": 1440,
+                  "step": 1,
+                  "unit": "minutes"
+                },
+                {
+                  "key": "process-damaged-images",
+                  "type": "boolean",
+                  "label": "Read damaged photos",
+                  "help": "The app also creates previews for files with errors, which may look broken.",
+                  "default": false
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "database-password"
               ]
@@ -5788,13 +8235,70 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "immich-machine-learning",
+                    "default": "3g",
+                    "maximum": "9g"
+                  },
+                  {
+                    "componentId": "immich-postgres",
+                    "default": "2g",
+                    "maximum": "6g"
+                  },
+                  {
+                    "componentId": "immich-server",
+                    "default": "3g",
+                    "maximum": "9g"
+                  },
+                  {
+                    "componentId": "immich-valkey",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "process-damaged-images",
+                  "type": "boolean",
+                  "label": "Read damaged photos",
+                  "help": "The app also creates previews for files with errors, which may look broken.",
+                  "default": false
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "database-password"
               ]
@@ -5840,7 +8344,24 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "immich-postgres",
+                    "default": "2g",
+                    "maximum": "6g"
+                  },
+                  {
+                    "componentId": "immich-server",
+                    "default": "3g",
+                    "maximum": "9g"
+                  },
+                  {
+                    "componentId": "immich-valkey",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
@@ -5852,7 +8373,107 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "photo-layout",
+                      "type": "string",
+                      "label": "Layout",
+                      "help": "How photos fill the screen.",
+                      "default": "single",
+                      "options": [
+                        "single",
+                        "portrait",
+                        "landscape",
+                        "splitview",
+                        "splitview-landscape"
+                      ],
+                      "optionLabels": {
+                        "landscape": "Only wide photos",
+                        "portrait": "Only upright photos",
+                        "single": "One photo",
+                        "splitview": "Two upright photos side by side",
+                        "splitview-landscape": "Two wide photos, one above the other"
+                      }
+                    },
+                    {
+                      "key": "photo-transition",
+                      "type": "string",
+                      "label": "Change of photos",
+                      "help": "How one photo turns into the next.",
+                      "default": "none",
+                      "options": [
+                        "none",
+                        "fade",
+                        "cross-fade"
+                      ],
+                      "optionLabels": {
+                        "cross-fade": "Blend into each other",
+                        "fade": "Fade out and in",
+                        "none": "Immediately"
+                      }
+                    },
+                    {
+                      "key": "show-clock",
+                      "type": "boolean",
+                      "label": "Show the time",
+                      "help": "The current time stands on top of the photo.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-date",
+                      "type": "boolean",
+                      "label": "Show the date",
+                      "help": "Today's date stands on top of the photo.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-memories",
+                      "type": "boolean",
+                      "label": "Show memories",
+                      "help": "The slideshow also shows photos from this day in earlier years.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-photo-date",
+                      "type": "boolean",
+                      "label": "Show when a photo was taken",
+                      "help": "The date stands on the photo when the app knows it.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-photo-place",
+                      "type": "boolean",
+                      "label": "Show where a photo was taken",
+                      "help": "The place stands on the photo when the app knows it.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-videos",
+                      "type": "boolean",
+                      "label": "Show videos",
+                      "help": "The slideshow also plays videos.",
+                      "default": false
+                    },
+                    {
+                      "key": "slide-seconds",
+                      "type": "number",
+                      "label": "Show each photo for",
+                      "help": "The next photo appears after this time.",
+                      "default": 60,
+                      "min": 5,
+                      "max": 3600,
+                      "step": 1,
+                      "unit": "seconds"
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "Europe/London",
+                      "format": "time-zone"
+                    }
+                  ],
                   "secretRefs": [
                     "immich-api-key"
                   ]
@@ -5913,7 +8534,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "immich-kiosk",
+                        "default": "256m",
+                        "maximum": "768m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -5925,7 +8553,60 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "autoplay-videos",
+                      "type": "boolean",
+                      "label": "Start videos by themselves",
+                      "help": "A video starts as soon as a visitor opens it.",
+                      "default": false
+                    },
+                    {
+                      "key": "group-by-date",
+                      "type": "boolean",
+                      "label": "Group by date",
+                      "help": "Photos stand under the day they were taken.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-descriptions",
+                      "type": "boolean",
+                      "label": "Show descriptions",
+                      "help": "Visitors see the description of a shared album.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-expiry",
+                      "type": "boolean",
+                      "label": "Show when a link ends",
+                      "help": "Visitors see how long the share link still works.",
+                      "default": false
+                    },
+                    {
+                      "key": "show-titles",
+                      "type": "boolean",
+                      "label": "Show album names",
+                      "help": "Visitors see the name of a shared album.",
+                      "default": true
+                    },
+                    {
+                      "key": "visitor-downloads",
+                      "type": "string",
+                      "label": "Downloads for visitors",
+                      "help": "Whether people with a share link can save your photos.",
+                      "default": "off",
+                      "options": [
+                        "off",
+                        "by-link",
+                        "always"
+                      ],
+                      "optionLabels": {
+                        "always": "Always",
+                        "by-link": "When the share link allows it",
+                        "off": "Never"
+                      }
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "immich-public-proxy",
@@ -5984,7 +8665,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "immich-public-proxy",
+                        "default": "256m",
+                        "maximum": "768m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -6000,7 +8688,10 @@
                   "secretRefs": [
                     "database-password",
                     "immich-api-key"
-                  ]
+                  ],
+                  "notApplicable": {
+                    "reason": "The tool only takes the connection to Immich at start, and StackKits sets that; everything else follows your Immich account."
+                  }
                 },
                 "id": "immich-power-tools",
                 "name": "immich-power-tools",
@@ -6058,13 +8749,46 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "immich-power-tools",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
             ]
           }
         ]
+      },
+      {
+        "id": "property",
+        "layer": "application",
+        "title": "Property Management",
+        "description": "Planned: keep your own home or rental in order, as a private owner or landlord or as a business, no self-employment needed. Shared property records, maintenance and inspections, damage cases, quotes, invoices and follow-up deadlines. kombify Paperwork is the intended provider; nothing is installed yet.",
+        "components": [
+          {
+            "id": "paperwork",
+            "name": "kombify Paperwork",
+            "role": "alternative",
+            "kind": "connector",
+            "realization": "recorded"
+          }
+        ],
+        "mainUseCase": {
+          "id": "property",
+          "title": "Property Management"
+        },
+        "docs": "/guides/stackkits/use-cases/property-management",
+        "planned": {
+          "reason": "Planned use case. kombify Paperwork is the intended provider; no StackKits workload exists yet, so nothing is installed, connected or enrolled.",
+          "candidates": [
+            "paperwork"
+          ]
+        }
       },
       {
         "workloadRef": "smart-home",
@@ -6298,17 +9022,23 @@
                 {
                   "key": "homekit-bridge-ip",
                   "type": "string",
-                  "label": "Private IPv4 address for Apple Home"
+                  "label": "Private IPv4 address for Apple Home",
+                  "help": "Enter the address of this server in your home network to use your devices in Apple Home, or leave it empty.",
+                  "default": ""
                 },
                 {
                   "key": "lan-discovery",
                   "type": "boolean",
-                  "label": "Home LAN discovery"
+                  "label": "Home LAN discovery",
+                  "help": "Home Assistant finds devices in your home network by itself.",
+                  "default": true
                 },
                 {
                   "key": "matter-server",
                   "type": "boolean",
-                  "label": "Matter Server"
+                  "label": "Matter Server",
+                  "help": "Adds the service that connects Matter devices; it needs home LAN discovery.",
+                  "default": false
                 }
               ],
               "secretRefs": []
@@ -6420,14 +9150,24 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "home-assistant",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "This Home Assistant runs outside the containers StackKits manages, so you change it in Home Assistant itself."
+              }
             },
             "id": "home-assistant-existing",
             "name": "home-assistant-existing",
@@ -6450,7 +9190,10 @@
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "This Home Assistant runs outside the containers StackKits manages, so you change it in Home Assistant itself."
+              }
             },
             "id": "home-assistant-haos",
             "name": "home-assistant-haos",
@@ -6473,7 +9216,10 @@
           {
             "configuration": {
               "settings": [],
-              "secretRefs": []
+              "secretRefs": [],
+              "notApplicable": {
+                "reason": "This Home Assistant runs outside the containers StackKits manages, so you change it in Home Assistant itself."
+              }
             },
             "id": "home-assistant-imported",
             "name": "home-assistant-imported",
@@ -6495,7 +9241,16 @@
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "Etc/UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": []
             },
             "id": "openhab",
@@ -6530,7 +9285,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "openhab",
+                    "default": "2g",
+                    "maximum": "6g"
+                  }
+                ]
               }
             ]
           }
@@ -6542,7 +9304,35 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    },
+                    {
+                      "key": "time-zone",
+                      "type": "string",
+                      "label": "Time zone",
+                      "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                      "default": "UTC",
+                      "format": "time-zone"
+                    }
+                  ],
                   "secretRefs": []
                 },
                 "id": "esphome",
@@ -6601,7 +9391,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "esphome",
+                        "default": "2g",
+                        "maximum": "6g"
+                      }
+                    ]
                   }
                 ]
               }
@@ -6617,7 +9414,16 @@
                     {
                       "key": "home-assistant-link",
                       "type": "boolean",
-                      "label": "Home Assistant link"
+                      "label": "Home Assistant link",
+                      "help": "Lets Home Assistant on this server reach the broker directly.",
+                      "default": false
+                    },
+                    {
+                      "key": "lan-listener",
+                      "type": "boolean",
+                      "label": "Open to devices in your home network",
+                      "help": "Your router and other devices at home can use the app directly; it stays unreachable from the internet.",
+                      "default": false
                     }
                   ],
                   "secretRefs": [
@@ -6743,7 +9549,59 @@
             "alternatives": [
               {
                 "configuration": {
-                  "settings": [],
+                  "settings": [
+                    {
+                      "key": "device-availability",
+                      "type": "boolean",
+                      "label": "Check whether devices answer",
+                      "help": "You see which devices are offline.",
+                      "default": false
+                    },
+                    {
+                      "key": "firmware-check-hours",
+                      "type": "number",
+                      "label": "Look for device updates every",
+                      "help": "How often the app asks for newer firmware.",
+                      "default": 24,
+                      "min": 1,
+                      "max": 168,
+                      "step": 1,
+                      "unit": "hours"
+                    },
+                    {
+                      "key": "firmware-checks",
+                      "type": "boolean",
+                      "label": "Look for device updates",
+                      "help": "The app asks regularly whether a device has newer firmware and tells you.",
+                      "default": true
+                    },
+                    {
+                      "key": "last-seen",
+                      "type": "boolean",
+                      "label": "Show when a device last reported",
+                      "help": "Adds the time of the last message to every device.",
+                      "default": false
+                    },
+                    {
+                      "key": "log-level",
+                      "type": "string",
+                      "label": "Log detail",
+                      "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                      "default": "info",
+                      "options": [
+                        "error",
+                        "warning",
+                        "info",
+                        "debug"
+                      ],
+                      "optionLabels": {
+                        "debug": "Everything",
+                        "error": "Errors only",
+                        "info": "Normal",
+                        "warning": "Warnings"
+                      }
+                    }
+                  ],
                   "secretRefs": [
                     "mqtt-password"
                   ]
@@ -6804,7 +9662,14 @@
                           }
                         }
                       }
-                    }
+                    },
+                    "memoryLimits": [
+                      {
+                        "componentId": "zigbee2mqtt",
+                        "default": "512m",
+                        "maximum": "1536m"
+                      }
+                    ]
                   }
                 ]
               }
@@ -6896,7 +9761,7 @@
             "depth": "advanced",
             "help": "Let people create their own vault account. Off means the owner invites them.",
             "default": false,
-            "realization": "recorded"
+            "realization": "install"
           }
         ],
         "docs": "/guides/stackkits/use-cases/vault",
@@ -6904,7 +9769,48 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "invitation-days",
+                  "type": "number",
+                  "label": "Invitations stay valid for",
+                  "help": "An invitation nobody uses stops working after this time.",
+                  "default": 10,
+                  "min": 1,
+                  "max": 90,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "recovery-days",
+                  "type": "number",
+                  "label": "Recovery links stay valid for",
+                  "help": "An account recovery nobody finishes stops working after this time.",
+                  "default": 10,
+                  "min": 1,
+                  "max": 90,
+                  "step": 1,
+                  "unit": "days"
+                },
+                {
+                  "key": "second-factor-tries",
+                  "type": "number",
+                  "label": "Tries for the second factor",
+                  "help": "After this many wrong codes people have to sign in again.",
+                  "default": 4,
+                  "min": 2,
+                  "max": 20,
+                  "step": 1
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": [
                 "database-password",
                 "database-root-password"
@@ -6966,13 +9872,85 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "passbolt",
+                    "default": "1g",
+                    "maximum": "3g"
+                  },
+                  {
+                    "componentId": "passbolt-mariadb",
+                    "default": "1g",
+                    "maximum": "3g"
+                  }
+                ]
               }
             ]
           },
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "emergency-access",
+                  "type": "boolean",
+                  "label": "Emergency access",
+                  "help": "A person you trust can ask for access to your vault.",
+                  "default": true
+                },
+                {
+                  "key": "log-level",
+                  "type": "string",
+                  "label": "Log detail",
+                  "help": "How much the app writes to its log; choose more detail only while you look for a problem.",
+                  "default": "info",
+                  "options": [
+                    "error",
+                    "warning",
+                    "info",
+                    "debug"
+                  ],
+                  "optionLabels": {
+                    "debug": "Everything",
+                    "error": "Errors only",
+                    "info": "Normal",
+                    "warning": "Warnings"
+                  }
+                },
+                {
+                  "key": "member-invitations",
+                  "type": "boolean",
+                  "label": "Allow invitations",
+                  "help": "People who manage an organization can invite others by e-mail address.",
+                  "default": true
+                },
+                {
+                  "key": "open-signups",
+                  "type": "boolean",
+                  "label": "Let people create their own account",
+                  "help": "Anyone who can open the app can create an account, so turn this on only while you are adding people.",
+                  "default": false,
+                  "widens": "self-signup"
+                },
+                {
+                  "key": "send-links",
+                  "type": "boolean",
+                  "label": "Allow Send",
+                  "help": "People can share a text or a file through a link that ends by itself.",
+                  "default": true
+                },
+                {
+                  "key": "vault-trash-days",
+                  "type": "number",
+                  "label": "Empty the trash after",
+                  "help": "Deleted entries are gone for good after this time; 0 keeps them until someone empties the trash.",
+                  "default": 0,
+                  "min": 0,
+                  "max": 3650,
+                  "step": 1,
+                  "unit": "days"
+                }
+              ],
               "secretRefs": [
                 "admin-token"
               ]
@@ -7084,7 +10062,14 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "vaultwarden",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
@@ -7147,7 +10132,38 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "max-upload-size",
+                  "type": "number",
+                  "label": "Largest upload",
+                  "help": "Larger files are refused.",
+                  "default": 128,
+                  "min": 2,
+                  "max": 2048,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "script-memory",
+                  "type": "number",
+                  "label": "Memory per page",
+                  "help": "Raise this when large files or pages fail to load.",
+                  "default": 256,
+                  "min": 64,
+                  "max": 2048,
+                  "step": 1,
+                  "unit": "MB"
+                },
+                {
+                  "key": "time-zone",
+                  "type": "string",
+                  "label": "Time zone",
+                  "help": "Dates, times and schedules in the app follow this time zone, for example Europe/Berlin.",
+                  "default": "UTC",
+                  "format": "time-zone"
+                }
+              ],
               "secretRefs": []
             },
             "id": "dokuwiki",
@@ -7183,7 +10199,14 @@
                     }
                   }
                 },
-                "cloudEligible": true
+                "cloudEligible": true,
+                "memoryLimits": [
+                  {
+                    "componentId": "dokuwiki",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           },
@@ -7195,7 +10218,10 @@
                 "read-bearer",
                 "registry-auth",
                 "write-bearer"
-              ]
+              ],
+              "notApplicable": {
+                "reason": "The wiki has no options of its own; its content and access follow the connections of your homelab."
+              }
             },
             "id": "wiki",
             "name": "wiki",
@@ -7232,10 +10258,155 @@
                       }
                     }
                   }
-                }
+                },
+                "memoryLimits": [
+                  {
+                    "componentId": "wiki",
+                    "default": "512m",
+                    "maximum": "1536m"
+                  }
+                ]
               }
             ]
           }
+        ]
+      }
+    ],
+    "blueprintProfiles": [
+      {
+        "id": "family",
+        "goals": [
+          "photos",
+          "files",
+          "media",
+          "smart-home",
+          "vault"
+        ],
+        "standardGoals": [
+          "photos",
+          "files",
+          "media",
+          "vault"
+        ],
+        "expansion": [
+          "smart-home"
+        ],
+        "allowedExpansion": [
+          "smart-home",
+          "photos",
+          "media"
+        ],
+        "blueprintGoals": [
+          "photos",
+          "files",
+          "vault"
+        ],
+        "optionalWorkloads": [
+          "photos-kiosk"
+        ]
+      },
+      {
+        "id": "documents-media",
+        "goals": [
+          "files",
+          "photos",
+          "media"
+        ],
+        "standardGoals": [
+          "files",
+          "photos",
+          "media"
+        ],
+        "expansion": [],
+        "allowedExpansion": [
+          "photos",
+          "media"
+        ],
+        "blueprintGoals": [
+          "files",
+          "photos",
+          "media"
+        ]
+      },
+      {
+        "id": "self-employed",
+        "goals": [
+          "files",
+          "vault",
+          "mail",
+          "ai",
+          "automation"
+        ],
+        "standardGoals": [
+          "files",
+          "vault",
+          "mail",
+          "automation"
+        ],
+        "expansion": [
+          "ai"
+        ],
+        "allowedExpansion": [
+          "automation",
+          "ai"
+        ],
+        "blueprintGoals": [
+          "files",
+          "vault",
+          "mail"
+        ]
+      },
+      {
+        "id": "paperwork-beta",
+        "goals": [
+          "files",
+          "mail",
+          "property"
+        ],
+        "standardGoals": [
+          "files",
+          "mail"
+        ],
+        "expansion": [],
+        "allowedExpansion": [],
+        "blueprintGoals": [
+          "files",
+          "mail"
+        ]
+      },
+      {
+        "id": "infinity",
+        "goals": [],
+        "allGoals": true,
+        "standardGoals": [
+          "files",
+          "vault",
+          "mail",
+          "dev"
+        ],
+        "expansion": [
+          "photos",
+          "media",
+          "smart-home",
+          "ai",
+          "game",
+          "automation",
+          "marketplace"
+        ],
+        "allowedExpansion": [
+          "photos",
+          "media",
+          "smart-home",
+          "ai",
+          "game",
+          "automation",
+          "marketplace"
+        ],
+        "blueprintGoals": [
+          "files",
+          "vault",
+          "mail",
+          "dev"
         ]
       }
     ],
@@ -7556,5 +10727,5 @@
       }
     ]
   },
-  "contentDigest": "sha256:193042d52382ef5a4a7204804edc27c5bd5cb706c4a9b3f772494117f463d809"
+  "contentDigest": "sha256:a49767684b3e449d78a2cbddcf80f0fca36211335f20b93c9fde3c568b549da0"
 }

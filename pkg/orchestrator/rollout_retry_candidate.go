@@ -20,6 +20,10 @@ import (
 
 const rolloutRetryCandidateField = jobs.RolloutRetryCandidateSHA256Field
 
+// importCandidateSuccessorField records the exact committed successor when
+// the owner's settlement goes forward after the original server is given up.
+const importCandidateSuccessorField = "import_candidate_successor_sha256"
+
 // maxPrivilegedRouteSettlementAttempts bounds the walk over one choice's failed
 // rollouts.
 const maxPrivilegedRouteSettlementAttempts = 100
@@ -303,6 +307,7 @@ func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRe
 	config := cloneProvisionSpec(current.Config)
 	config["stack_spec_v2"] = req.CandidateSpec
 	config[rolloutRetryCandidateField] = opts.rolloutRetryCandidateSHA
+	delete(config, importCandidateSuccessorField)
 	updated, err := store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
 		TenantID: req.TenantID, StackID: req.StackID, ExpectedUpdatedAt: current.UpdatedAt, Config: config, ManagedWikiCommit: controlplane.ManagedWikiCommitProof{Admission: admission},
 	})
@@ -402,6 +407,14 @@ func (o *Orchestrator) settleBeforeRollout(ctx context.Context, stack *orchestra
 	}
 	config := cloneProvisionSpec(current.Config)
 	delete(config, rolloutRetryCandidateField)
+	if _, imported := config[importCandidateValidationField]; imported {
+		digest, err := rolloutCandidateDigest(pending.Candidate)
+		if err != nil {
+			return false, err
+		}
+		config[importCandidateSuccessorField] = digest
+	}
+
 	updated, err := store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
 		TenantID: stack.tenantID, StackID: stack.id, ExpectedUpdatedAt: current.UpdatedAt, Config: config, ApplySettlementJobID: pending.JobID,
 	})
@@ -490,15 +503,37 @@ func (o *Orchestrator) CommitPrivilegedRouteSettlement(ctx context.Context, tena
 // changes several homes, as a move does, waits for the choice on each of them.
 //
 // An open change of the home's address holds the same jobs back, and a job from
-// before that change ends here: it carries the address from before.
+// before that change ends here: it carries the address from before. A rollback
+// that kept the saved setup ends the jobs that would bring that setup back,
+// even the rollout of a choice.
 func (o *Orchestrator) admitJobBesideSettlement(ctx context.Context, job jobs.JobSnapshot) error {
 	settlement := job.Type == jobs.JobTypeDeploy && job.Payload[jobs.RolloutRetryPrivilegedRouteSettlementField] == true
-	if !settlement && !settlementHoldsJob(job) {
+	if !settlement && !settlementHoldsJob(job) && !jobAppliesSavedSetup(job) {
 		return nil
 	}
 	tenantID, store := firstNonEmptyJobString(job, "tenant_id"), o.effectiveStackStore()
 	if store == nil || tenantID == "" || job.TargetID == "" {
-		return nil
+		return o.admitImportedCandidate(ctx, job, nil)
+	}
+	if jobAppliesSavedSetup(job) {
+		for _, stackID := range controlplane.JobStackIDs(controlplane.Job{Type: string(job.Type), StackID: job.TargetID, Payload: job.Payload}) {
+			stack, err := store.GetStack(ctx, tenantID, stackID)
+			if errors.Is(err, controlplane.ErrNotFound) {
+				if err := o.admitImportedCandidate(ctx, job, nil); err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := o.admitImportedCandidate(ctx, job, stack.Config); err != nil {
+				return err
+			}
+			if err := controlplane.RequireDecidedRollback(stack.Config); err != nil {
+				return jobs.NewPermanentError(err)
+			}
+		}
 	}
 	if settlement {
 		_, err := o.EarlierPrivilegedRouteSettlements(ctx, tenantID, job.TargetID, job.ID)
@@ -535,6 +570,26 @@ func settlementHoldsJob(job jobs.JobSnapshot) bool {
 		return settlementHoldsOperation(stringResult(job.Payload["operation"]), boolResult(job.Payload["dry_run"]))
 	default:
 		return false
+	}
+}
+
+// jobAppliesSavedSetup reports the jobs that bring the saved setup, or one made
+// from it, to a server. After a rollback that left it undecided they would redo
+// what was undone.
+func jobAppliesSavedSetup(job jobs.JobSnapshot) bool {
+	if job.Type != jobs.JobTypeStackKitLifecycle {
+		return settlementHoldsJob(job)
+	}
+	return operationAppliesSavedSetup(stringResult(job.Payload["operation"]), stringResult(job.Payload["candidate_spec_json"]) != "")
+}
+
+// operationAppliesSavedSetup asks for no trial run: none of these has one.
+func operationAppliesSavedSetup(operation string, candidate bool) bool {
+	switch operation {
+	case jobs.StackKitLifecycleInit, jobs.StackKitLifecycleAdvancedChangeSet, jobs.StackKitLifecycleDriftReconcile:
+		return true
+	default:
+		return candidate && !jobs.IsStackKitObservationOperation(operation)
 	}
 }
 

@@ -15,8 +15,6 @@ package grpcserver
 import (
 	"context"
 	"errors"
-	"fmt"
-	"sync"
 	"time"
 )
 
@@ -74,76 +72,4 @@ type AgentEnrollmentStore interface {
 	// the issuance flow to pin the freshly minted cert's serial/fingerprint.
 	// TenantID and AgentID must both be non-empty.
 	Upsert(ctx context.Context, e AgentEnrollment) error
-}
-
-// MemoryAgentEnrollmentStore is the in-memory store used by tests and by
-// standalone (no-Postgres) mode. Safe for concurrent use.
-type MemoryAgentEnrollmentStore struct {
-	mu      sync.RWMutex
-	records map[string]*AgentEnrollment // key = tenantID + "|" + agentID
-}
-
-// NewMemoryAgentEnrollmentStore returns an empty in-memory store.
-func NewMemoryAgentEnrollmentStore() *MemoryAgentEnrollmentStore {
-	return &MemoryAgentEnrollmentStore{
-		records: make(map[string]*AgentEnrollment),
-	}
-}
-
-// Set inserts or replaces an enrollment record. Helper for tests / dev mode.
-// AgentID and TenantID must both be non-empty.
-func (s *MemoryAgentEnrollmentStore) Set(e AgentEnrollment) {
-	if e.AgentID == "" || e.TenantID == "" {
-		return
-	}
-	if e.EnrolledAt.IsZero() {
-		e.EnrolledAt = time.Now().UTC()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	copy := e
-	s.records[memKey(e.TenantID, e.AgentID)] = &copy
-}
-
-// Upsert implements AgentEnrollmentStore. Validates the (tenant, agent) pair
-// and delegates to Set.
-func (s *MemoryAgentEnrollmentStore) Upsert(_ context.Context, e AgentEnrollment) error {
-	if e.AgentID == "" || e.TenantID == "" {
-		return fmt.Errorf("agent_enrollment: tenant_id and agent_id are required")
-	}
-	s.Set(e)
-	return nil
-}
-
-// Revoke marks the matching enrollment as revoked. Returns
-// ErrEnrollmentNotFound if no record exists.
-func (s *MemoryAgentEnrollmentStore) Revoke(tenantID, agentID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, ok := s.records[memKey(tenantID, agentID)]
-	if !ok {
-		return ErrEnrollmentNotFound
-	}
-	now := time.Now().UTC()
-	rec.RevokedAt = &now
-	return nil
-}
-
-// Get implements AgentEnrollmentStore.
-func (s *MemoryAgentEnrollmentStore) Get(_ context.Context, tenantID, agentID string) (*AgentEnrollment, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	rec, ok := s.records[memKey(tenantID, agentID)]
-	if !ok {
-		return nil, ErrEnrollmentNotFound
-	}
-	out := *rec
-	if rec.AllowedCommandClasses != nil {
-		out.AllowedCommandClasses = append([]string(nil), rec.AllowedCommandClasses...)
-	}
-	return &out, nil
-}
-
-func memKey(tenantID, agentID string) string {
-	return tenantID + "|" + agentID
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/failureknowledge"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
@@ -124,6 +125,7 @@ type StackStore interface {
 	GetActiveStackByName(ctx context.Context, tenantID, ownerSubjectID, name string) (*Stack, error)
 	ListStacksByTenant(ctx context.Context, tenantID string) ([]Stack, error)
 	SoftDeleteStack(ctx context.Context, tenantID, stackID string) error
+	ConfirmDestroyedStack(ctx context.Context, tenantID, stackID string, end backupstore.HomeEnd) error
 	UpdateStackRuntime(ctx context.Context, tenantID, stackID string, runtime RuntimeUpdate) (*Stack, error)
 	// CompareAndSwapStackConfig is the single config_json replacement path. It
 	// fences read-project-write flows such as a Wizard join against the exact
@@ -140,6 +142,10 @@ type StackStore interface {
 // closed until their Homelab relationship is known.
 type OwnerStackSpecReader interface {
 	ListOwnerHomelabSpecs(ctx context.Context, tenantID, ownerSubjectID, homelabID string) ([]OwnerStackSpec, error)
+	// OwnerHomelabRemoved reports that the owner removed the homelab: it had a
+	// deployment and the owner has none now. A homelab that never had one is
+	// not removed.
+	OwnerHomelabRemoved(ctx context.Context, tenantID, ownerSubjectID, homelabID string) (bool, error)
 }
 
 type OwnerStackSpec struct {
@@ -158,7 +164,13 @@ type StackConfigCAS struct {
 	ApplySettlementJobID string
 	// HomeReach writes the record of a change of the home's address; only such
 	// a write changes the StackSpec while one is open (home_reach_change.go).
-	HomeReach         *HomeReachWrite
+	HomeReach *HomeReachWrite
+	// RolledBackSetup writes the record of a rollback that kept the StackSpec
+	// (rolled_back_setup.go).
+	RolledBackSetup *RolledBackSetupWrite
+	// RequireNoJobs fences a pre-dispatch refresh against a concurrent durable
+	// job reservation for this stack.
+	RequireNoJobs     bool
 	TenantID          string
 	StackID           string
 	ExpectedUpdatedAt time.Time
@@ -320,6 +332,10 @@ type SyncJobSnapshotRequest struct {
 	// and keeps its home, and the lease ends now instead of being renewed, so
 	// that the next process goes on with the job at once.
 	HandOver bool
+	// ReleaseStack opens the home that waits for exactly this ended job, in the
+	// same write (see ReleaseInterruptedStack): an end that is stored never
+	// leaves the home closed.
+	ReleaseStack bool
 }
 
 // RestoreActivationAdmissionResultKey binds the original node, plan, staged
@@ -330,6 +346,10 @@ const RestoreActivationAdmissionResultKey = "restore_activation_admission"
 // RestoreActivationRequestResultKey retains the exact accepted caller intent
 // before node admission, so an uncertain HTTP acceptance can be rediscovered.
 const RestoreActivationRequestResultKey = "restore_activation_request"
+
+// ApplicationConsentWithdrawnResultKey marks a job whose owner was told that
+// nothing is sent to the server. Such a job never starts again.
+const ApplicationConsentWithdrawnResultKey = "application_consent_withdrawn_at"
 
 type OriginalRestoreActivation struct {
 	JobID            string
@@ -402,7 +422,13 @@ type JobStore interface {
 	ClaimPendingJob(ctx context.Context, claim PendingJobClaim) error
 	EndPendingJob(ctx context.Context, req EndPendingJobRequest) error
 	ReleaseInterruptedStack(ctx context.Context, tenantID, stackID, jobID string) error
+	// StartJob and StartKnownJob are the only ways into 'running'. Neither
+	// starts a job whose result carries ApplicationConsentWithdrawnResultKey.
+	// StartKnownJob also refuses with ErrConflict unless the row's last start is
+	// the one the caller's copy knows (nil: never started): an older copy lacks
+	// what that run recorded and would overwrite it.
 	StartJob(ctx context.Context, tenantID, jobID string, at time.Time) (*Job, error)
+	StartKnownJob(ctx context.Context, tenantID, jobID string, at time.Time, known *time.Time) (*Job, error)
 	CompleteJob(ctx context.Context, tenantID, jobID string, result map[string]any, at time.Time) (*Job, error)
 	FailJob(ctx context.Context, tenantID, jobID string, message, details string, at time.Time) (*Job, error)
 }
@@ -525,6 +551,28 @@ type RegistryStore interface {
 	ListNodesByTenant(ctx context.Context, tenantID string) ([]Node, error)
 	ListServicesByTenant(ctx context.Context, tenantID string) ([]Service, error)
 	DeleteService(ctx context.Context, tenantID, serviceID string) error
+	// DeleteRecordedService removes one row a person recorded (RecordedByHand)
+	// that carries the metadata key marker. Any other row answers ErrConflict and
+	// stays. The check and the removal are one statement, so a server report in
+	// between cannot lose its row.
+	DeleteRecordedService(ctx context.Context, tenantID, serviceID, marker string) error
+	// RecordService stores a row a person records. An existing row is replaced
+	// only when replace is set and that row is itself RecordedByHand; otherwise it
+	// stays and the answer is ErrConflict. Check and write are one statement.
+	RecordService(ctx context.Context, service Service, replace bool) (*Service, error)
+}
+
+// guardReporterKey names the Guard that reported a service row.
+const guardReporterKey = "runtime_agent_id"
+
+// RecordedByHand reports whether the row exists only because a person recorded
+// it: observed, never reported by a server and not managed by kombify. A Guard
+// names itself on every row it reports. The inventory revision proves nothing:
+// every report also stamps the rows it does not know.
+func RecordedByHand(service Service) bool {
+	_, measured := service.Metadata[guardReporterKey]
+	return !measured && service.Source == serviceSourceObserved &&
+		serviceregistry.CanonicalManagementState(service.ManagementState) == serviceregistry.ManagementObserved
 }
 
 // ServiceRuntimeStore is the canonical measured service projection. The
@@ -796,6 +844,12 @@ type ServerRuntimeStore interface {
 	AppendServerTransition(ctx context.Context, transition ServerStateTransition) (*ServerStateTransition, error)
 	ListServerTransitions(ctx context.Context, tenantID, serverID string, limit int) ([]ServerStateTransition, error)
 	RecordServerInventory(ctx context.Context, snapshot ServerInventorySnapshot) (*ServerInventorySnapshot, error)
+}
+
+// ServerInventoryReader reads one accepted inventory revision of a server. It is
+// the only record of what runs on a server that belongs to no stack yet.
+type ServerInventoryReader interface {
+	GetServerInventory(ctx context.Context, tenantID, serverID string, revision int64) (*ServerInventorySnapshot, error)
 }
 
 // ServerEventStore is the authoritative compare-and-swap command boundary for

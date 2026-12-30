@@ -29,7 +29,8 @@ import (
 //
 // It only ever acts on a hold that parses cleanly, is suspended, belongs to
 // the lease's current resource generation and whose window has ended. A
-// reinstated hold, an open window, a lease that holds only an operator egress
+// reinstated hold, an open window, a payment dispute without a confirmed
+// contract end, a lease that holds only an operator egress
 // quarantine and a corrupt hold are never touched; a corrupt hold is
 // reported.
 
@@ -56,6 +57,9 @@ const (
 	// Stable sweep reason codes shared with the suspension results.
 	sweepReasonHoldUnreadable   = "hold_unreadable"
 	sweepReasonAuditUnavailable = "audit_unavailable"
+	// A dispute hold from before ContractEnded was recorded whose old date has
+	// passed: kept and reported until Cloud confirms an end or lifts the hold.
+	sweepReasonDisputeEndUnconfirmed = "dispute_contract_end_unconfirmed"
 
 	// Backup store outcomes recorded on the lease.
 	BillingExportBackupStoreRetired        = "retired"
@@ -224,6 +228,12 @@ func (s *Service) sweepTenantBillingHolds(ctx context.Context, lister LeaseListe
 			continue
 		}
 		windowEnd, ok := record.windowEnd()
+		if record.awaitsContractEnd() {
+			if ok && !now.Before(windowEnd) {
+				result.Failures = append(result.Failures, BillingHoldSweepFailure{TenantID: tenantID, LeaseID: string(lease.ID), Reason: sweepReasonDisputeEndUnconfirmed})
+			}
+			continue
+		}
 		if !ok {
 			// A hold without a readable window end is corrupt: it keeps the
 			// server and its backups and is reported.

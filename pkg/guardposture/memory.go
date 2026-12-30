@@ -61,6 +61,7 @@ func (s *MemoryStore) ensure(identity Identity, name string, now time.Time) *Pos
 	}
 	if posture.ServerID != identity.ServerID || posture.OwnerSubjectID != identity.OwnerSubjectID {
 		posture.Backup.PhotoLibraries, posture.Backup.PhotosUnusable = nil, false
+		posture.Connector = nil
 	}
 	posture.ServerID, posture.OwnerSubjectID, posture.UpdatedAt = identity.ServerID, identity.OwnerSubjectID, now
 	if name != "" {
@@ -104,6 +105,9 @@ func (s *MemoryStore) ApplyReport(ctx context.Context, write ReportWrite) (bool,
 	if write.Security != nil {
 		posture.Security = MergeSecurity(posture.Security, *write.Security)
 		AnswerVerifyRequest(posture, write.Report.VerifyRequestID)
+	}
+	if write.Connector != nil {
+		posture.Connector = write.Connector
 	}
 	if write.Backup != nil {
 		posture.Backup = MergeBackup(posture.Backup, *write.Backup)

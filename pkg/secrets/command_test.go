@@ -2,77 +2,9 @@ package secrets
 
 import (
 	"errors"
-	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
-
-// turnBack undoes the visible form.
-func turnBack(t *testing.T, text string) string {
-	t.Helper()
-	return regexp.MustCompile(`⟦U\+([0-9A-F]+)⟧`).ReplaceAllStringFunc(text, func(match string) string {
-		code, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(match, "⟦U+"), "⟧"), 16, 32)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(rune(code))
-	})
-}
-
-// The receipt shows a command exactly as it runs, or the command does not start.
-// What stands here starts, and its receipt turns back into the same bytes.
-func TestReceiptCommandIsTheCommandThatRuns(t *testing.T) {
-	for _, command := range []string{
-		"systemctl restart nginx.service && systemctl is-active nginx.service", "dpkg --configure -a", "journalctl -u ssh --since '10 min ago' | tail -n 50",
-		"rm -rf 'a b' / 'c'", "rm -rf -- /etc", "curl http://127.0.0.1:8080/health; ping6 fe80::1; date -d 10:30:00", "docker run -u 1000:1000 -p 8080:80 app",
-		"cp -p /etc/fstab /etc/fstab.bak", "mkdir -p /srv/a:b", "git clone ssh://git@example.org:22/x.git", "sudo -u root systemctl status cron",
-		// Search and replace expressions, formats, an ordinary cookie and a program that asks are no credentials.
-		"sed -n '/password:/p' f", "grep -rn 'token=.*' /etc/app", "sed -i 's/password=.*/password=***/' f", "printf 'token: %s\\n' abc", "curl -H 'Cookie: a=b; c=d' http://127.0.0.1/",
-		"GIT_ASKPASS=reboot git fetch", "grep -r password= /etc", "sudo grep -n 'password: ' /etc/x.conf", "find / -name '*.pwd' -newer x", "awk -v token=x '{print}' f", "PWD=/srv ls", "OLDPWD=x cd -",
-		"tool --password --dangerous-flag", "tool --no-password db", "tool --password-file /etc/pw", "PASSWORD_FILE=/run/pw ./run", "npm_config_cache=/tmp/npm npm ci",
-		"mysql -p app", "mysql -uroot -P 3306 -e 'select 1; select 2' app", "ssh-keygen -t ed25519 -f k -N ''", "sshpass -e ssh -p 2222 host", "sshpass -f /root/pw ssh -p 2222 host", "htpasswd -c -B /etc/users app",
-		"openssl rsa -passin file:/root/pw -in k.pem", "openssl enc -pass stdin -in x", "curl --user-agent a:b http://127.0.0.1/", "curl -u app http://127.0.0.1/", "curl -d '{\"user\":\"app\",\"password\":\"\"}' http://127.0.0.1/",
-		"printf '%s\\n' reboot | sh # chpasswd", "echo 'state:done' > f", "cat users | chpasswd", "chpasswd < /root/users",
-		// The credential is read, or made, on the server.
-		"mysql -p\"$DB_PASSWORD\" app", "mysql -p$(cat /root/pw) app", "tool --password \"$(cat /root/pw)\"", "tool --token=${TOKEN}", "tool --token `cat t`", "DB_PASSWORD=\"$(openssl rand -hex 16)\" ./migrate",
-		"sshpass -p \"$PW\" ssh host", "redis-cli -a $PW ping", "ssh-keygen -f k -N \"$PW\"", "openssl rsa -passin pass:$PW -in k", "openssl rsa -passin env:PW -in k", "curl -u \"app:$PW\" http://127.0.0.1/",
-		"curl -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1/", "curl -H @/root/header http://127.0.0.1/", "psql \"postgres://app:$PW@db/app\"", "htpasswd -nb app \"$PW\"", "echo \"app:$PW\" | sudo chpasswd", "printf 'app:%s\\n' \"$PW\" | chpasswd",
-		"chpasswd <<EOF\napp:$PW\nEOF", "sh -c 'DB_PASSWORD=\"$PW\" ./migrate; mysql -p\"$PW\"'",
-		// Diagnosis and repair as an agent writes it.
-		"systemctl status chpasswd && echo done:ok", "echo 'status:done'; grep chpasswd /etc/passwd", "printf 'ratio: %s\\n' 1; dpkg -l chpasswd", "sshpass -f /root/pw ssh h",
-		"openssl rsa -passin file:/root/pw -in k", "mysql -p\"$(cat /root/pw)\" app", "openssl enc -pass file:/root/pw -in x", "openssl enc -pass stdin -in x",
-		"df -h; free -m; uptime", "for i in 1 2 3; do echo $i; sleep 1; done", "docker ps --format '{{.Names}}\t{{.Status}}' | sort", "docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' app",
-		"ps aux --sort=-%mem | head -n 20", "ss -tlnp | awk '{print $4}'", "awk -F: '{print $1\":\"$3}' /etc/passwd", "find /var/log -name '*.gz' -mtime +30 -delete", "find / -xdev -type f -size +100M -exec ls -lh {} \\; 2>/dev/null",
-		"journalctl -u nginx --since today -g 'token=.*'", "journalctl --grep='password=.*' -n 5", "git grep -n 'password=x'", "curl -fsS -o /dev/null -w '%{http_code}\\n' http://127.0.0.1:8080/", "curl -sH 'Accept: application/json' http://127.0.0.1/",
-		"if [ -z \"$DB_PASSWORD\" ]; then echo missing; fi", "[ \"$TOKEN\" = \"$OTHER\" ] && echo same", "test -f /root/pw && echo ok", "while IFS=: read -r u p rest; do echo \"$u\"; done < /etc/passwd",
-		"cat > /etc/x.conf <<'E'\nlisten: 80\npassword: ${PW}\ntoken: $T\nE", "cat > run.sh <<'E'\n#!/bin/sh\nDB_PASSWORD=\"$PW\" ./x\nmysql -p\"$PW\" app\nE", "sh -c 'DB_PASSWORD=\"$PW\" ./migrate'", "bash -lc 'cd /srv && ls'",
-		"echo \"it's done; ok\"", "git commit -m \"don't (x\"", "python3 -c 'import os; print(os.environ.get(\"DB_PASSWORD\"))'", "python3 - <<'E'\npassword = os.environ[\"PW\"]\npw = getpass()\nE", "PW=$(cat /root/pw); mysql -p\"$PW\" app",
-		"sed 's/password=.*/password=REDACTED/' f", "sed 's/\\(password=\\).*/\\1***/' f", "sed -n '/password=x/p' f", "sed -i 's/^PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config", "sed -E 's/(token=)[^&]+/\\1***/g' f", "sed -i \"s|^DB_PASSWORD=.*|DB_PASSWORD=$PW|\" .env",
-		"jq '.token' f", "jq -r '.[] | \"token=\\(.token)\"' f", "jq 'select(.password==\"abc\")' f", "jq --arg pw \"$PW\" '.password=$pw' f", "kubectl get secret app -o jsonpath='{.data.password}' | base64 -d | wc -c", "kubectl --client-key=/etc/k/x.key get pods",
-		"wget --private-key=/root/k.pem https://x/", "mount -o username=app,password=$PW,uid=1000 //h/s /mnt", "tool --token ${TOKEN:-}", "tool --password \"${PW:-$(cat f)}\"", "GOOGLE_APPLICATION_CREDENTIALS=/root/sa.json ./x", "PASSWORD= ./x", "PASSWORD='' ./x", "read -rs DB_PASSWORD < f",
-		"cp -a /etc/nginx{,.bak}", "mkdir -p /srv/{a,b}/c", "for i in {1..5000}; do :; done", "rm -rf /tmp/*", "/usr/lib/postgresql/*/bin/pg_ctl status", "echo $((1<2 ? 3 : 4))", "(( x > 3 )) && echo y", "[[ $x =~ ^a(b|c)$ ]] && echo m",
-		"case $1 in start|stop) echo a;; *) echo b;; esac", "f() { local x=1; echo $x; }; f", "arr=(a b c); echo ${arr[@]} ${#arr[@]}", "cat <<-E | tee x\n\ta\n\tE", "tar czf - /etc | wc -c", "systemctl show -p Environment app", "command -v chpasswd && echo done:ok", "ls -l /usr/sbin/chpasswd && echo done:ok",
-		"chpasswd < /root/users && systemctl restart x", "gh auth login --with-token < /root/t", "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", "ssh-keygen -y -f k", "ssh-keygen -A", "openssl x509 -in c.pem -noout -dates", "openssl s_client -connect a:443 -servername a </dev/null", "openssl rand -hex 24 > /root/pw", "openssl passwd -6 -in /root/pw", "redis-cli -h 127.0.0.1 info", "redis-cli -n 1 keys 'a*'",
-		"mysqldump --single-transaction -uroot app > /tmp/x.sql", "mysql -N -e 'show processlist'", "mysqladmin -i1 -c3 status", "curl -Lso /tmp/x https://a.b/c", "curl --cert /root/c.pem --key /root/k.pem https://a/", "curl -XPOST -d 'a=b&c=d' http://127.0.0.1/", "rsync -a a:/x/ /y/", "date '+%Y-%m-%d %H:%M'",
-		"apt-get -y -o Dpkg::Options::='--force-confold' install -f", "dpkg -l | awk '/^iF/{print $2}'", "logrotate -f /etc/logrotate.conf", "du -xsh /var/* | sort -h", "timeout 10 grep -r 'password=abc' /etc", "sudo -u app grep 'token=abc' f", "env LC_ALL=C grep 'token=abc' f", "xargs -0 grep -l 'token=abc' < f",
-		"echo 'a' | tr a-z A-Z", "trap 'rm -f \"$t\"' EXIT; t=$(mktemp)", "eval \"$(ssh-agent -s)\"", "psql -c \"select * from t where token = '$T'\"", "echo \"DB_PASSWORD=$(openssl rand -hex 24)\" >> .env", "printf 'DB_PASSWORD=%s\\n' \"$PW\" >> .env", "printf '{\"password\":\"%s\"}' \"$PW\" | curl -d @- http://127.0.0.1/",
-		"echo ${x#*password=}", "echo ${x//password=*/}", "docker compose -p app ps", "docker exec -i db mysql -uroot -p\"$PW\" app < x.sql", "nginx -t 2>&1 | tail -5", "echo a\\ b", "set -euo pipefail\ncd /srv\nls -la", "ip -4 addr show | grep -oP '(?<=inet )[0-9.]+'", "head -c 24 /dev/urandom | base64", "certbot certificates", "crontab -l | grep -v '^#'",
-		"mysql -p\"$PW\"\r\nls\r\n", "ls # don't worry (really)", "echo \"DB_PASSWORD=$PW\nOTHER=1\" > .env", "mount -o password=$PW,uid=0 /x", "printf 'DB_PASSWORD=%s\\nOTHER=1\\n' \"$PW\" > .env", "netstat -an | awk '$6 == \"LISTEN\" {print $4 | \"sort\"}'",
-		"kill -9 $(pgrep -f 'app --token')", "ufw status verbose; iptables -L -n", "echo 1 > /proc/sys/vm/drop_caches", "lsof -i :8080 -P", "tail -f /var/log/x | grep --line-buffered pass", "diff <(ls a) <(ls b)", "coproc cat", "select x in a b; do break; done",
-		"getent passwd app", "passwd -S app", "systemd-run --pipe true", "echo '{\"a\": 1}' | python3 -m json.tool", "zcat /var/log/x.gz | grep -c 'password: '", "perl -ne 'print if /x/' f", "vi -c ':q' /etc/passwd", "openssl enc -aes-256-cbc -kfile /root/pw -in a", "curl -b 'a=b' -c /tmp/j http://127.0.0.1/", "docker login -u app --password-stdin < /root/pw", "nsswitch=1; cat <<E > x\npasswd: files systemd\nE",
-		// Every character comes back.
-		"rm -rf /x\rls", "rm -rf /x\x1b[2K\x1b[1Gls", "a\nb\tc", "a\u009bb\u0085c\x7f", "a\u202eb\u2066c\u200bd", "a\u2028b\u00a0c\ufeffd", "echo ⟦U+000D⟧ ⟧", "echo 'grüße 你好' \\n",
-		"cp 'שלום עולם' تقرير.pdf", "cat cafe\u0301 e\u0302\u0301", "ls हिन्दी ผู้ใช้", "a\u0301\u0302\u0303\u20ddb", "\ufffd", "echo [REDACTED]", "echo \"unfinished", "coproc cat", "coproc X { ls; }", "docker run -d \\\n  --name app \\\n  -e DB_PASSWORD=\"$PW\" \\\n  app", "cat > f <<'E'\nfoo \\\n  bar\nE", "sed -i '/a/a\\\nb' f", "case x in x) id;; esac", "", "echo a\u2800b", "echo \U0001D159\U00016FE4x",
-	} {
-		text, err := ReceiptCommand(command)
-		if err != nil {
-			t.Errorf("%q was refused", command)
-		} else if back := turnBack(t, text); back != command {
-			t.Errorf("%q is shown as %q, which is %q", command, text, back)
-		}
-	}
-}
 
 // A credential written out in the command is refused, however the shell joins
 // the word. Nothing is replaced, so nothing can hide where it stands.

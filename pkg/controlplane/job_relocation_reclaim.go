@@ -20,6 +20,22 @@ const (
 	// prefix is the Hub's cancelled-before-dispatch marker, so every reader
 	// treats it as a command that never reached an agent.
 	relocationReclaimWithdrawal = "cancelled_before_dispatch: job execution reclaimed"
+	// relocationRecoveryWithdrawal is the same for a recovery that ended.
+	relocationRecoveryWithdrawal = "cancelled_before_dispatch: relocation recovery ended"
+	// relocationRecoveryStartWithdrawal is the same for a move that ended before
+	// its recovery starts.
+	relocationRecoveryStartWithdrawal = "cancelled_before_dispatch: relocation recovery started"
+	// jobNodeCommandRunning matches a changing node command of job $2 that a
+	// Guard took and that may still report. The placeholder is the seconds
+	// parameter of the settle grace.
+	jobNodeCommandRunning = `EXISTS (
+					SELECT 1 FROM typed_agent_commands c
+					WHERE c.tenant_id = $1
+						AND (c.command_id = $2 OR left(c.command_id, length($2) + 1) = $2 || '-')
+						AND c.command_family = 'stackkit' AND c.mutating
+						AND c.state = 'dispatched'
+						AND c.dispatched_at + make_interval(secs => COALESCE((c.command_json->>'timeoutSeconds')::int, 0) + %s) > now()
+				)`
 )
 
 func relocationReclaim(jobType string) bool {
@@ -74,12 +90,18 @@ func prepareRelocationReclaimTx(ctx context.Context, tx *sql.Tx, req ReclaimExpi
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `
+	return withdrawRelocationCommandsTx(ctx, tx, req.TenantID, req.JobID, relocationReclaimWithdrawal)
+}
+
+// withdrawRelocationCommandsTx fails the job's commands that no Guard has
+// taken yet. The caller holds the job row.
+func withdrawRelocationCommandsTx(ctx context.Context, tx *sql.Tx, tenantID, jobID, reason string) error {
+	_, err := tx.ExecContext(ctx, `
 		UPDATE typed_agent_commands
 		SET state = 'failed', error = $3, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
 		WHERE tenant_id = $1
 			AND (command_id = $2 OR left(command_id, length($2) + 1) = $2 || '-')
 			AND command_family = 'stackkit' AND state = 'queued'
-	`, req.TenantID, req.JobID, relocationReclaimWithdrawal)
+	`, tenantID, jobID, reason)
 	return err
 }

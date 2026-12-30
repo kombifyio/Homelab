@@ -332,7 +332,7 @@ func (r *JobExecutionReclaimer) reclaimOne(
 	}
 
 	reasonCode := JobReclaimReasonProcessRestart
-	if strings.TrimSpace(lease.OwnerID) == controlplane.ProcessExecutionOwnerID() {
+	if controlplane.ExecutionOwnedByThisProcess(lease.OwnerID) {
 		reasonCode = JobReclaimReasonLeaseExpired
 	}
 	providerEffect := ProviderEffectRequiresOperatorResolution

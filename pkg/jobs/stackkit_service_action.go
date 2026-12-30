@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -15,7 +16,7 @@ func StackKitServiceActionJobID(tenantID, ownerID, idempotencyKey string) string
 	digest := sha256.Sum256([]byte(strings.Join([]string{
 		strings.TrimSpace(tenantID), strings.TrimSpace(ownerID), strings.TrimSpace(idempotencyKey),
 	}, "\x00")))
-	return fmt.Sprintf("job-stackkit-service-%x", digest[:16])
+	return fmt.Sprintf("%s%x", controlplane.ServiceActionReservationIDPrefix, digest[:16])
 }
 
 // StackKitServiceActionReceipt is the durable receipt of one service action,

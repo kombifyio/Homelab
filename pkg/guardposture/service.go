@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -82,7 +83,13 @@ type ServiceConfig struct {
 	// on. Nil means no local repair grant is issued: Guards only observe while
 	// they cannot reach the control plane.
 	LocalRelease func() (*guardbinding.LocalReleasePin, error)
-	Logger       *slog.Logger
+	// AdmitHost checks whether the control plane's canonical server and home
+	// state admits host security repairs (operator, automatic, or local repair
+	// grant) on this Guard. Returning a *RepairDenial refuses operator repairs
+	// with that structured denial and keeps automatic and local repair
+	// observe-only.
+	AdmitHost func(ctx context.Context, identity Identity) error
+	Logger    *slog.Logger
 	Now          func() time.Time
 	// BaseContext carries process-wide values, such as the hosted system
 	// database route, into background repairs. Close, not its cancellation,
@@ -97,6 +104,7 @@ type Service struct {
 	policy       Policy
 	dispatcher   RepairDispatcher
 	localRelease func() (*guardbinding.LocalReleasePin, error)
+	admitHost    func(ctx context.Context, identity Identity) error
 	log          *slog.Logger
 	now          func() time.Time
 
@@ -153,7 +161,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	}
 	ctx, stop := context.WithCancel(base)
 	return &Service{
-		store: cfg.Store, policy: cfg.Policy.Normalize(), dispatcher: cfg.Dispatcher, localRelease: cfg.LocalRelease, log: logger.With("component", "guard-posture"),
+		store: cfg.Store, policy: cfg.Policy.Normalize(), dispatcher: cfg.Dispatcher, localRelease: cfg.LocalRelease, admitHost: cfg.AdmitHost, log: logger.With("component", "guard-posture"),
 		now: cfg.Now, background: ctx, stop: stop, guardSeen: map[string]guardSeen{}, abuseSeen: map[string]abuseCursor{},
 	}, nil
 }
@@ -251,6 +259,9 @@ func (s *Service) Ingest(ctx context.Context, identity Identity, displayName str
 		if evidence != nil {
 			write.Reconciliations = append(write.Reconciliations, s.policy.SecurityReconciliation(evidence, now))
 		}
+	}
+	if report.Connector != nil {
+		write.Connector = &ConnectorRecord{ConnectorReport: *report.Connector, ReportedAt: now}
 	}
 	if report.Backup != nil {
 		record := backupRecord(report.Backup, now)
@@ -522,11 +533,16 @@ func (s *Service) RequestRepair(ctx context.Context, request RepairRequest) (*Re
 	if !s.repairAvailable() {
 		return nil, &RepairDenial{Code: DenyUnavailable, Message: "Repairs are not available in this deployment."}
 	}
+	if s.admitHost != nil {
+		if err := s.admitHost(ctx, request.Identity); err != nil {
+			return nil, err
+		}
+	}
 	now := s.now()
 	controls := append([]string(nil), request.Controls...)
 	sort.Strings(controls)
 	repair, err := s.store.AdmitRepair(ctx, request.Identity.TenantID, request.Identity.WorkerID, now, func(history []Repair, posture *Posture) (*Repair, error) {
-		if err := s.policy.AdmitRepair(posture, history, controls, now); err != nil {
+		if err := s.policy.admitRepairFor(request.Identity, posture, history, controls, now); err != nil {
 			return nil, err
 		}
 		id := uuid.NewString()
@@ -636,6 +652,29 @@ func (s *Service) SetAutoRepair(ctx context.Context, tenantID, workerID, actor s
 		if err := s.policy.ValidateAutoRepair(controls, expiresAt, now); err != nil {
 			return nil, err
 		}
+		if s.admitHost != nil || slices.Contains(controls, ControlFirewall) {
+			posture, getErr := s.store.Get(ctx, tenantID, workerID)
+			if getErr != nil && !errors.Is(getErr, ErrNotFound) {
+				return nil, getErr
+			}
+			if posture != nil {
+				if s.admitHost != nil && posture.ServerID != "" && posture.OwnerSubjectID != "" {
+					if err := s.admitHost(ctx, Identity{TenantID: tenantID, WorkerID: workerID, ServerID: posture.ServerID, OwnerSubjectID: posture.OwnerSubjectID}); err != nil {
+						return nil, err
+					}
+				}
+				if slices.Contains(controls, ControlFirewall) && posture.Security.Evidence != nil && now.Before(posture.Security.Evidence.ExpiresAt) {
+					if fw, ok := posture.Security.Evidence.Control(ControlFirewall); (ok && fw.ReasonCode == reasonOwnAccessNotKept) || firstFirewallNeedsIndependentAccess(posture.Security.Evidence) {
+						return nil, &RepairDenial{
+							Code:     DenyNeedsAuthorizedKey,
+							Control:  ControlFirewall,
+							Message:  "Automatic firewall repair cannot be enabled before the first firewall has confirmed independent SSH access.",
+							Guidance: "Confirm your own SSH key login on the server or establish the managed home firewall first.",
+						}
+					}
+				}
+			}
+		}
 		sorted := append([]string(nil), controls...)
 		sort.Strings(sorted)
 		expiry := expiresAt.UTC()
@@ -694,8 +733,21 @@ func (s *Service) AcceptLocalOperation(ctx context.Context, identity Identity, d
 // operator repair apply, so a control that keeps reverting is repaired a few
 // times and then left to a person.
 func (s *Service) autoRepair(ctx context.Context, identity Identity, displayName string, posture *Posture) {
-	if !s.repairAvailable() {
+	if !s.repairAvailable() || !postureIdentityMatches(posture, identity) {
 		return
+	}
+	if !identity.ManagedVPS && posture.Security.Evidence != nil && posture.Security.Evidence.SiteKind == "unknown" {
+		return
+	}
+	if s.admitHost != nil {
+		if err := s.admitHost(ctx, identity); err != nil {
+			if denial, ok := IsRepairDenial(err); ok {
+				s.log.Debug("guard_auto_repair_denied", "worker_id", identity.WorkerID, "code", denial.Code, "control", denial.Control)
+				return
+			}
+			s.log.Warn("guard_auto_repair_failed", "worker_id", identity.WorkerID, "error", err.Error())
+			return
+		}
 	}
 	policy, err := s.store.GetAutoRepair(ctx, identity.TenantID, identity.WorkerID)
 	if err != nil || policy == nil {

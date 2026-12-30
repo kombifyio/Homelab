@@ -48,6 +48,7 @@ import (
 	"unicode"
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
@@ -100,6 +101,9 @@ type DiscoveryConfig struct {
 	// (guardexec.ContainerStarts). It is asked only about an application
 	// whose address does not answer; nil or an error is missing evidence.
 	StartsProbe func(ctx context.Context) ([]byte, error)
+	// RuntimeProbe describes the container runtime through the executor, which
+	// measures without contacting the engine; nil measures locally.
+	RuntimeProbe func(ctx context.Context) ([]byte, error)
 	// FingerprintBudget bounds the whole HTTP fingerprint step of one inventory
 	// cycle (see fingerprint.go); zero uses the 4 s default.
 	FingerprintBudget time.Duration
@@ -231,6 +235,28 @@ func (d *hostDiscovery) terminalEligibility(ctx context.Context) []guardbinding.
 	return entries
 }
 
+// containerRuntime describes the runtime itself, always with an answer: what
+// cannot be measured is unknown, never absent.
+func (d *hostDiscovery) containerRuntime(ctx context.Context) *containerruntime.Observation {
+	if d == nil || d.cfg.Disabled {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
+	defer cancel()
+	if d.cfg.RuntimeProbe == nil {
+		observed := containerruntime.Local().Observe(ctx)
+		return &observed
+	}
+	observed := containerruntime.Unknown(containerruntime.ReasonProbeFailed)
+	if raw, err := d.cfg.RuntimeProbe(ctx); err == nil {
+		var reported containerruntime.Observation
+		if json.Unmarshal(raw, &reported) == nil {
+			observed = reported.Sanitized()
+		}
+	}
+	return &observed
+}
+
 func (d *hostDiscovery) observeDockerVersion(ctx context.Context) string {
 	output, err := d.cfg.run(ctx, discoveryPlatformDocker,
 		"version", "--format", "{{.Server.Version}}")
@@ -319,6 +345,7 @@ func dockerContainerService(container dockerContainer) (Service, bool) {
 		Instance:        "default",
 		ContainerID:     strings.TrimSpace(container.ID),
 		justStarted:     dockerJustStarted(container.Status),
+		exited:          strings.EqualFold(strings.TrimSpace(container.State), "exited"),
 		composeOneOff:   strings.EqualFold(labels["com.docker.compose.oneoff"], "true"),
 		PlatformID:      strings.TrimSpace(container.ID),
 		PlatformType:    discoveryPlatformDocker,
@@ -679,6 +706,11 @@ func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte
 	path, err := exec.LookPath(name)
 	if err != nil {
 		return nil, fmt.Errorf("discovery probe %q unavailable: %w", name, err)
+	}
+	if name == discoveryPlatformDocker {
+		if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+			return nil, err
+		}
 	}
 	// #nosec G204 -- name is checked against discoveryProbeBinaries above and
 	// resolved through PATH; args are compile-time constants in this file.
