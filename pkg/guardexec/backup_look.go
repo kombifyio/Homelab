@@ -39,12 +39,13 @@ type backupLook struct {
 
 // BackupStatus observes the local backup repository, see lookAtBackup. A
 // question that may be answered with what is known gets the last healthy answer
-// again while the home looks as it did then. Every backup, copy, restore and
-// Apply changes the records of the home, so the next question after it looks.
+// again while the home looks as it did then and the program of its backup is
+// there. Every backup, copy, restore and Apply changes the records of the home,
+// so the next question after it looks.
 // An answer that is not healthy is never kept.
 func (o *Observer) BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error) {
 	mark, applied := o.homeMark()
-	if params.Known && mark != "" && agentpkg.ObserveStackKitHome(ctx).State != nodehome.StateNone {
+	if params.Known && mark != "" && !backupProgramGone(agentpkg.HostSecurityWorkspace()) && agentpkg.ObserveStackKitHome(ctx).State != nodehome.StateNone {
 		if look, ok := o.keptBackupLook(); ok && look.Home == mark && look.holds(time.Now()) {
 			return look.Answer, nil
 		}

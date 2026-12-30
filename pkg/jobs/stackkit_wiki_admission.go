@@ -59,8 +59,11 @@ func UnofferedUseCases(catalog stackkitrelease.UseCaseCatalog, wikiAdmitted bool
 	return append(slices.Concat(catalog.UseCasesForModule(ManagedWikiModule), catalog.UseCasesForModule(DokuWikiModule)), ManagedWikiWorkload)
 }
 
-// OfferedUseCaseCatalog is the catalog without UnofferedUseCases.
+// OfferedUseCaseCatalog is the catalog without UnofferedUseCases and without
+// the alternatives a customer's server cannot start (they need a private
+// release token, platform-cmwlgb).
 func OfferedUseCaseCatalog(catalog stackkitrelease.UseCaseCatalog, wikiAdmitted bool) stackkitrelease.UseCaseCatalog {
+	catalog = catalog.WithoutPrivateTokenWorkloads()
 	unoffered := UnofferedUseCases(catalog, wikiAdmitted)
 	if len(unoffered) == 0 {
 		return catalog

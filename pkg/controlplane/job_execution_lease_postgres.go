@@ -180,14 +180,7 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 				AND execution_lease_expires_at <= clock_timestamp()
 				AND COALESCE(execution_owner_id, '') = $9
 				AND (type NOT IN ('workload_relocation', 'workload_relocation_unwind') OR $11::boolean)
-				AND NOT EXISTS (
-					SELECT 1 FROM typed_agent_commands c
-					WHERE c.tenant_id = $1
-						AND (c.command_id = $2 OR left(c.command_id, length($2) + 1) = $2 || '-')
-						AND c.command_family = 'stackkit' AND c.mutating
-						AND c.state = 'dispatched'
-						AND c.dispatched_at + make_interval(secs => COALESCE((c.command_json->>'timeoutSeconds')::int, 0) + $10) > now()
-				)
+				AND NOT `+fmt.Sprintf(jobNodeCommandRunning, "$10")+`
 			RETURNING id, tenant_id, instance_id, stack_id, type, state, priority,
 				progress, step, message, error, error_details, logs_json::text,
 				result_json::text, scheduled_for, started_at, completed_at,

@@ -25,6 +25,10 @@ import type {
   LayoutSelection,
 } from "#lib/api/layout.js";
 import {
+  SMART_HOME_HA_TOGGLES,
+  smartHomeOrigin,
+} from "#lib/components/wizard/creation-goal-card/smart-home-mail-setup.js";
+import {
   isValidSubstrateGuest,
   readRuntimeOfferingID,
   type StackConfig,
@@ -34,7 +38,7 @@ import {
   normalizeInstallableKitSlug,
 } from "./standardBundle";
 
-import { profileExpansionGoals } from "./creationTemplates.js";
+import type { CreationTemplateId } from "./creationTemplates.js";
 import { tr } from "#lib/i18n.svelte.js";
 import { managedOrderRegion } from "./managed-locations.js";
 import { remoteSshKeyLabel } from "./remote-credential";
@@ -52,24 +56,23 @@ export class WizardInputError extends Error {
   }
 }
 
-/** Save profile wishes separately; selecting a profile never installs them. */
-function profileExpansions(config: StackConfig, selected: readonly string[]) {
-  const profiles = ["infinity", "self-employed", "family", "documents-media"] as const;
-  const result = profiles
-    .filter((profile) => config.creationProfiles?.[profile])
+/**
+ * Save profile wishes separately. An empty list is a real catalog choice.
+ * A draft without a list must first finish loading the catalog.
+ */
+function profileExpansions(
+  config: StackConfig,
+  selected: readonly string[],
+): WizardIntent["profile_expansions"] {
+  const chosen = config.creationProfiles ?? {};
+  const result = (Object.keys(chosen) as CreationTemplateId[])
     .map((profile) => {
-      const allowed = new Set<string>(profileExpansionGoals(profile));
-      const candidates = [
-        ...new Set([
-          ...profileExpansionGoals(profile),
-          ...(config.creationProfiles?.[profile]?.skipped ?? []).filter((goal) =>
-            allowed.has(goal),
-          ),
-        ]),
-      ];
+      const allowed = chosen[profile]?.allowedExpansion;
+      if (!allowed)
+        throw new WizardInputError(tr("wizard.catalog.blockedError"));
       return {
         profile,
-        deferred_goals: candidates.filter((goal) => !selected.includes(goal)),
+        deferred_goals: allowed.filter((goal) => !selected.includes(goal)),
       };
     })
     .filter((entry) => entry.deferred_goals.length > 0);
@@ -79,12 +82,21 @@ function profileExpansions(config: StackConfig, selected: readonly string[]) {
 /** The wizard's fallback deployment name (CreationPageFrame has no name input). */
 const DEFAULT_RUN_NAME = "homelab";
 
+/** Extras of a new Home Assistant are not requested beside an existing one. */
+function smartHomeRunSettings(values: Record<string, string | boolean>) {
+  const out = { ...values };
+  if (smartHomeOrigin(values) === "existing")
+    for (const id of [...SMART_HOME_HA_TOGGLES, "homekit-bridge-ip"])
+      delete out[id];
+  return out;
+}
+
 /**
  * The decisions to send: only for use cases in `goals`, only settings that
  * were set explicitly. The backend validates every id and value against the
  * catalog, so nothing is normalised here.
  */
-function runUseCaseSettings(
+export function runUseCaseSettings(
   config: StackConfig,
   goals: string[],
 ): WizardIntent["use_case_settings"] {
@@ -93,13 +105,14 @@ function runUseCaseSettings(
   for (const slug of goals) {
     const values = all[slug];
     if (!values || Object.keys(values).length === 0) continue;
-    out[slug] = { ...values };
+    out[slug] =
+      slug === "smart-home" ? smartHomeRunSettings(values) : { ...values };
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Capability selections for selected goals only, mirroring runUseCaseSettings. */
-function runUseCaseCapabilities(
+export function runUseCaseCapabilities(
   config: StackConfig,
   goals: string[],
 ): WizardIntent["use_case_capabilities"] {
@@ -363,7 +376,7 @@ function buildRunSubstrateParams(
   const wantsAppliance =
     config.goals?.["smart-home"] &&
     config.useCaseSettings?.["smart-home"]?.["operating-form"] === "haos" &&
-    config.useCaseSettings?.["smart-home"]?.["instance-origin"] !== "existing";
+    config.useCaseSettings?.["smart-home"]?.["instance-origin"] === "new";
   const appliance = wantsAppliance ? guest.appliance : undefined;
   if (
     wantsAppliance &&
@@ -400,6 +413,17 @@ function buildRunSubstrateParams(
     ...(guest.requiresAccelerator && guest.accelerator
       ? { accelerator: { ...guest.accelerator } }
       : {}),
+  };
+}
+
+function runHomeRegion(
+  config: StackConfig,
+): Pick<WizardIntent, "language" | "time_zone"> {
+  const region = config.region;
+  if (!region) return {};
+  return {
+    language: region.language,
+    ...(region.timeZone ? { time_zone: region.timeZone } : {}),
   };
 }
 
@@ -465,6 +489,7 @@ export function buildFoundRunRequest(
     ...(config.dashboardSurface
       ? { dashboard_surface: config.dashboardSurface }
       : {}),
+    ...runHomeRegion(config),
     goals: selectedCanonicalUseCasesFromGoals(config.goals),
     server: existingServerId
       ? {
@@ -531,6 +556,7 @@ export function buildJoinRunRequest(
     schema: WIZARD_INTENT_SCHEMA,
     run_kind: "expansion",
     name: (deploymentName || "").trim() || DEFAULT_RUN_NAME,
+    ...runHomeRegion(config),
     // Use cases the operator picked for this Node. The backend folds an
     // expansion's goals into the homelab's durable backlog rather than
     // replacing it, so this is additive by construction. It is only safe
@@ -597,6 +623,7 @@ export function buildExtendRunRequest(
     schema: WIZARD_INTENT_SCHEMA,
     run_kind: "expansion",
     name: (deploymentName || "").trim() || DEFAULT_RUN_NAME,
+    ...runHomeRegion(config),
     goals,
     server: {},
     kit_assignment: { mode: "extend", kit_deployment_id: deploymentId },

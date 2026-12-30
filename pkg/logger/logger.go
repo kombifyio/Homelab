@@ -3,7 +3,6 @@ package logger
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -39,13 +38,6 @@ func New(level, format string) *Logger {
 // Default returns a default logger (info level, json format)
 func Default() *Logger {
 	return New("info", "json")
-}
-
-// NewNop returns a logger that discards all output.
-// Useful for unit tests.
-func NewNop() *Logger {
-	h := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})
-	return &Logger{Logger: slog.New(h)}
 }
 
 // Get returns the package-default logger.

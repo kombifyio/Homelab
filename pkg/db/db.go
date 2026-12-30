@@ -13,8 +13,10 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/kombifyio/homelab/internal/gocommon/dataprofile"
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 
 	"github.com/kombifyio/homelab/pkg/fulllocal"
 )
@@ -205,12 +208,24 @@ func openSQLDatabase(driverName, dsn string) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		if config == nil && fulllocal.Active() {
+		uri, _ := url.Parse(dsn)
+		verified := uri != nil && slices.Contains(uri.Query()["sslmode"], "verify-full")
+		if config == nil && (fulllocal.Active() || verified) {
 			if config, err = pgx.ParseConfig(dsn); err != nil {
 				return nil, errors.New("invalid PostgreSQL config")
 			}
 		}
 		if config != nil {
+			if verified || (config.TLSConfig != nil && !config.TLSConfig.InsecureSkipVerify) {
+				// A native installation's own PostgreSQL serves verified TLS on
+				// 127.0.0.1 at a port allocated for each start.
+				if config.Port != 5432 && config.Port != 6432 && config.Host != "127.0.0.1" {
+					return nil, errors.New("invalid hosted PostgreSQL port")
+				}
+				if err := tenantdb.RequireOriginTLS(config, ""); err != nil {
+					return nil, err
+				}
+			}
 			if fulllocal.Active() {
 				// Under Full Local the database must be a homelab address; pgx
 				// dials with its own dialer, not the shared HTTP transport.

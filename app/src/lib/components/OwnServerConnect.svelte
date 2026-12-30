@@ -209,6 +209,9 @@
     {:else}
       <p class="text-sm text-muted-foreground">{tr("connect.introLocal")}</p>
     {/if}
+    <p class="mt-2 text-sm" data-testid="connect-host-changes">
+      {tr("connect.hostChanges")}
+    </p>
     <div class="mt-5 grid gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <section class="min-w-0 rounded-xl border border-border bg-background p-4">
         <h3 class="text-sm font-semibold">{tr("connect.command")}</h3>

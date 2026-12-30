@@ -15,16 +15,19 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
-// "Stack it" for any unmanaged single container: the producer rebuilds it as
-// an own application (homelab.own-application/v4, profile
-// own-application-adopted/v1). The Home Assistant in-place adoption in
-// service_adoption.go stays the profile for Home Assistant.
+// "Stack it" for an unmanaged single container of an application without a
+// StackKits standard: the producer rebuilds it as an own application
+// (homelab.own-application/v4, profile own-application-adopted/v1). A known
+// application never lands here on its own, see adoption_route.go.
 const (
 	adoptionModeInPlace         = "adopt_in_place"
 	adoptionModeStackIt         = "stack_it"
 	adoptionModeRestoreOriginal = "restore_original"
 	adoptionModeReleaseOriginal = "release_original"
 	ownApplicationProjectPrefix = "stackkit-own-"
+	// ownApplicationKeyPrefix starts the application key of an own
+	// application; its Compose project follows without StackKits' own prefix.
+	ownApplicationKeyPrefix = "own-"
 )
 
 func stackItUnavailable(e *httpx.Event, err error) error {
@@ -43,21 +46,20 @@ func (h *serviceRuntimeHandlers) stackItRelease(ctx context.Context, tenant, sta
 }
 
 // inPlaceProfileUnsupported refuses the in-place profile for a container it
-// does not own; such a container is stacked as an own application instead.
+// does not own.
 func inPlaceProfileUnsupported(e *httpx.Event) error {
-	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The in-place profile adopts only Home Assistant; stack this container as an own application", map[string]any{"reason_code": "application_adoption_profile_unsupported"})
+	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The in-place profile adopts only Home Assistant", map[string]any{"reason_code": "application_adoption_profile_unsupported"})
 }
 
-// inPlaceAdoptionProfile reports a service the Home Assistant in-place
-// profile owns; every other container is stacked as an own application.
+// inPlaceAdoptionProfile reports a service whose application Homelab can take
+// over in place. The installation type decides whether this one can be.
 func inPlaceAdoptionProfile(service controlplane.ServiceRuntime) bool {
 	entry := serviceCatalogEntry(service)
-	return entry != nil && entry.ID == "home-assistant"
+	return entry != nil && inPlaceProfiles[entry.ID].executable
 }
 
 // ownApplicationNameOf is the project suffix (<name>-<node>) of a rebuilt
-// container; ownApplicationNameFor resolves the name itself from the Stack it
-// records. StackKits runs it as Compose project stackkit-own-<name>-<node> whose
+// container; ownApplicationNameFor resolves the name itself. StackKits runs it as Compose project stackkit-own-<name>-<node> whose
 // single-container service is "app" (a project names its own services); the
 // container is named by Compose from that project, never chosen by a user.
 // The node reference is not on the server aggregate, so the project prefix,
@@ -93,12 +95,16 @@ type stackItAvailability struct {
 	IntegrationOptions       *jobs.StackItIntegrationOptions `json:"integration_options,omitempty"`
 }
 
-func (h *serviceRuntimeHandlers) stackItAvailabilityFor(ctx context.Context, s controlplane.ServiceRuntime) *stackItAvailability {
-	if s.ManagementState != "observed" || ownApplicationNameOf(s) != "" || inPlaceAdoptionProfile(s) {
+func (h *serviceRuntimeHandlers) stackItAvailabilityFor(ctx context.Context, s controlplane.ServiceRuntime, route adoptionRoute) *stackItAvailability {
+	if s.ManagementState != "observed" || ownApplicationNameOf(s) != "" {
+		return nil
+	}
+	record, recorded := jobs.ReadOwnApplicationAdoption(&s)
+	// What was already stacked keeps its way back to the original.
+	if route.Mode != adoptionModeStackIt && (!recorded || record.State == "restored") {
 		return nil
 	}
 	a := &stackItAvailability{ReasonCode: "application_stack_unavailable", Name: stackkitcommand.OwnApplicationName(stackItContainerName(&s))}
-	record, recorded := jobs.ReadOwnApplicationAdoption(&s)
 	if recorded {
 		a.Name, a.State, a.RetainUntil, a.IntegrationOptions = record.Name, record.State, record.RetainUntil, record.IntegrationOptions
 	}
@@ -190,8 +196,11 @@ func (h *serviceRuntimeHandlers) prepareStackIt(e *httpx.Event, t adoptionTarget
 	if r.OwnerApproved || r.PlanDigest != "" {
 		return httpx.BadRequest(e, "A Stack it plan is read-only", nil)
 	}
-	if t.service.ManagementState != "observed" || inPlaceAdoptionProfile(*t.service) || ownApplicationNameOf(*t.service) != "" {
+	if t.service.ManagementState != "observed" || ownApplicationNameOf(*t.service) != "" {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service cannot be stacked as an own application", nil)
+	}
+	if err := h.refuseStackItRoute(e, t); err != nil {
+		return err
 	}
 	if record, ok := jobs.ReadOwnApplicationAdoption(t.service); ok && record.State != "restored" {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service is already stacked", map[string]any{"reason_code": "application_stacked"})
@@ -237,6 +246,9 @@ func (h *serviceRuntimeHandlers) executeStackIt(e *httpx.Event, t adoptionTarget
 	}
 	if binding.ContainerID != jobs.ApplicationContainerIdentity(t.service) || binding.ServerID != t.service.ServerID || t.service.ManagementState != "observed" {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Retained application source changed; prepare a new plan", nil)
+	}
+	if err := h.refuseStackItRoute(e, t); err != nil {
+		return err
 	}
 	if err := h.validateAdoptionSource(e, t, r); err != nil {
 		return err

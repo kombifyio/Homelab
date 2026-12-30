@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -430,6 +431,175 @@ func (o *Orchestrator) commitRollbackTarget(ctx context.Context, req jobs.StackK
 		return err
 	}
 	return nil
+}
+
+// restoreRolledBackSetup saves the setup a verified rollback took the server
+// back to as the desired one, so that the next rollout and the next change start
+// from it and do not redo what was undone. The setup is the one recorded for the
+// change set when it was created and admitted when the Owner approved the
+// rollback. It replaces only the setup that was saved at that approval; any
+// other one is kept and the reason returned. A repeated call finds the setup
+// already back.
+//
+// A kept setup still contains what was undone, so the same write records that:
+// nothing applies it until the Owner confirms it or a repeated rollback takes it
+// back (controlplane.RolledBackSetup). The server is already back, so neither a
+// shutdown nor a failure may leave the setup without that record.
+func (o *Orchestrator) restoreRolledBackSetup(ctx context.Context, req jobs.StackKitLifecycleRequest) (string, error) {
+	store := o.effectiveStackStore()
+	if store == nil || req.Operation != jobs.StackKitLifecycleRollback {
+		return "", ErrStackKitLifecycleUnavailable
+	}
+	ctx = context.WithoutCancel(ctx)
+	kept, err := o.takeSavedSetupBack(ctx, store, req)
+	if err == nil {
+		return kept, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, rolledBackSetupLimit)
+	defer cancel()
+	if _, holdErr := o.decideRolledBackSetup(ctx, store, req, func(*controlplane.Stack) (string, error) {
+		return jobs.SavedSetupNotRestored, nil
+	}); holdErr != nil {
+		err = errors.Join(err, fmt.Errorf("record the rollback beside the saved setup: %w", holdErr))
+	}
+	return "", err
+}
+
+func (o *Orchestrator) takeSavedSetupBack(ctx context.Context, store controlplane.StackStore, req jobs.StackKitLifecycleRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, rolledBackSetupLimit)
+	defer cancel()
+	target, err := o.customerRegistrySpec(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if err := jobs.ValidateManagedWikiInstallCheckpoint(target, req); err != nil {
+		return "", err
+	}
+	return o.decideRolledBackSetup(ctx, store, req, func(stack *controlplane.Stack) (string, error) {
+		return o.saveRolledBackSetup(ctx, store, stack, req, target)
+	})
+}
+
+// rolledBackSetupLimit bounds each of the two writes after the job was cut off.
+const rolledBackSetupLimit = 15 * time.Second
+
+// decideRolledBackSetup runs save on the stack as it stands and, when save keeps
+// the setup, records the rollback on that same revision.
+func (o *Orchestrator) decideRolledBackSetup(ctx context.Context, store controlplane.StackStore, req jobs.StackKitLifecycleRequest, save func(*controlplane.Stack) (string, error)) (string, error) {
+	for attempt := 0; ; attempt++ {
+		stack, err := store.GetStack(ctx, req.TenantID, req.StackID)
+		if err != nil {
+			return "", err
+		}
+		if stack.OwnerSubjectID != req.OwnerID || stack.StackKitInstanceID != req.StackKitInstanceID {
+			return "", ErrStackKitLifecycleUnavailable
+		}
+		kept, err := save(stack)
+		if errors.Is(err, controlplane.ErrSettlementPending) || errors.Is(err, controlplane.ErrHomeReachOpen) {
+			kept, err = jobs.SavedSetupChangeOpen, nil
+		}
+		if err == nil && kept != "" {
+			err = o.recordRolledBackSetup(ctx, store, stack, req, kept)
+		}
+		if errors.Is(err, controlplane.ErrConflict) && attempt < 4 {
+			// Something else in the stack's row changed; look at it again.
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return kept, nil
+	}
+}
+
+func (o *Orchestrator) recordRolledBackSetup(ctx context.Context, store controlplane.StackStore, stack *controlplane.Stack, req jobs.StackKitLifecycleRequest, reason string) error {
+	digest, err := controlplane.StoredSpecDigest(stack.Config)
+	if err != nil {
+		return err
+	}
+	_, err = store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+		TenantID: req.TenantID, StackID: req.StackID, ExpectedUpdatedAt: stack.UpdatedAt, Config: stack.Config,
+		RolledBackSetup: &controlplane.RolledBackSetupWrite{Record: &controlplane.RolledBackSetup{
+			JobID: req.DurableJobID, AgentID: req.AgentID, RollbackTargetRef: req.RollbackTargetRef,
+			Reason: reason, KeptSpecSHA256: digest, RolledBackAt: o.now().UTC(),
+		}},
+	})
+	return err
+}
+
+func (o *Orchestrator) saveRolledBackSetup(ctx context.Context, store controlplane.StackStore, stack *controlplane.Stack, req jobs.StackKitLifecycleRequest, target []byte) (string, error) {
+	current, err := registrySpecJSON(stack.Config["stack_spec_v2"])
+	if err != nil {
+		return "", err
+	}
+	setups, err := setupsBefore(stack.Config, target)
+	if err != nil {
+		return "", err
+	}
+	back, kept, err := rolledBackSetupState(current, setups, req.RollbackFromSpecSHA256)
+	if err != nil || kept != "" {
+		return kept, err
+	}
+	if back {
+		if controlplane.RequireDecidedRollback(stack.Config) == nil {
+			return "", nil
+		}
+		// An earlier rollback kept a setup that has gone back since.
+		_, err := store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+			TenantID: req.TenantID, StackID: req.StackID, ExpectedUpdatedAt: stack.UpdatedAt, Config: stack.Config,
+			RolledBackSetup: &controlplane.RolledBackSetupWrite{},
+		})
+		return "", err
+	}
+	setup, config, kept, err := setupToGoBackTo(stack.Config, current, setups, req.StackKitInstanceID)
+	if err != nil || kept != "" {
+		return kept, err
+	}
+	// The Owner approved going back to exactly this recorded setup, and the
+	// server runs it: a Wiki in it is no new installation, and one the undone
+	// change added is gone from the server.
+	admitted := jobs.WithManagedWikiInstallAdmission(ctx, req.TenantID, req.OwnerID)
+	admission, err := jobs.PrepareManagedWikiChange(admitted, req.TenantID, req.OwnerID, req.StackID, current, setup, true)
+	if err != nil {
+		return "", err
+	}
+	_, err = store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+		TenantID: req.TenantID, StackID: req.StackID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config,
+		ManagedWikiCommit: controlplane.ManagedWikiCommitProof{Admission: admission, ExplicitRemoval: true},
+		RolledBackSetup:   &controlplane.RolledBackSetupWrite{},
+	})
+	return "", err
+}
+
+// rolledBackSetupState reports whether the saved setup is already one of the
+// setups the rollback went back to, and otherwise why it may not be replaced.
+func rolledBackSetupState(current []byte, setups [][]byte, replaces string) (back bool, kept string, err error) {
+	currentDigest, err := controlplane.CommittedStackSpecDigest(current)
+	if err != nil {
+		return false, "", err
+	}
+	for _, setup := range setups {
+		digest, err := controlplane.CommittedStackSpecDigest(setup)
+		if err != nil {
+			return false, "", err
+		}
+		if digest == currentDigest {
+			return true, "", nil
+		}
+	}
+	switch replaces {
+	case currentDigest:
+		return false, "", nil
+	case "":
+		return false, jobs.SavedSetupBaseUnknown, nil
+	default:
+		return false, jobs.SavedSetupChangedMeanwhile, nil
+	}
+}
+
+func severalNodes(spec map[string]any) bool {
+	nodes, _ := spec["nodes"].([]any)
+	return len(nodes) > 1
 }
 
 // The authenticated native command compiled this committed candidate. Retain

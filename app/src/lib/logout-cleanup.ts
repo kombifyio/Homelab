@@ -1,7 +1,10 @@
 import { browser } from "$app/env";
+import { clearPortalTokens } from "#lib/stores/post-message-bridge/portal-tokens.js";
 import { clearAutoReloginMarker } from "#lib/auth/session-recovery.js";
+import { NAVIGATION_COPY_KEY } from "#lib/rail/places.js";
 import { clearStackIdentity } from "#lib/stores/stackIdentity.js";
 import { clearSectionCache } from "#lib/data/sectionCache.js";
+import { endDraftSession } from "#lib/wizard/draft-session.js";
 import { clearAllWizardIdempotencyKeys } from "#lib/wizard/idempotency-keys.js";
 
 const CREATING_SESSION_KEYS = new Set([
@@ -13,14 +16,18 @@ const CREATING_SESSION_KEYS = new Set([
 ]);
 
 export function clearHomelabSecuritySessionState(): void {
+  clearPortalTokens();
   clearStackIdentity();
   clearCreatingSessionState();
+  endDraftSession();
   if (browser) clearAllWizardIdempotencyKeys();
   clearAutoReloginMarker();
   // Cached page sections hold tenant inventory, and sessionStorage survives a
   // sign-out in the same tab. Signing in as somebody else must not paint the
   // previous account's servers, however briefly.
   clearSectionCache();
+  // The copy of the person's navigation holds their own names and links.
+  if (browser) window.localStorage.removeItem(NAVIGATION_COPY_KEY);
 }
 
 export function clearCreatingSessionState(): void {

@@ -144,13 +144,15 @@ func persistNextRoutingState(ctx context.Context, tx *sql.Tx, req PutRequest, cu
 
 type storedProvenance struct {
 	Provenance
-	AdditionalDomains []AdditionalDomain `json:"additional_domains,omitempty"`
+	AdditionalDomains        []AdditionalDomain `json:"additional_domains,omitempty"`
+	RemovedAdditionalDomains []string           `json:"removed_additional_domains,omitempty"`
 }
 
 func insertRoutingDesiredState(ctx context.Context, tx *sql.Tx, next DesiredState) (DesiredState, error) {
 	provenanceJSON, err := json.Marshal(storedProvenance{
-		Provenance:        next.Provenance,
-		AdditionalDomains: next.AdditionalDomains,
+		Provenance:               next.Provenance,
+		AdditionalDomains:        next.AdditionalDomains,
+		RemovedAdditionalDomains: next.RemovedAdditionalDomains,
 	})
 	if err != nil {
 		return DesiredState{}, err
@@ -378,6 +380,7 @@ func scanDesiredStateValue(row routingRowScanner) (DesiredState, error) {
 	}
 	state.Provenance = stored.Provenance
 	state.AdditionalDomains = cloneAdditionalDomains(stored.AdditionalDomains)
+	state.RemovedAdditionalDomains = append([]string(nil), stored.RemovedAdditionalDomains...)
 	if err := json.Unmarshal(expectationsJSON, &state.Expectations); err != nil {
 		return DesiredState{}, err
 	}

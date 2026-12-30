@@ -5,11 +5,14 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 // startHomelabIdentityJoin joins one kit deployment of the caller's homelab
@@ -75,7 +78,7 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 		if strings.TrimSpace(body.AuthorityRoot) != "" || len(body.Hostnames) != 0 {
 			return httpx.BadRequest(e, "The Cloud server of a Modern Homelab takes no root fingerprint or hostnames: the home server derives them")
 		}
-		return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, orchestrator.HomelabIdentityJoinInput{
+		return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, "", orchestrator.HomelabIdentityJoinInput{
 			HomelabID: homelab.ID, AuthorityStackID: pointer.StackID, AuthorityServerID: pointer.ServerID, JoiningStackID: joining.ID,
 			OwnerApproved: body.OwnerApproved, Member: true,
 		})
@@ -92,30 +95,133 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to resolve homelab", nil)
 	}
+	var authorityStack *controlplane.Stack
 	others := []string{}
+	occupied := []string{}
 	for _, stack := range stacks {
-		if stack.OwnerSubjectID == owner && stack.HomelabID == homelab.ID && stack.ID != pointer.StackID && stack.ID != joining.ID {
-			others = append(others, stack.ID)
+		if stack.OwnerSubjectID != owner || stack.HomelabID != homelab.ID {
+			continue
 		}
+		if stack.ID == pointer.StackID {
+			copyStack := stack
+			authorityStack = &copyStack
+			if spec, _ := stack.Config[stackConfigKeySpecV2].(map[string]any); spec != nil {
+				occupied = append(occupied, specv2.CollectOccupiedStackHosts(spec)...)
+			}
+			continue
+		}
+		if stack.ID == joining.ID {
+			continue
+		}
+		others = append(others, stack.ID)
+		if spec, _ := stack.Config[stackConfigKeySpecV2].(map[string]any); spec != nil {
+			occupied = append(occupied, specv2.CollectOccupiedStackHosts(spec)...)
+		}
+	}
+	hostnames := body.Hostnames
+	childZone := ""
+	ownerEmail := ""
+	if pointer.Origin.Source == controlplane.HomelabIdentityOriginLocalOnly {
+		if authorityStack == nil {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The homelab's identity Authority is no longer active", map[string]any{
+				detailsKeyReasonCode: "homelab_authority_stale", detailsKeyRetryable: false,
+			})
+		}
+		if stackAlreadyApplied(joining) {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The joining server already applied independently; a server joins after init and before its first apply", map[string]any{
+				detailsKeyReasonCode: "identity_join_already_applied", detailsKeyRetryable: false,
+			})
+		}
+		if len(hostnames) > 0 {
+			var zoneErr error
+			childZone, hostnames, zoneErr = specv2.ValidateLocalOnlyChildHostnames(pointer.Origin.Name, hostnames)
+			if zoneErr != nil {
+				return httpx.BadRequest(e, zoneErr.Error())
+			}
+			for _, host := range hostnames {
+				if clash, collides := specv2.HasLocalOnlyZoneCollision(host, occupied); collides {
+					return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The requested local-only child zone collides with "+clash, map[string]any{
+						detailsKeyReasonCode: "identity_join_hostname_collision", detailsKeyRetryable: false,
+					})
+				}
+			}
+		} else {
+			currentDomain := committedStackDomainBase(joining.Config)
+			if specv2.IsLocalOnlyChildZone(currentDomain) {
+				if clash, collides := specv2.HasLocalOnlyZoneCollision(currentDomain, occupied); collides {
+					return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The joining server's child zone collides with "+clash, map[string]any{
+						detailsKeyReasonCode: "identity_join_hostname_collision", detailsKeyRetryable: false,
+					})
+				}
+				childZone = specv2.NormalizeLocalOnlyName(currentDomain)
+			} else {
+				var deriveErr error
+				childZone, deriveErr = specv2.DeriveLocalOnlyChildZone(joining.Name, joining.ID, occupied)
+				if deriveErr != nil {
+					return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, deriveErr.Error(), map[string]any{
+						detailsKeyReasonCode: "identity_join_hostname_collision", detailsKeyRetryable: false,
+					})
+				}
+			}
+			hostnames = []string{childZone}
+		}
+		principalEmail := ""
+		if principal := identity.FromContext(ctx); principal != nil {
+			principalEmail = principal.Email
+		}
+		ownerEmail = identityJoinOwnerEmail(joining, authorityStack, principalEmail)
 	}
 	input := orchestrator.HomelabIdentityJoinInput{
 		HomelabID: homelab.ID, AuthorityStackID: pointer.StackID, AuthorityServerID: pointer.ServerID, JoiningStackID: joining.ID,
-		OtherStackIDs: others, AuthorityRoot: body.AuthorityRoot, Hostnames: body.Hostnames, OwnerApproved: body.OwnerApproved,
+		OtherStackIDs: others, AuthorityRoot: body.AuthorityRoot, AuthorityOrigin: pointer.Origin.Name, ChildZone: childZone,
+		OwnerEmail: ownerEmail, Hostnames: hostnames, OwnerApproved: body.OwnerApproved,
 	}
-	return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, input)
+	return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, childZone, input)
 }
 
-func (h crudRouteHandlers) enqueueHomelabIdentityJoin(e *httpx.Event, tenant, owner, joiningID, authorityID string, input orchestrator.HomelabIdentityJoinInput) error {
+func (h crudRouteHandlers) enqueueHomelabIdentityJoin(e *httpx.Event, tenant, owner, joiningID, authorityID, childZone string, input orchestrator.HomelabIdentityJoinInput) error {
 	id, err := h.orch.EnqueueHomelabIdentityJoin(e.Request.Context(), tenant, owner, e.Request.Header.Get("Idempotency-Key"), input)
 	switch {
 	case errors.Is(err, controlplane.ErrNotFound):
 		return httpx.NotFound(e, "Kit deployment not found in this homelab")
 	case errors.Is(err, controlplane.ErrConflict):
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Identity join conflicts with an existing operation", nil)
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Identity join conflicts with an existing operation or server state", map[string]any{detailsKeyReasonCode: "identity_join_conflict", detailsKeyRetryable: false})
 	case err != nil:
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Identity join prerequisites are unavailable", map[string]any{"reason": err.Error()})
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Identity join prerequisites are unavailable", map[string]any{detailsKeyReasonCode: "identity_join_unavailable", detailsKeyRetryable: true})
 	}
-	return httpx.Success(e, http.StatusAccepted, map[string]any{
+	resp := map[string]any{
 		"job_id": id, "kit_deployment_id": joiningID, "authority_kit_deployment_id": authorityID, "operation": "homelab_identity_join",
-	})
+	}
+	if childZone != "" {
+		resp["child_zone"] = childZone
+	}
+	return httpx.Success(e, http.StatusAccepted, resp)
+}
+
+func stackAlreadyApplied(stack *controlplane.Stack) bool {
+	if stack == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(stack.Status), "running") {
+		return true
+	}
+	if stack.RuntimeSummary != nil && stack.RuntimeSummary[jobs.AppliedReleaseResultField] != nil {
+		return true
+	}
+	return false
+}
+
+func identityJoinOwnerEmail(joining, authority *controlplane.Stack, principalEmail string) string {
+	if email := strings.TrimSpace(principalEmail); email != "" {
+		return email
+	}
+	for _, stack := range []*controlplane.Stack{authority, joining} {
+		if stack == nil {
+			continue
+		}
+		if email, _ := stack.Config["owner_email"].(string); strings.TrimSpace(email) != "" {
+			return strings.TrimSpace(email)
+		}
+	}
+	return ""
 }

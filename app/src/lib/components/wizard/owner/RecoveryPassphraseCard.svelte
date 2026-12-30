@@ -6,6 +6,7 @@
 <script lang="ts">
   import type { OwnerStepState } from "#lib/wizard/owner-state.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import WizardFieldError from "../WizardFieldError.svelte";
   import { useWizardField } from "#lib/wizard/validation-context.js";
 
   interface Props {
@@ -14,6 +15,7 @@
 
   let { owner }: Props = $props();
   const recoveryField = useWizardField("owner-recovery");
+  const confirmField = useWizardField("owner-confirm");
   const mismatch = $derived(
     Boolean(owner.recoveryPassphraseConfirm) && !owner.recoveryPassphrasesMatch,
   );
@@ -40,10 +42,13 @@
         id="recovery-passphrase"
         type="password"
         bind:value={owner.recoveryPassphrase}
+        aria-invalid={recoveryField.invalid ? "true" : undefined}
+        aria-describedby={recoveryField.describedBy()}
         oninput={owner.resetRecoveryHash}
         autocomplete="new-password"
         class="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground focus:border-primary focus:ring-1 focus:ring-primary"
       />
+      <WizardFieldError field={recoveryField} />
     </div>
     <div>
       <label
@@ -58,13 +63,22 @@
         oninput={owner.resetRecoveryHash}
         onblur={owner.syncRecoveryHash}
         autocomplete="new-password"
-        aria-invalid={mismatch || recoveryField.invalid ? "true" : undefined}
-        aria-describedby={mismatch ? "recovery-mismatch" : undefined}
+        aria-invalid={mismatch || confirmField.invalid ? "true" : undefined}
+        aria-describedby={confirmField.invalid
+          ? confirmField.errorId
+          : mismatch ? "recovery-mismatch" : undefined}
         class="w-full px-3 py-2 bg-input border border-border rounded-lg text-foreground focus:border-primary focus:ring-1 focus:ring-primary {owner.recoveryPassphraseConfirm &&
         !owner.recoveryPassphrasesMatch
           ? 'border-destructive'
           : ''}"
       />
+      {#if confirmField.invalid}
+        <WizardFieldError field={confirmField} />
+      {:else if mismatch}
+        <p id="recovery-mismatch" class="text-destructive text-xs">
+          {tr("wizard.login.recovery.mismatch")}
+        </p>
+      {/if}
     </div>
   </div>
 
@@ -78,11 +92,6 @@
           <li>{item}</li>
         {/each}
       </ul>
-    {/if}
-    {#if owner.recoveryPassphraseConfirm && !owner.recoveryPassphrasesMatch}
-      <p id="recovery-mismatch" class="text-destructive text-xs">
-        {tr("wizard.login.recovery.mismatch")}
-      </p>
     {/if}
     {#if owner.isHashingRecovery}
       <p class="text-xs text-muted-foreground" data-testid="recovery-status">

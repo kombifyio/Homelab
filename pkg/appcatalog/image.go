@@ -183,6 +183,12 @@ func (v version) comparable(candidate version) bool {
 	return candidate.coreLen == v.coreLen
 }
 
+// MajorAlias reports a moving tag such as v3. Two-part release lines
+// such as 12.4 are separate upstream version schemes.
+func (image Image) MajorAlias() bool {
+	return len(image.Tag) > 1 && image.Tag[0] == 'v' && strings.Trim(image.Tag[1:], "0123456789") == ""
+}
+
 // CurrentVersion derives the running version of an image without inventing
 // one. A full release tag wins over an ambiguous OCI label inherited from a
 // base image. Moving aliases can use the measured label. The reason is set
@@ -193,8 +199,11 @@ func CurrentVersion(reference, label string) (current, source, reason string) {
 		return strings.TrimPrefix(image.Tag, "v"), "image_tag", ""
 	}
 	if label = strings.TrimSpace(label); label != "" {
-		if _, ok := parseVersion(label); ok {
-			return strings.TrimPrefix(label, "v"), "image_label", ""
+		if v, ok := parseVersion(label); ok {
+			value := strings.TrimPrefix(label, "v")
+			if !image.MajorAlias() || (v.coreLen >= 3 && strings.HasPrefix(value, image.Tag[1:]+".")) {
+				return value, "image_label", ""
+			}
 		}
 	}
 	switch {
@@ -202,7 +211,7 @@ func CurrentVersion(reference, label string) (current, source, reason string) {
 		return "", "", ""
 	case image.Tag == "" && image.Digest != "":
 		return "", "", ReasonDigestPinned
-	case image.Tag == "" || floatingTags[strings.ToLower(image.Tag)]:
+	case image.Tag == "" || image.MajorAlias() || floatingTags[strings.ToLower(image.Tag)]:
 		return "", "", ReasonFloatingTag
 	}
 	if _, ok := parseVersion(image.Tag); !ok {
@@ -211,10 +220,31 @@ func CurrentVersion(reference, label string) (current, source, reason string) {
 	return strings.TrimPrefix(image.Tag, "v"), "image_tag", ""
 }
 
+// preReleaseWords name a version that is not final yet. They are compared with
+// whole words of the variant suffix, so "-alpine" is not an "alpha".
+var preReleaseWords = map[string]bool{
+	"alpha": true, "beta": true, "rc": true, "pre": true, "preview": true, "prerelease": true, "dev": true,
+	"nightly": true, "snapshot": true, "canary": true, "unstable": true, "testing": true, "edge": true, "next": true,
+	"a": true, "b": true, "m": true, "milestone": true,
+}
+
+// preRelease reports a tag whose variant suffix names an unfinished version,
+// such as "-rc.1", "-beta2" or "-dev-alpine".
+func (v version) preRelease() bool {
+	for _, word := range strings.FieldsFunc(v.suffix, func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == '+' }) {
+		if preReleaseWords[strings.TrimRight(word, "0123456789")] {
+			return true
+		}
+	}
+	return false
+}
+
 // SelectLatest picks the highest comparable stable tag for the running
-// version. newer is true only when that tag is strictly greater than current;
-// latest equals current when the running version is already the newest, and ok
-// is false when no comparable tag exists at all.
+// version, exactly as it is published. newer is true only when that tag is
+// strictly greater than current; latest equals current when the running
+// version is already the newest, and ok is false when no comparable tag exists
+// at all. A pre-release is never offered, also not to a running pre-release of
+// the same kind.
 func SelectLatest(current string, tags []string) (latest string, newer, ok bool) {
 	running, parsed := parseVersion(current)
 	if !parsed {
@@ -224,7 +254,7 @@ func SelectLatest(current string, tags []string) (latest string, newer, ok bool)
 	bestTag := ""
 	for _, tag := range tags {
 		candidate, valid := parseVersion(tag)
-		if !valid || !running.comparable(candidate) {
+		if !valid || !running.comparable(candidate) || candidate.preRelease() {
 			continue
 		}
 		if bestTag == "" || candidate.compare(best) > 0 {
@@ -235,9 +265,9 @@ func SelectLatest(current string, tags []string) (latest string, newer, ok bool)
 		return "", false, false
 	}
 	if best.compare(running) > 0 {
-		return strings.TrimPrefix(bestTag, "v"), true, true
+		return bestTag, true, true
 	}
-	return strings.TrimPrefix(current, "v"), false, true
+	return current, false, true
 }
 
 // CompareVersions orders two plain versions ("5.1.0" vs "v5.2.0"). ok is false

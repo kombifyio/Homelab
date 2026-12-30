@@ -18,6 +18,7 @@
   import { homeChangesRefused } from "#lib/stores/features.js";
   import { getKitDeployment } from "#lib/api/stacks.js";
   import { getHomelab } from "#lib/api/homelab.js";
+  import { getUseCaseConfiguration } from "#lib/api/useCaseConfiguration.js";
   import { CANONICAL_USE_CASE_GOALS } from "#lib/wizard/standardBundle.js";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
   import { parseApiError } from "#lib/api/errors.js";
@@ -79,6 +80,8 @@
   let running = $state(false);
   let runningGoals = $state<string[]>([]);
   let deferredGoals = $state<string[]>([]);
+  /** Use cases the homelab runs already; the Goals step shows them as installed. */
+  let installedGoals = $state<string[]>([]);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
 
@@ -99,6 +102,16 @@
           ...(deployment?.services ?? []),
         ]),
       ];
+      // What is installed is shown as installed, and only while the homelab
+      // runs its saved setup: after a change that failed, the saved setup can
+      // name use cases the server never got, and those are not installed. A
+      // read that fails leaves the choice as it is; it never blocks adding.
+      const settled = (deployment?.state || deployment?.status) === "running";
+      installedGoals = settled
+        ? await getUseCaseConfiguration(stackId)
+            .then((view) => view.use_cases.map((useCase) => useCase.id))
+            .catch(() => [])
+        : [];
       // Profile wishes are non-executable. The owner starts one explicitly;
       // the ordinary wizard still checks catalog, placement and admission.
       const home = await getHomelab().catch(() => null);
@@ -211,6 +224,7 @@
       preferredLayoutExcludedGoals={runningGoals}
       layoutReplacement={run.replacement}
       layoutRefresh={run.refresh}
+      {installedGoals}
     >
       {#snippet footerNotice()}
         {#if run.notice}

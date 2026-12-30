@@ -36,7 +36,19 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // was given up, and holds the one access an Owner has to them.
 // Migration 257 holds when each home's restore test is repeated.
 // Migration 259 admits the job that confirms a server at home.
-const SchemaFloor = 259
+// Migration 263 binds a graph and any queued actions to one HA installation.
+// Migration 264 stores the latest observation of a server's kombify connector.
+// Migration 267 holds the local reads, which every check of an adopted Home
+// Assistant looks up and the removal of a homelab clears.
+// Migrations 268 and 269 record the release of protected Home Assistant
+// copies in the current and former stores. Erasure and retirement need both.
+// Migration 271 separates personal retained Home Assistant copy download access
+// from the Owner's copy-key access on stack_backup_stores.
+// Migrations 272 and 273 bind a confirmed home end to the managed stores
+// whose personal Home Assistant copy download period starts then.
+// Migration 274 serializes managed Home Assistant uploads with a change of backup key.
+// Migration 275 holds the app recipes a homelab proved on its own servers.
+const SchemaFloor = 275
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The
@@ -146,7 +158,7 @@ func (db *DB) VerifyMigrationsAtFloor(ctx context.Context, pin ExpectedDatabaseI
 	return nil
 }
 
-func verifyMigrationIdentity(ctx context.Context, tx *sql.Tx, pin ExpectedDatabaseIdentity) error {
+func verifyMigrationIdentity(ctx context.Context, tx migrationTableQuerier, pin ExpectedDatabaseIdentity) error {
 	if pin.DatabaseName == "" {
 		return fmt.Errorf("migration verification requires a database identity")
 	}

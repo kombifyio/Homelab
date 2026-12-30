@@ -113,6 +113,8 @@ func (l *PostgresLedger) ReadManagedRuntimeCleanup(
 				  AND observation.operation_id = operation.operation_id
 				  AND observation.observation = 'absent'
 				  AND observation.source = 'provider_api'
+				  -- A provider statement is recorded before the absence is proven.
+				  AND observation.binding_id NOT LIKE '%-provider-statement'
 				ORDER BY observation.binding_id ASC, observation.evidence_ref ASC
 				LIMIT 1
 			) AS absence ON TRUE

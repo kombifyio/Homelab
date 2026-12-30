@@ -391,6 +391,16 @@ type DriftReport struct {
 	Status           string
 	Stacks           []DriftStack
 	Subjects         []DriftSubject
+	// OwnApplications are compared with their own signed record. No reconcile
+	// repairs them, so HasDrift and Status leave them out.
+	OwnApplications []DriftOwnApplication
+}
+
+// DriftOwnApplication is one own application of the node, by name.
+type DriftOwnApplication struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Code   string `json:"code,omitempty"`
 }
 
 // DriftSubject is one native drift subject.
@@ -417,6 +427,8 @@ func ParseDriftReport(command *agentpb.StackKitCommand, result *agentpb.StackKit
 			Status           string         `json:"status"`
 			Stacks           []DriftStack   `json:"stacks"`
 			Subjects         []DriftSubject `json:"subjects"`
+
+			OwnApplications []DriftOwnApplication `json:"ownApplications"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(result.CommandResultJson, &envelope); err != nil {
@@ -429,6 +441,7 @@ func ParseDriftReport(command *agentpb.StackKitCommand, result *agentpb.StackKit
 	report := DriftReport{
 		Mode: envelope.Data.Mode, GenerationTarget: envelope.Data.GenerationTarget, HasDrift: envelope.Data.HasDrift,
 		Status: envelope.Data.Status, Stacks: envelope.Data.Stacks, Subjects: envelope.Data.Subjects,
+		OwnApplications: envelope.Data.OwnApplications,
 	}
 	if report.Status == "" {
 		// Without the per-stack section the native verdict is the status.

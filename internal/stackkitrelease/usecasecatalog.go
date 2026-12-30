@@ -14,7 +14,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,354 +31,6 @@ const (
 	maxUseCaseCatalog    = 1 << 20
 	useCaseCatalogTTL    = 5 * time.Minute
 )
-
-// UseCaseComponent is one product a use case is built from. The role vocabulary
-// is StackKits' (#UseCaseCatalogComponent.role) and is passed through verbatim;
-// Homelab does not reinterpret or collapse it.
-type UseCaseComponent struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
-	Kind string `json:"kind"`
-	// Realization is set on alternative components: "install" when the
-	// pinned release can install it, "recorded" when it only keeps the choice.
-	Realization string `json:"realization,omitempty"`
-	// Maturity is the release's maturity of the application's own
-	// Architecture v2 alternative (see ApplicationMaturity); empty when the
-	// release has no executable alternative for it.
-	Maturity string `json:"maturity,omitempty"`
-}
-
-// UseCaseProfileFacts is StackKits' declared fact set of one module compute
-// profile. Sizing remains release-owned, including the distinction between a
-// supported host floor, the workload's reservation and recommended headroom.
-type UseCaseProfileFacts struct {
-	Maturity    string                               `json:"maturity,omitempty"`
-	Executable  bool                                 `json:"executable"`
-	Realization string                               `json:"realization,omitempty"`
-	HostFloor   *UseCaseHostFloor                    `json:"hostFloor,omitempty"`
-	Reservation *UseCaseResources                    `json:"reservation,omitempty"`
-	Recommended *UseCaseResources                    `json:"recommended,omitempty"`
-	Provenance  map[string]UseCaseResourceProvenance `json:"provenance,omitempty"`
-}
-
-// UseCaseModule is one module an Architecture v2 alternative is built from.
-type UseCaseModule struct {
-	StorageProfiles         []string                           `json:"storageProfiles,omitempty"`
-	AcceleratorProfiles     []string                           `json:"acceleratorProfiles,omitempty"`
-	ID                      string                             `json:"id"`
-	ComputeProfiles         []string                           `json:"computeProfiles,omitempty"`
-	ComputeProfileFacts     map[string]UseCaseProfileFacts     `json:"computeProfileFacts,omitempty"`
-	AcceleratorProfileFacts map[string]UseCaseAcceleratorFacts `json:"acceleratorProfileFacts,omitempty"`
-	// CloudEligible is StackKits' verdict that the module may run on a Cloud
-	// site of a multi-site kit. Absent means false.
-	CloudEligible bool `json:"cloudEligible,omitempty"`
-}
-
-// UseCaseAlternative is one Architecture v2 alternative of a workload.
-type UseCaseConfigurationSetting struct {
-	Key     string `json:"key"`
-	Type    string `json:"type"`
-	Label   string `json:"label"`
-	Options []any  `json:"options,omitempty"`
-}
-type UseCaseConfigurationInputs struct {
-	Settings   []UseCaseConfigurationSetting `json:"settings"`
-	SecretRefs []string                      `json:"secretRefs"`
-}
-type UseCaseAlternative struct {
-	Configuration             *UseCaseConfigurationInputs `json:"configuration,omitempty"`
-	ID                        string                      `json:"id"`
-	Modules                   []UseCaseModule             `json:"modules,omitempty"`
-	ProvidesRuntimeAdapterRef string                      `json:"providesRuntimeAdapterRef,omitempty"`
-}
-
-// UseCaseAddOn is an optional application workload of a use case. Its ID is
-// the workload ID an installing setting names in workloadRef.
-type UseCaseAddOn struct {
-	ExclusiveNode      bool                 `json:"exclusiveNode,omitempty"`
-	ID                 string               `json:"id"`
-	DefaultAlternative string               `json:"defaultAlternative"`
-	Alternatives       []UseCaseAlternative `json:"alternatives,omitempty"`
-}
-
-// UseCaseLoad is StackKits' declared residency/baseline/burst for one tier.
-type UseCaseLoad struct {
-	Residency string `json:"residency,omitempty"`
-	Baseline  string `json:"baseline,omitempty"`
-	Burst     string `json:"burst,omitempty"`
-}
-
-// UseCaseComputeTier is StackKits' verdict on one compute tier for one use
-// case: whether the pinned release includes it there, and its own reason when
-// it does not. The reason is engineering prose, not customer copy - surfaces
-// show it at the technical depth level, not on the compact card.
-type UseCaseComputeTier struct {
-	Included   bool         `json:"included"`
-	Reason     string       `json:"reason,omitempty"`
-	ModuleSlug string       `json:"moduleSlug,omitempty"`
-	Load       *UseCaseLoad `json:"load,omitempty"`
-}
-
-// UseCaseSettingOption is one choice of a choice-kind setting.
-type UseCaseSettingOption struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Note string `json:"note,omitempty"`
-	// Realization overrides the setting's realization for this option, so a
-	// service choice can mix installing and recorded alternatives.
-	Realization string `json:"realization,omitempty"`
-	// MinMemoryGB is the server memory this option needs to run well.
-	MinMemoryGB int `json:"minMemoryGb,omitempty"`
-	// NeedsAccelerator marks an option that needs a GPU in practice.
-	NeedsAccelerator bool `json:"needsAccelerator,omitempty"`
-}
-
-// UseCaseSetting is a decision an operator makes about a use case before it
-// is installed. StackKits' #UseCaseSetting declarations are decoded verbatim;
-// ConfigurationSettings can add recorded preferences derived from other
-// release-catalog facts. Default is a string for choice and text settings and
-// a bool for toggles.
-// Realization says whether the pinned release applies the decision at install
-// ("install") or only records it against the homelab for a later release
-// ("recorded"); a surface shows a recorded setting as such and never hides it.
-type UseCaseSetting struct {
-	ID          string                 `json:"id"`
-	Name        string                 `json:"name"`
-	Kind        string                 `json:"kind"`
-	Group       string                 `json:"group"`
-	Depth       string                 `json:"depth"`
-	Help        string                 `json:"help,omitempty"`
-	Options     []UseCaseSettingOption `json:"options,omitempty"`
-	Default     any                    `json:"default"`
-	Placeholder string                 `json:"placeholder,omitempty"`
-	Realization string                 `json:"realization"`
-	// WorkloadRef names the application workload an installing toggle adds.
-	WorkloadRef string `json:"workloadRef,omitempty"`
-}
-
-// UseCaseCapabilityOption is one realization of a capability module: the
-// default, or its single alternative. Realization is "install" when the pinned
-// release can install it and "recorded" when it only keeps the choice.
-type UseCaseCapabilityOption struct {
-	ID              string   `json:"id"`
-	Name            string   `json:"name"`
-	Note            string   `json:"note,omitempty"`
-	Realization     string   `json:"realization"`
-	Pending         string   `json:"pending,omitempty"`
-	WorkloadRef     string   `json:"workloadRef,omitempty"`
-	AlternativeRef  string   `json:"alternativeRef,omitempty"`
-	AlternativeRefs []string `json:"alternativeRefs,omitempty"`
-}
-
-// UseCaseCapability is one independently selectable capability module of a
-// use case (StackKits #UseCaseCapability). "off" is a legal selection unless
-// the capability is Required.
-type UseCaseCapability struct {
-	ID                  string                   `json:"id"`
-	Name                string                   `json:"name"`
-	Help                string                   `json:"help,omitempty"`
-	Required            bool                     `json:"required"`
-	EnabledByDefault    bool                     `json:"enabledByDefault"`
-	Requires            []string                 `json:"requires,omitempty"`
-	RequiresAccelerator bool                     `json:"requiresAccelerator"`
-	Default             UseCaseCapabilityOption  `json:"default"`
-	Alternative         *UseCaseCapabilityOption `json:"alternative,omitempty"`
-}
-
-// AcceptsSelection reports whether value is a legal selection for the
-// capability and, when not, why. "off" is refused for a required capability
-// and a recorded option is refused because the release cannot install it.
-func (capability UseCaseCapability) AcceptsSelection(value string) error {
-	if value == "off" {
-		if capability.Required {
-			return fmt.Errorf("capability %q is required and cannot be turned off", capability.ID)
-		}
-		return nil
-	}
-	options := []UseCaseCapabilityOption{capability.Default}
-	if capability.Alternative != nil {
-		options = append(options, *capability.Alternative)
-	}
-	for _, option := range options {
-		if option.ID != value {
-			continue
-		}
-		if option.Realization == "recorded" {
-			return fmt.Errorf("capability %q option %q is only recorded by this release and cannot be installed", capability.ID, value)
-		}
-		return nil
-	}
-	return fmt.Errorf("capability %q declares no option %q", capability.ID, value)
-}
-
-// UseCaseBundle groups capability modules of one use case under one
-// customer-facing goal (StackKits #UseCaseBundle). It is catalog grouping
-// only: turning a bundle on selects its Defaults through the same capability
-// selection, so authoring never sees a bundle. A module several bundles need
-// appears in each and installs once.
-type UseCaseBundle struct {
-	ID                    string   `json:"id"`
-	Name                  string   `json:"name"`
-	Help                  string   `json:"help,omitempty"`
-	Examples              []string `json:"examples,omitempty"`
-	Capabilities          []string `json:"capabilities"`
-	Defaults              []string `json:"defaults"`
-	Required              bool     `json:"required"`
-	EnabledByDefault      bool     `json:"enabledByDefault"`
-	Advanced              bool     `json:"advanced"`
-	RecommendsAccelerator bool     `json:"recommendsAccelerator"`
-	RequiresSandbox       bool     `json:"requiresSandbox"`
-}
-
-// UseCaseCopy is customer copy in both product languages (StackKits
-// #UseCaseCopy). A surface shows its locale's text and falls back to En.
-type UseCaseCopy struct {
-	De string `json:"de"`
-	En string `json:"en"`
-}
-
-// UseCaseTemplate is a ready-made start of a use case (StackKits
-// #UseCaseTemplate): the backend alternative, fixed values of declared
-// settings and the preselected first steps. It only sets start values.
-type UseCaseTemplate struct {
-	ID          string         `json:"id"`
-	Label       UseCaseCopy    `json:"label"`
-	Summary     UseCaseCopy    `json:"summary"`
-	Alternative string         `json:"alternative"`
-	Settings    map[string]any `json:"settings,omitempty"`
-	FirstSteps  []string       `json:"firstSteps,omitempty"`
-	Recommended bool           `json:"recommended,omitempty"`
-}
-
-// UseCaseFirstStep is one task after the rollout that gets a use case into
-// real use (StackKits #UseCaseFirstStep). Kind is a closed vocabulary; Agent
-// says Kubi can do it; Completion names the derived predicate that ticks it
-// off.
-type UseCaseFirstStep struct {
-	ID           string      `json:"id"`
-	Kind         string      `json:"kind"`
-	Label        UseCaseCopy `json:"label"`
-	Summary      UseCaseCopy `json:"summary"`
-	Alternatives []string    `json:"alternatives"`
-	Agent        bool        `json:"agent"`
-	Optional     bool        `json:"optional"`
-	Completion   string      `json:"completion"`
-	Source       string      `json:"source,omitempty"`
-}
-
-// MaxUseCaseFirstSteps is the most first steps a use case offers.
-const MaxUseCaseFirstSteps = 4
-
-// FindFirstStep returns a first step of a use case.
-func (useCase UseCase) FindFirstStep(id string) (UseCaseFirstStep, bool) {
-	for _, step := range useCase.FirstSteps {
-		if step.ID == id {
-			return step, true
-		}
-	}
-	return UseCaseFirstStep{}, false
-}
-
-// FirstStepsFor keeps the given first step ids that apply to alternative, in
-// catalog order. An unknown id or one for another backend is dropped.
-func (useCase UseCase) FirstStepsFor(alternative string, ids []string) []UseCaseFirstStep {
-	steps := []UseCaseFirstStep{}
-	for _, step := range useCase.FirstSteps {
-		if slices.Contains(ids, step.ID) && slices.Contains(step.Alternatives, alternative) {
-			steps = append(steps, step)
-		}
-	}
-	return steps
-}
-
-// DefaultFirstStepIDs are the first steps preselected for alternative when
-// the owner chose none explicitly: those of the recommended template when it
-// starts with alternative, otherwise every step that applies to it.
-func (useCase UseCase) DefaultFirstStepIDs(alternative string) []string {
-	for _, template := range useCase.Templates {
-		if template.Recommended && template.Alternative == alternative {
-			ids := []string{}
-			for _, step := range useCase.FirstStepsFor(alternative, template.FirstSteps) {
-				ids = append(ids, step.ID)
-			}
-			return ids
-		}
-	}
-	ids := []string{}
-	for _, step := range useCase.FirstSteps {
-		if slices.Contains(step.Alternatives, alternative) {
-			ids = append(ids, step.ID)
-		}
-	}
-	return ids
-}
-
-// FindCapability returns a capability module of a use case.
-func (useCase UseCase) FindCapability(id string) (UseCaseCapability, bool) {
-	for _, capability := range useCase.Capabilities {
-		if capability.ID == id {
-			return capability, true
-		}
-	}
-	return UseCaseCapability{}, false
-}
-
-// UseCase is one catalog entry. The ID is the use-case slug the Wizard already
-// speaks, so no translation table is needed on either side.
-type UseCase struct {
-	WorkloadRef  string                        `json:"workloadRef,omitempty"`
-	ID           string                        `json:"id"`
-	Layer        string                        `json:"layer,omitempty"`
-	Title        string                        `json:"title"`
-	Description  string                        `json:"description"`
-	Components   []UseCaseComponent            `json:"components"`
-	ComputeTiers map[string]UseCaseComputeTier `json:"computeTiers,omitempty"`
-	Settings     []UseCaseSetting              `json:"settings,omitempty"`
-	// Capabilities are the use case's independently selectable modules.
-	Capabilities []UseCaseCapability `json:"capabilities,omitempty"`
-	// Bundles group the capability modules by customer goal. A module in no
-	// bundle stays selectable by id but the guided setup does not offer it.
-	Bundles []UseCaseBundle `json:"bundles,omitempty"`
-	// Templates and FirstSteps are the use case's onboarding. A pin from
-	// before StackKits declared them has neither; every reader tolerates that.
-	Templates  []UseCaseTemplate  `json:"templates,omitempty"`
-	FirstSteps []UseCaseFirstStep `json:"firstSteps,omitempty"`
-	// Docs is the path of the use case's guide on docs.kombify.io, when the
-	// catalog names one. Empty means "no guide yet", never "guess one".
-	Docs               string               `json:"docs,omitempty"`
-	DefaultAlternative string               `json:"defaultAlternative,omitempty"`
-	Alternatives       []UseCaseAlternative `json:"alternatives,omitempty"`
-	AddOns             []UseCaseAddOn       `json:"addOns,omitempty"`
-	AgentSurface       json.RawMessage      `json:"-"`
-}
-
-// AcceptsSettingValue reports whether value is a legal value for setting:
-// one of the declared option ids for a choice, a bool for a toggle, a string
-// for text. The intent contract is closed, so anything else is rejected.
-func (setting UseCaseSetting) AcceptsSettingValue(value any) bool {
-	switch setting.Kind {
-	case "choice":
-		id, ok := value.(string)
-		if !ok {
-			return false
-		}
-		for _, option := range setting.Options {
-			if option.ID == id {
-				return true
-			}
-		}
-		return false
-	case "toggle":
-		_, ok := value.(bool)
-		return ok
-	case "text":
-		text, ok := value.(string)
-		return ok && len(text) <= 253
-	default:
-		return false
-	}
-}
 
 // maturityRank orders StackKits' module maturity vocabulary from least to
 // most mature; an unknown value ranks lowest so it never reads as supported.
@@ -419,26 +70,6 @@ func (useCase UseCase) Maturity() string {
 	return useCase.ApplicationMaturity(useCase.DefaultAlternative)
 }
 
-// FindUseCase returns the catalog entry for a use-case slug.
-func (catalog UseCaseCatalog) FindUseCase(id string) (UseCase, bool) {
-	for _, useCase := range catalog.UseCases {
-		if useCase.ID == id {
-			return useCase, true
-		}
-	}
-	return UseCase{}, false
-}
-
-// FindSetting returns a configuration setting of a use case.
-func (useCase UseCase) FindSetting(id string) (UseCaseSetting, bool) {
-	for _, setting := range useCase.ConfigurationSettings() {
-		if setting.ID == id {
-			return setting, true
-		}
-	}
-	return UseCaseSetting{}, false
-}
-
 // InstallingAlternative returns a non-default alternative the pinned release
 // installs: an alternative component marked realization "install" whose
 // Architecture v2 alternative is built from exactly one module. Anything else
@@ -457,121 +88,6 @@ func (useCase UseCase) InstallingAlternative(id string) (UseCaseAlternative, boo
 		return UseCaseAlternative{}, false
 	}
 	return singleModuleAlternative(useCase.Alternatives, id)
-}
-
-// DefaultWorkloadBinding resolves the default alternative and its module for
-// a workload the catalog declares, either a use case or an add-on. It is the
-// release-owned binding an installing setting's workloadRef selects.
-func (catalog UseCaseCatalog) DefaultWorkloadBinding(workloadID string) (UseCaseAlternative, bool) {
-	return catalog.WorkloadBinding(workloadID, "")
-}
-
-// WorkloadBinding resolves only a declared, single-module application or
-// add-on. An empty alternative selects the release default.
-func (catalog UseCaseCatalog) WorkloadBinding(workloadID, alternative string) (UseCaseAlternative, bool) {
-	resolve := func(options []UseCaseAlternative, fallback string) (UseCaseAlternative, bool) {
-		if alternative != "" {
-			return singleModuleAlternative(options, alternative)
-		}
-		return singleModuleAlternative(options, fallback)
-	}
-	for _, useCase := range catalog.UseCases {
-		if useCase.ID == workloadID {
-			return resolve(useCase.Alternatives, useCase.DefaultAlternative)
-		}
-		for _, addOn := range useCase.AddOns {
-			if addOn.ID == workloadID {
-				return resolve(addOn.Alternatives, addOn.DefaultAlternative)
-			}
-		}
-	}
-	return UseCaseAlternative{}, false
-}
-
-// UseCasesForModule lists, in catalog order, the use case slugs whose
-// alternatives or add-on alternatives are built from the catalog module id:
-// the slug `stackkit use-cases upgrade` takes for that module's application.
-func (catalog UseCaseCatalog) UseCasesForModule(moduleID string) []string {
-	var slugs []string
-	for _, useCase := range catalog.UseCases {
-		alternatives := append([]UseCaseAlternative(nil), useCase.Alternatives...)
-		for _, addOn := range useCase.AddOns {
-			alternatives = append(alternatives, addOn.Alternatives...)
-		}
-	search:
-		for _, alternative := range alternatives {
-			for _, module := range alternative.Modules {
-				if moduleID != "" && module.ID == moduleID {
-					slugs = append(slugs, useCase.ID)
-					break search
-				}
-			}
-		}
-	}
-	return slugs
-}
-
-// AddOnForModule is the add-on application the catalog module id builds, "" for
-// a main application, an unknown module, or one that builds several add-ons.
-func (catalog UseCaseCatalog) AddOnForModule(moduleID string) string {
-	found := ""
-	for _, useCase := range catalog.UseCases {
-		for _, alternative := range useCase.Alternatives {
-			if alternative.builds(moduleID) {
-				return ""
-			}
-		}
-		for _, addOn := range useCase.AddOns {
-			if !slices.ContainsFunc(addOn.Alternatives, func(a UseCaseAlternative) bool { return a.builds(moduleID) }) {
-				continue
-			}
-			if found != "" && found != addOn.ID {
-				return ""
-			}
-			found = addOn.ID
-		}
-	}
-	return found
-}
-
-func (alternative UseCaseAlternative) builds(moduleID string) bool {
-	return moduleID != "" && slices.ContainsFunc(alternative.Modules, func(m UseCaseModule) bool { return m.ID == moduleID })
-}
-
-// ModuleCloudEligible reports whether every catalog entry of moduleID is
-// declared Cloud-eligible. An unknown or empty module is not eligible.
-func (catalog UseCaseCatalog) ModuleCloudEligible(moduleID string) bool {
-	if strings.TrimSpace(moduleID) == "" {
-		return false
-	}
-	found := false
-	for _, useCase := range catalog.UseCases {
-		alternatives := append([]UseCaseAlternative(nil), useCase.Alternatives...)
-		for _, addOn := range useCase.AddOns {
-			alternatives = append(alternatives, addOn.Alternatives...)
-		}
-		for _, alternative := range alternatives {
-			for _, module := range alternative.Modules {
-				if module.ID != moduleID {
-					continue
-				}
-				if !module.CloudEligible {
-					return false
-				}
-				found = true
-			}
-		}
-	}
-	return found
-}
-
-func singleModuleAlternative(alternatives []UseCaseAlternative, id string) (UseCaseAlternative, bool) {
-	for _, alternative := range alternatives {
-		if alternative.ID == id && id != "" && len(alternative.Modules) == 1 && alternative.Modules[0].ID != "" {
-			return alternative, true
-		}
-	}
-	return UseCaseAlternative{}, false
 }
 
 // ConfigurationSettings projects the release catalog facts that Homelab can
@@ -674,6 +190,9 @@ type UseCaseCatalog struct {
 	RetainedRemovalCandidates bool                                     `json:"retained_removal_candidates"`
 	Release                   UseCaseCatalogRelease                    `json:"release"`
 	UseCases                  []UseCase                                `json:"useCases"`
+	// BlueprintProfiles are the release's multi-goal profiles in display
+	// order; nil when the release declares none.
+	BlueprintProfiles []BlueprintProfile `json:"blueprintProfiles,omitempty"`
 }
 
 type useCaseCatalogDocument struct {
@@ -683,8 +202,9 @@ type useCaseCatalogDocument struct {
 		Authoring struct {
 			RetainedRemovalCandidates bool `json:"retainedRemovalCandidates"`
 		} `json:"authoring"`
-		PlatformCatalog *PlatformCatalog `json:"platformCatalog"`
-		UseCases        []UseCase        `json:"useCases"`
+		PlatformCatalog   *PlatformCatalog   `json:"platformCatalog"`
+		UseCases          []UseCase          `json:"useCases"`
+		BlueprintProfiles []BlueprintProfile `json:"blueprintProfiles"`
 	} `json:"catalog"`
 }
 
@@ -895,6 +415,10 @@ func projectUseCaseCatalog(document useCaseCatalogDocument) (UseCaseCatalog, err
 			entry.Components[index].Maturity = entry.ApplicationMaturity(entry.Components[index].ID)
 		}
 		catalog.UseCases = append(catalog.UseCases, entry)
+	}
+	catalog.BlueprintProfiles = document.Catalog.BlueprintProfiles
+	if err := catalog.validateBlueprintProfiles(); err != nil {
+		return UseCaseCatalog{}, err
 	}
 	agentCatalog, err := pinnedAgentSurfaces()
 	if err != nil {

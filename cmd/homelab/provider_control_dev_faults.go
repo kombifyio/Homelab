@@ -241,6 +241,7 @@ func (a *devFaultAdapter) BuildProvisionDiscoveryRequest(_ context.Context, reco
 		AttestationRef:    "provider-attestation://" + a.providerID + "/dev-faults/" + operation,
 		AttestationDigest: devFaultDigest("dev-faults-attestation\x00" + operation),
 		CollectedAt:       collectedAt, Candidates: []providercontrol.ProvisionCandidateGraph{},
+		EmptyReadProvesAbsence: true,
 	}, nil
 }
 

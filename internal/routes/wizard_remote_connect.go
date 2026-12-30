@@ -41,6 +41,10 @@ func NewRemoteServerConnector(resolver *tunnel.RegistryURLResolver, pairing trus
 		if resolver.AddressMissing(origin) {
 			return "", errRemoteConnectAddressMissing
 		}
+		binaryPins, err := VerifiedGuardBinaryPins(time.Now().UTC())
+		if err != nil {
+			return "", err
+		}
 		minted, err := trust.MintStackPairingTokenOnly(ctx, pairing, tenantID, ownerID, nil, trust.PairingTokenParams{Name: "Connect server"})
 		if err != nil {
 			return "", err
@@ -49,7 +53,7 @@ func NewRemoteServerConnector(resolver *tunnel.RegistryURLResolver, pairing trus
 			Timeout: remoteServerConnectTimeout, HostKeys: discovery.NewHostKeyStore(""), Workers: pairing.Workers,
 		})
 		if err := enroller.Enroll(ctx, tenantID, remoteguard.Request{
-			Credentials: credentials, ControlPlaneURL: origin, LANPin: resolver.LocalBridgePin(origin), PairingToken: minted.Token,
+			Credentials: credentials, ControlPlaneURL: origin, LANPin: resolver.LocalBridgePin(origin), BinaryPins: binaryPins, PairingToken: minted.Token,
 		}, nil); err != nil {
 			return "", err
 		}
@@ -102,7 +106,9 @@ func (h wizardRouteHandlers) connectRemoteServer(e *httpx.Event) error {
 	serverID, err := h.cfg.ConnectServer(e.Request.Context(), login.tenantID, ownerID, login.credentials)
 	if err != nil {
 		reason, message := "remote_connect_address_missing", err.Error()
-		if !errors.Is(err, errRemoteConnectAddressMissing) {
+		if errors.Is(err, ErrGuardReleasePinsUnavailable) {
+			reason, message = "guard_release_unavailable", "The signed Guard release is temporarily unavailable."
+		} else if !errors.Is(err, errRemoteConnectAddressMissing) {
 			reason, message, _ = remoteguard.ClassifyEnrollmentError(err)
 			if reason == remoteguard.ReasonHostKey {
 				// It names the file that keeps the old key.

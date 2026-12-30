@@ -259,7 +259,10 @@ func decodeFeed(body []byte) (*Feed, map[string]int, error) {
 	index := make(map[string]int, len(feed.Applications))
 	for i, application := range feed.Applications {
 		if key := imageKey(application.Image); key != "" {
-			if _, taken := index[key]; !taken {
+			if _, taken := index[key]; taken {
+				// Repository-only readers cannot distinguish these owners.
+				index[key] = ambiguousApplication
+			} else {
 				index[key] = i
 			}
 		}
@@ -277,13 +280,43 @@ func imageKey(reference string) string {
 	return image.Registry + "/" + image.Repo
 }
 
-// Application returns the feed entry watching the image's repository.
+const ambiguousApplication = -1
+
+// ForRuntime confines a verified snapshot to the image and runtime from
+// the installation's measured inspection. A later selection on the same
+// snapshot cannot switch to another application sharing the repository.
+func (s Status) ForRuntime(image, module string) (Status, bool) {
+	key := imageKey(image)
+	position, ok := s.index[key]
+	if !s.Verified || s.feed == nil || !ok || len(module) > 128 || !qualificationModuleID.MatchString(module) {
+		return Status{}, false
+	}
+	if position == ambiguousApplication {
+		for i := range s.feed.Applications {
+			app := &s.feed.Applications[i]
+			if app.CatalogModule != module || imageKey(app.Image) != key {
+				continue
+			}
+			if position != ambiguousApplication {
+				return Status{}, false
+			}
+			position = i
+		}
+	}
+	if position < 0 || position >= len(s.feed.Applications) || s.feed.Applications[position].CatalogModule != module {
+		return Status{}, false
+	}
+	s.index = map[string]int{key: position}
+	return s, true
+}
+
+// Application returns only an unambiguous owner of the image's repository.
 func (s Status) Application(image string) (*Application, bool) {
 	if !s.Verified || s.feed == nil {
 		return nil, false
 	}
 	position, ok := s.index[imageKey(image)]
-	if !ok {
+	if !ok || position < 0 || position >= len(s.feed.Applications) {
 		return nil, false
 	}
 	return &s.feed.Applications[position], true

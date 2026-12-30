@@ -118,8 +118,9 @@ const (
 	// outlives the acknowledgement of its command.
 	MinTombstoneAfterAck = time.Hour
 	// SettledCommandRetention is how long the control plane keeps a settled
-	// (completed or failed) command row after its authority expired, so a late
-	// identical report is acknowledged instead of mistaken for a new one.
+	// (completed or failed) command row after its authority expired, or after its
+	// settlement when that came later, so a late identical report is
+	// acknowledged instead of mistaken for a new one.
 	SettledCommandRetention = 24 * time.Hour
 	// ReofferAfter throttles re-offering a dispatched command that the Guard
 	// did not list as held in its journal.

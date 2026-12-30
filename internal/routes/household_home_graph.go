@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
@@ -39,14 +40,18 @@ const (
 // reconcile loop.
 type HomeGraphSyncer interface {
 	EnqueueHomeGraphSync(ctx context.Context, tenantID, ownerID, spaceID string) (string, error)
-	HasHomeGraphConnector(ctx context.Context, tenantID, ownerID string) bool
+	HasHomeGraphConnector(ctx context.Context, tenantID, ownerID, serviceID string) bool
 }
 
 type homeGraphBody struct {
-	OwnerSubject string                                 `json:"owner_subject"`
-	SpaceID      string                                 `json:"space_id"`
-	Graph        json.RawMessage                        `json:"graph"`
-	Restore      []stackkitcommand.HomeGraphRestoreItem `json:"restore"`
+	Installation   string                                 `json:"installation"`
+	AdoptionDigest string                                 `json:"adoption_digest"`
+	ServiceID      string                                 `json:"service_id"`
+	OwnerSubject   string                                 `json:"owner_subject"`
+	SpaceID        string                                 `json:"space_id"`
+	Graph          json.RawMessage                        `json:"graph"`
+	Restore        []stackkitcommand.HomeGraphRestoreItem `json:"restore"`
+	RemoveAreaRefs []string                               `json:"remove_area_refs"`
 }
 
 func (h householdHandlers) ownerTenant(e *httpx.Event, caller *servicecall.Caller, owner string) (string, bool) {
@@ -82,6 +87,20 @@ func (h householdHandlers) homeGraphPut(e *httpx.Event) error {
 			_ = householdSurface.deny(e, http.StatusBadRequest, "body_invalid", false, "Send a valid JSON body with the documented fields.")
 			return
 		}
+		target := controlplane.HomeGraphTarget{Installation: body.Installation, ServiceID: body.ServiceID, AdoptionDigest: body.AdoptionDigest}
+		// During a rolling upgrade a missing field is an old caller, never
+		// an instruction to bootstrap a home on the default connector.
+		if body.Installation == "" {
+			_ = householdSurface.deny(e, http.StatusBadRequest, "home_graph_target_invalid", false, "Send the installation or explicitly state unbound.")
+			return
+		}
+		if body.Installation == stackkitcommand.UnboundHomeGraph {
+			target.Installation = ""
+		}
+		if err = controlplane.ValidateHomeGraphTarget(target); err != nil {
+			_ = householdSurface.deny(e, http.StatusBadRequest, "home_graph_target_invalid", false, "Send both the installation and the service of the graph.")
+			return
+		}
 		body.OwnerSubject = strings.TrimSpace(body.OwnerSubject)
 		if len(body.Graph) > stackkitcommand.MaxHomeGraphDocumentBytes {
 			_ = householdSurface.deny(e, http.StatusRequestEntityTooLarge, "body_too_large", false, "Send a smaller request.")
@@ -99,18 +118,32 @@ func (h householdHandlers) homeGraphPut(e *httpx.Event) error {
 				"Send at most 256 restore items of kind floor, area or device with a known field.")
 			return
 		}
+		if err = stackkitcommand.ValidateHomeGraphRemoveAreaRefs(body.RemoveAreaRefs); err != nil {
+			_ = householdSurface.deny(e, http.StatusBadRequest, "home_graph_remove_areas_invalid", false,
+				"Send at most 256 distinct removal references from the current report.")
+			return
+		}
 		tenantID, ok := h.ownerTenant(e, caller, body.OwnerSubject)
 		if !ok {
 			return
 		}
+		removeAreaRefs, _ := json.Marshal(body.RemoveAreaRefs)
 		restore, _ := json.Marshal(body.Restore)
 		ctx := e.Request.Context()
-		stored, outcome, err := h.graphs.PutHomeGraph(ctx, tenantID, body.OwnerSubject, header.SpaceID, body.Graph, header.Revision, restore)
+		stored, outcome, err := h.graphs.PutHomeGraph(ctx, tenantID, body.OwnerSubject, header.SpaceID, body.Graph, header.Revision, restore, removeAreaRefs, target)
+		if errors.Is(err, controlplane.ErrConflict) {
+			_ = householdSurface.deny(e, http.StatusConflict, "home_graph_target_changed", false, "Read the current installation and revision before choosing another action.")
+			return
+		}
 		if err != nil {
 			h.writeError(e, err)
 			return
 		}
 		if outcome == controlplane.HomeGraphPutStale {
+			if target != stored.Target() {
+				_ = householdSurface.deny(e, http.StatusConflict, "home_graph_target_changed", false, "Read the current installation and revision before choosing another action.")
+				return
+			}
 			// An older revision never replaces the stored graph.
 			// The answer is the contract's "accepted" with the stored revision.
 			_ = e.JSON(http.StatusAccepted, map[string]any{"status": "accepted", "revision": stored.GraphRevision})
@@ -119,7 +152,7 @@ func (h householdHandlers) homeGraphPut(e *httpx.Event) error {
 		if outcome == controlplane.HomeGraphPutUnchanged {
 			// The same revision again (Cloud may push it twice): nothing new,
 			// nothing enqueued, and the same answer as the first call.
-			if h.sync != nil && !h.sync.HasHomeGraphConnector(ctx, tenantID, body.OwnerSubject) {
+			if h.sync != nil && !h.sync.HasHomeGraphConnector(ctx, tenantID, body.OwnerSubject, stored.ServiceID) {
 				_ = e.JSON(http.StatusOK, map[string]any{"status": "none"})
 				return
 			}
@@ -171,9 +204,10 @@ func (h householdHandlers) homeGraphGet(e *httpx.Event) error {
 			h.writeError(e, err)
 			return
 		}
-		if h.sync != nil && !h.sync.HasHomeGraphConnector(ctx, tenantID, owner) {
+		if h.sync != nil && !h.sync.HasHomeGraphConnector(ctx, tenantID, owner, state.ServiceID) {
 			none := homeGraphStatusNone()
 			none["graph_revision"] = state.GraphRevision
+			reportHomeGraphTarget(none, state)
 			_ = e.JSON(http.StatusOK, none)
 			return
 		}
@@ -188,14 +222,28 @@ func homeGraphStatusNone() map[string]any {
 	}
 }
 
+// The stored destination is useful for diagnosing an offline or failed
+// projection. It is never proof of which installation actually answered.
+func reportHomeGraphTarget(out map[string]any, state *controlplane.HomeGraphState) {
+	if state.Installation != "" && state.ServiceID != "" {
+		target := map[string]string{"installation": state.Installation, "service_id": state.ServiceID}
+		if state.AdoptionDigest != "" {
+			target["adoption_digest"] = state.AdoptionDigest
+		}
+		out["stored_target"] = target
+	}
+}
+
 // homeGraphStatusWire is the exact C2 GET shape. Drift, inventory, operations
 // and the leading system come from the stored, validated node result.
 func homeGraphStatusWire(state *controlplane.HomeGraphState) map[string]any {
 	out := homeGraphStatusNone()
+	reportHomeGraphTarget(out, state)
 	status := state.Status
-	var restore []json.RawMessage
+	var restore, removeAreaRefs []json.RawMessage
 	_ = json.Unmarshal(state.Restore, &restore)
-	if status == controlplane.HomeGraphStatusSynced && (state.GraphRevision > state.SyncedRevision || len(restore) > 0) {
+	_ = json.Unmarshal(state.RemoveAreaRefs, &removeAreaRefs)
+	if status == controlplane.HomeGraphStatusSynced && (state.GraphRevision > state.SyncedRevision || len(restore) > 0 || len(removeAreaRefs) > 0) {
 		status = controlplane.HomeGraphStatusPending
 	}
 	out["status"], out["graph_revision"] = status, state.GraphRevision
@@ -208,14 +256,42 @@ func homeGraphStatusWire(state *controlplane.HomeGraphState) map[string]any {
 	if state.ErrorCode != "" {
 		out["error_code"] = state.ErrorCode
 	}
-	if header, err := stackkitcommand.DecodeHomeGraphDocument(state.Graph); err == nil {
+	header, headerErr := stackkitcommand.DecodeHomeGraphDocument(state.Graph)
+	if headerErr == nil {
 		out["leading_system"] = header.LeadingSystem
 	}
-	if len(state.Result) != 0 {
-		var result stackkitcommand.HomeGraphSyncResult
-		if json.Unmarshal(state.Result, &result) == nil && result.Validate() == nil {
-			out["leading_system"], out["operations"] = result.LeadingSystem, result.Operations
-			out["drift"], out["inventory"], out["graph"] = result.Drift, result.Inventory, result.Graph
+	// A stale result cannot authorize projection, restore or deletion. Keep
+	// the last successful time, but no old graph, drift, inventory or counts.
+	if status != controlplane.HomeGraphStatusSynced || headerErr != nil {
+		return out
+	}
+	var result stackkitcommand.HomeGraphSyncResult
+	decodeErr := json.Unmarshal(state.Result, &result)
+	// A stored report from before the cutover still proves ordinary
+	// projection. Its list of bare area ids grants no removal choices.
+	for _, offer := range result.UnusedAreas {
+		if offer.RemovalRef == "" {
+			result.UnusedAreas = nil
+			break
+		}
+	}
+	if decodeErr != nil || result.Validate() != nil ||
+		result.Revision != state.GraphRevision || result.Revision != state.SyncedRevision ||
+		header.Revision != state.GraphRevision || header.SpaceID != state.SpaceID ||
+		result.LeadingSystem != header.LeadingSystem || result.Inventory.Installation == "" ||
+		state.SyncedServiceID == "" || (state.ServiceID != "" && (state.SyncedServiceID != state.ServiceID ||
+		string(result.Inventory.Installation) != state.Installation)) {
+		out["status"], out["error_code"] = controlplane.HomeGraphStatusFailed, "home_graph_installation_unproven"
+		return out
+	}
+	out["service_id"], out["operations"], out["inventory"] = state.SyncedServiceID, result.Operations, result.Inventory
+	if state.Installation != "" {
+		out["drift"], out["graph"] = result.Drift, result.Graph
+		if len(result.UnusedAreas) > 0 && header.LeadingSystem == "kombify" && state.RecentAreaReport(result.SyncedAt, time.Now()) {
+			out["unused_areas"] = result.UnusedAreas
+		}
+		if result.AreaRemoval != nil {
+			out["area_removal"] = result.AreaRemoval
 		}
 	}
 	return out

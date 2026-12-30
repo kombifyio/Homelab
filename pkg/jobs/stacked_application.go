@@ -23,11 +23,14 @@ const (
 	stackKitRecordKey           = "stackkit"
 )
 
-// StackedApplication is one stacked own application of a server and the
-// integrations its owner currently chose.
+// StackedApplication is one own application of a server, adopted with Stack it
+// or created, and the integrations its owner currently chose.
 type StackedApplication struct {
-	Name         string
-	Project      string
+	Name    string
+	Project string
+	// Created marks an application without a Stack it record: it was made from
+	// a document and never was another container.
+	Created      bool
 	Security     bool
 	Monitoring   bool
 	SourceImage  string
@@ -69,6 +72,19 @@ func OwnApplicationNodeRef(stack *controlplane.Stack) (string, bool) {
 	return nodeRef, found == 1
 }
 
+// RunsOwnApplications reports whether the server that owns specNodeRef is the
+// node of its stack that runs own applications, and names that node. The one
+// server of a one-node kit is it whatever it is called; a server of a
+// multi-node kit must be bound to it.
+func RunsOwnApplications(stack *controlplane.Stack, specNodeRef string) (string, bool) {
+	nodeRef, ok := OwnApplicationNodeRef(stack)
+	if !ok {
+		return "", false
+	}
+	owned, err := StackKitNodeRefForAgent(NormalizeStackKitRef(stackKitOfStack(stack)), specNodeRef)
+	return nodeRef, err == nil && owned == nodeRef
+}
+
 func stackKitOfStack(stack *controlplane.Stack) string {
 	if stack == nil {
 		return ""
@@ -100,21 +116,29 @@ func stripKitVersion(kit string) string {
 	return kit
 }
 
-// ResolveStackedApplications returns, keyed by Compose project, the stacked
-// own applications of one server: the newest Stack it record of each name on
-// that server whose adoption stands (stacked or released). The node's newest
-// signed status for exactly that project takes precedence: removed means not
-// stacked, and its integration options and source image replace the
-// record's. Several rows can carry one project (the services of a project, a
-// retained row before a recreate) and several original rows one name; the
-// choice never depends on row order (see newerStatus and newerAdoption).
+// ResolveStackedApplications returns, keyed by Compose project, the own
+// applications of one server: the newest Stack it record of each name on
+// that server whose adoption stands (stacked or released), and every
+// application without such a record that the node's signed status names as
+// created and not removed. The node's newest signed status for exactly that
+// project takes precedence: removed means not stacked, and its integration
+// options and source image replace the record's. Several rows can carry one
+// project (the services of a project, a retained row before a recreate) and
+// several original rows one name; the choice never depends on row order (see
+// newerStatus and newerAdoption).
 func ResolveStackedApplications(rows []controlplane.ServiceRuntime, serverID, nodeRef string) map[string]StackedApplication {
 	out := map[string]StackedApplication{}
 	if serverID == "" || nodeRef == "" {
 		return out
 	}
 	statuses := ownApplicationStatuses(rows, serverID, nodeRef)
-	for project, record := range newestAdoptions(rows, serverID, nodeRef) {
+	adoptions := newestAdoptions(rows, serverID, nodeRef)
+	for project, status := range statuses {
+		if app, created := createdApplication(project, status, adoptions); created {
+			out[project] = app
+		}
+	}
+	for project, record := range adoptions {
 		if record.State != adoptionStateStacked && record.State != adoptionStateReleased {
 			continue
 		}
@@ -133,6 +157,9 @@ func ResolveStackedApplications(rows []controlplane.ServiceRuntime, serverID, no
 			if status.SourceImage != "" {
 				app.SourceImage = status.SourceImage
 			}
+			if len(status.SourceImages) != 0 {
+				app.SourceImages = status.SourceImages
+			}
 		}
 		if options != nil {
 			app.Security, app.Monitoring = options.SecurityObservability, options.MonitoringIntegration
@@ -140,6 +167,26 @@ func ResolveStackedApplications(rows []controlplane.ServiceRuntime, serverID, no
 		out[project] = app
 	}
 	return out
+}
+
+// createdApplication is the application a signed status speaks for when no
+// Stack it record does: there is none, or the one of that name was given back
+// before the status was signed. A status that states no choices or names a
+// removed application gives none.
+func createdApplication(project string, status OwnApplicationStatus, adoptions map[string]OwnApplicationAdoption) (StackedApplication, bool) {
+	record, adopted := adoptions[project]
+	if status.State == "" || status.State == ownApplicationStateRemoved || status.IntegrationOptions == nil ||
+		(adopted && (adoptionStands(record) || !status.At.After(record.ProjectedAt))) {
+		return StackedApplication{}, false
+	}
+	app := StackedApplication{
+		Name: status.Name, Project: project, Created: true, SourceImage: status.SourceImage, SourceImages: status.SourceImages,
+		Security: status.IntegrationOptions.SecurityObservability, Monitoring: status.IntegrationOptions.MonitoringIntegration,
+	}
+	if app.SourceImage == "" {
+		app.SourceImage = status.Image
+	}
+	return app, true
 }
 
 type candidate[T any] struct {

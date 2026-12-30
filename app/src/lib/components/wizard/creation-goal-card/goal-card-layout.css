@@ -1,0 +1,401 @@
+/* Shared layout and responsive container rules for CreationGoalCard, anchored on
+   .goal-card[data-card-id] (0,2,0) to match prior Svelte-scoped specificity. */
+.goal-card[data-card-id] {
+  container: goal-card / inline-size;
+  position: relative;
+  min-width: 0;
+}
+.goal-card[data-card-id] .kf-uc-enhanced {
+  height: auto;
+  overflow: visible;
+}
+.goal-card[data-card-id] .kf-uc-enhanced-visual {
+  grid-area: 1 / 1 / 3 / 2;
+  min-height: var(--goal-art-height);
+  border: 0;
+  border-radius: 9px;
+  overflow: hidden;
+}
+.goal-card[data-card-id] .kf-uc-enhanced-selection {
+  display: none;
+}
+.goal-card[data-card-id] .kf-uc-enhanced-copy { display: contents; }
+.goal-card[data-card-id] .kf-uc-enhanced-desc { display: none; }
+.goal-card[data-card-id] .goal-art img { object-position: center 45%; }
+/* A painting the shared art lacks (use-case-art.ts) lies behind its glyph,
+   shaded like the shared art so the title stays readable. */
+.goal-card[data-local-art] .goal-art {
+  background:
+    linear-gradient(
+      to bottom,
+      transparent 35%,
+      rgb(8 12 19 / 45%) 68%,
+      rgb(8 12 19 / 92%)
+    ),
+    var(--local-art) center 45% / cover no-repeat;
+}
+.goal-card[data-local-art] .goal-art > svg {
+  visibility: hidden;
+}
+.goal-card[data-card-id] .maturity-chip {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--warning, #d97706) 18%, transparent);
+  border: 1px solid color-mix(in oklab, var(--warning, #d97706) 45%, transparent);
+}
+.goal-card[data-card-id] .maturity-chip[data-maturity="experimental"],
+.goal-card[data-card-id] .maturity-chip[data-maturity="deprecated"] {
+  background: color-mix(in oklab, var(--destructive, #dc2626) 14%, transparent);
+  border-color: color-mix(in oklab, var(--destructive, #dc2626) 40%, transparent);
+}
+.goal-card[data-card-id] .eyebrow {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted-foreground);
+  margin: 0 0 6px;
+}
+.goal-card[data-card-id] .goal-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.goal-card[data-card-id] .goal-details > .detail-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.goal-card[data-card-id] .goal-details .goal-level-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  width: 100%;
+  gap: 8px;
+}
+@container goal-card (min-width: 31rem) {
+  .goal-card[data-card-id] .goal-details .goal-level-choice {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+.goal-card[data-card-id] .goal-details .goal-level {
+  border-top: 1px solid var(--border);
+  --kx-settings-label-width: 9.5rem;
+  padding-block: 10px 0;
+  margin-top: 0;
+}
+.goal-card[data-card-id] .goal-details > .detail-tip {
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.goal-card[data-card-id] .goal-details > .detail-tip strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+.goal-card[data-card-id] .detail-tip svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--primary);
+}
+/* Let both the short summary and the editor use the same artwork band.
+   The title and actions have their own rows on it, including when wrapped. */
+.goal-card[data-card-id].guided .kf-uc-enhanced {
+  /* Empty rows must not reserve two extra gaps below the last action. */
+  --goal-art-height: clamp(88px, min(15cqi, 13dvh), 128px);
+  --card-inset: clamp(12px, min(2cqi, 2dvh), 18px);
+  --setup-space: clamp(10px, 1.5dvh, 16px);
+  display: grid;
+  padding: var(--card-inset);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "tools" "name" "controls" "details" "advanced" "actions";
+  grid-template-rows: auto;
+  gap: 0;
+  text-align: start;
+}
+@media (min-height: 800px) {
+  @container goal-card (min-width: 560px) {
+    .goal-card[data-card-id].guided .kf-uc-enhanced {
+      --goal-art-height: clamp(110px, min(21cqi, 43dvh - 232px), 188px);
+    }
+  }
+}
+@container goal-card (max-width: 480px) {
+  .goal-card[data-card-id].guided .kf-uc-enhanced {
+    --goal-art-height: 80px;
+    --setup-space: 10px;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-foot {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-spacer {
+    display: none;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-foot .kf-uc-setup-link {
+    flex: 1 1 min-content;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-btn[data-tone="primary"] {
+    margin-inline-start: auto;
+  }
+}
+.goal-card[data-card-id].guided .kf-fx {
+  overflow: clip;
+}
+.goal-card[data-card-id].guided .kf-uc-enhanced-controls,
+.goal-card[data-card-id].guided .kf-uc-enhanced-main,
+.goal-card[data-card-id].guided .kf-uc-enhanced-details {
+  display: contents;
+}
+.goal-card[data-card-id].guided .kf-uc-enhanced-visual {
+  height: 100%;
+}
+.goal-card[data-card-id].guided .kf-uc-enhanced-name {
+  grid-area: name;
+  align-self: end;
+  position: relative;
+  z-index: 1;
+  padding: 6px 12px 9px;
+  font-size: clamp(20px, 4.2cqi, 30px);
+  line-height: 1.15;
+  color: white;
+  text-shadow: 0 1px 3px #000;
+  -webkit-text-stroke: 0.6px #000;
+  paint-order: stroke fill;
+  overflow-wrap: anywhere;
+}
+.goal-card[data-card-id] .goal-toolbar {
+  grid-area: tools;
+  position: relative;
+  z-index: 2;
+  padding: 8px 8px 0;
+  display: flex;
+  align-self: start;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.goal-card[data-card-id] .tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-inline-start: auto;
+  gap: 6px;
+}
+.goal-card[data-card-id] .tools :is(button, a),
+.goal-card[data-card-id] .goal-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 13px;
+  min-height: 38px;
+  line-height: 1.3;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: var(--radius-control, 10px);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.goal-card[data-card-id] .tools :is(button, a) {
+  padding: 6px;
+  min-inline-size: 34px;
+  min-height: 34px;
+  color: white;
+  background: rgb(15 22 32 / 76%);
+  border-radius: 99px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 40%);
+  backdrop-filter: blur(8px);
+}
+.goal-card[data-card-id] .tools button.use-default {
+  padding-inline: 12px;
+  color: var(--foreground);
+  background: var(--card);
+  font-size: 0.8125rem;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 22%);
+}
+.goal-card[data-card-id] .tools :is(button, a):hover {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+.goal-card[data-card-id] .goal-actions {
+  grid-area: actions;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 10px;
+  margin-block-start: var(--setup-space);
+}
+.goal-card[data-card-id] .goal-actions .confirmed {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--foreground);
+  margin-inline-end: auto;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.goal-card[data-card-id] .goal-actions .confirmed svg {
+  color: color-mix(in oklab, var(--success) 70%, var(--foreground));
+}
+.goal-card[data-card-id] :is(.goal-actions, .tools) svg {
+  flex-shrink: 0;
+}
+.goal-card[data-card-id] :is(.goal-actions, .tools) :focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--card);
+}
+@media (pointer: coarse) {
+  .goal-card[data-card-id] .tools :is(button, a),
+  .goal-card[data-card-id] .goal-actions button {
+    min-height: 44px;
+    min-inline-size: 44px;
+  }
+}
+@container goal-card (min-width: 17rem) and (max-width: 27rem) {
+  .goal-card[data-card-id].compact .goal-actions:has(button + button) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+  .goal-card[data-card-id].compact .goal-actions .confirmed {
+    grid-column: 1 / -1;
+  }
+  .goal-card[data-card-id].compact .goal-actions button {
+    gap: 5px;
+    padding-inline: 5px;
+    text-align: center;
+    hyphens: auto;
+  }
+  .goal-card[data-card-id].compact .goal-actions button svg:last-child:not(:first-child) {
+    display: none;
+  }
+}
+.goal-card[data-card-id].guided .goal-apps {
+  grid-area: controls;
+  min-width: 0;
+}
+.goal-card[data-card-id].guided .goal-apps,
+.goal-card[data-card-id].guided .detail-content,
+.goal-card[data-card-id].guided .advanced-settings {
+  margin-block-start: var(--setup-space);
+}
+.goal-card[data-card-id].guided .detail-content {
+  grid-area: details;
+  border-top: 0;
+}
+.goal-card[data-card-id].guided .goal-details,
+.goal-card[data-card-id].guided .kf-uc-setup {
+  gap: var(--setup-space);
+}
+.goal-card[data-card-id].guided .kf-uc-enhanced-foot {
+  display: none;
+}
+.goal-card[data-card-id].guided .maturity-chip {
+  background: color-mix(in oklab, var(--warning, #d97706) 30%, var(--card));
+}
+.goal-card[data-card-id].guided .kf-uc-setup-question .kf-uc-setup-step {
+  display: none;
+}
+.goal-card[data-card-id].guided .kf-uc-setup-row {
+  padding-block: clamp(7px, 1.4cqi, 10px);
+}
+/* The selected tab already says Review and every row has its own Change
+   button. Keep the hint for assistive technology on shorter screens.
+   The rows, alerts and translated titles still grow with their content. */
+@media (max-height: 60rem) {
+  .goal-card[data-card-id].guided .kf-uc-setup-review > .kf-uc-setup-step,
+  .goal-card[data-card-id].guided .kf-uc-setup-review > .kf-uc-setup-help {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-review dl {
+    margin-block-start: 0;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-row {
+    padding-block: 5px;
+  }
+  .goal-card[data-card-id].guided .kf-uc-setup-note {
+    margin-block-start: 5px;
+  }
+}
+@media (max-height: 52rem) {
+  @container goal-card (min-width: 30rem) {
+    .goal-card[data-card-id].guided .kf-uc-enhanced {
+      --card-inset: 12px;
+      --goal-art-height: clamp(76px, 20dvh - 80px, 86px);
+      --setup-space: 8px;
+    }
+    .goal-card[data-card-id].guided .kf-uc-enhanced-name {
+      padding-block: 3px 6px;
+    }
+    .goal-card[data-card-id].guided .goal-details .goal-level {
+      padding-block-start: 6px;
+    }
+  }
+}
+@media (max-height: 46rem) {
+  @container goal-card (max-width: 22rem) {
+    .goal-card[data-card-id].compact .kf-uc-enhanced {
+      --card-inset: 10px;
+      --goal-art-height: 72px;
+      --setup-space: 6px;
+    }
+    .goal-card[data-card-id].compact .goal-toolbar {
+      padding: 4px 4px 0;
+    }
+    .goal-card[data-card-id].compact .kf-uc-enhanced-name {
+      padding: 2px 9px 5px;
+    }
+    .goal-card[data-card-id].compact .goal-actions {
+      gap: 6px;
+    }
+  }
+}
+/* The open result gets the question's space. Keep the current question
+   mounted and any blocking corrections or depth warnings visible. */
+.goal-card[data-card-id].guided
+  .goal-details:has(> .setup-guidance):has(> .outcome:not(.alert) details[open])
+  > :is(.setup-guidance, .goal-templates, .depth:not([open])) {
+  display: none;
+}
+/* The starter picker temporarily takes the question's place. Preserve
+   the mounted guide, its current question and all the stored answers. */
+.goal-card[data-card-id].guided .goal-details:has(.goal-templates details[open])
+  :is(.setup-guidance, .depth) {
+  display: none;
+}
+@container goal-card (max-width: 640px) {
+  /* The lock explains why an app cannot be picked. Keep it next to
+     those buttons when the list opens, including the keyboard path. */
+  .goal-card[data-card-id="files"] .summary-switch:not(.expanded) ~ .choice-lock {
+    display: none;
+  }
+}
+.goal-card[data-card-id].guided .detail-content,
+.goal-card[data-card-id].guided .goal-details {
+  display: grid;
+  overflow: visible;
+  padding-block: 0;
+}
+/* The settings drawer replaces the body while open. */
+.goal-card[data-card-id].advanced-open .goal-apps,
+.goal-card[data-card-id].advanced-open .detail-content {
+  display: none;
+}
+.goal-card[data-card-id].advanced-open .kf-uc-adv {
+  height: auto;
+}
+.goal-card[data-card-id].advanced-open .kf-uc-adv-tabs {
+  flex: none;
+  overflow: visible;
+}

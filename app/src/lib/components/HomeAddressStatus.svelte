@@ -9,6 +9,7 @@
   import { onMount } from "svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import HomeNamesStep from "#lib/components/HomeNamesStep.svelte";
+  import { layoutErrorReasonCode } from "#lib/api/layout.js";
   import { listCanonicalServers, type CanonicalServer } from "#lib/api/registry.js";
   import {
     getHomeAddress,
@@ -35,6 +36,8 @@
   let answer = $state<HomeAddress>();
   let opening = $state(false);
   let silent = $state(false);
+  // The program on the server is too old for this step; it updates itself.
+  let outdated = $state(false);
   let home = $state.raw<HomeNames>();
   let copied = $state(false);
 
@@ -44,6 +47,7 @@
 
   const url = $derived(answer?.address ? `https://base.${answer.address}/device/` : "");
   const reason = $derived.by(() => {
+    if (outdated) return tr("wizard.create.homeAddress.support.update_required");
     if (silent) return tr("creation.address.reason.silent");
     switch (answer?.reason_code) {
       case "sign_in_not_ready":
@@ -218,6 +222,7 @@
     pollDelayMs = 10_000;
     opening = true;
     silent = false;
+    outdated = false;
     try {
       const next = await openHomeAddress(serverId);
       if (left || mine !== generation) return;
@@ -225,9 +230,10 @@
       readFailed = false;
       answer = next;
       settle();
-    } catch {
+    } catch (cause) {
       if (left || mine !== generation) return;
-      silent = true;
+      outdated = layoutErrorReasonCode(cause) === "update_required";
+      silent = !outdated;
     } finally {
       if (!left) {
         opening = false;

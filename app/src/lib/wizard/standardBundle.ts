@@ -28,7 +28,25 @@ export const CANONICAL_USE_CASE_GOALS = [
 ] as const;
 
 export type CanonicalUseCaseGoalKey = (typeof CANONICAL_USE_CASE_GOALS)[number];
-export type GoalConfigKey = CanonicalUseCaseGoalKey | "everything";
+
+/**
+ * Planned use cases (StackKits catalog `planned`): a person can choose them as
+ * an intent, but nothing installs them. They are never canonical goals, so no
+ * run, recommendation or context payload carries them.
+ */
+export const PLANNED_USE_CASE_GOALS = ["property"] as const;
+export type PlannedUseCaseGoalKey = (typeof PLANNED_USE_CASE_GOALS)[number];
+
+export function isPlannedUseCaseGoal(
+  goal: string,
+): goal is PlannedUseCaseGoalKey {
+  return (PLANNED_USE_CASE_GOALS as readonly string[]).includes(goal);
+}
+
+export type GoalConfigKey =
+  | CanonicalUseCaseGoalKey
+  | PlannedUseCaseGoalKey
+  | "everything";
 export type GoalSurface = "primary" | "advanced";
 
 export const PRIMARY_USE_CASE_GOALS = [
@@ -267,6 +285,7 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
       mail: false,
       game: false,
       marketplace: false,
+      property: false,
       everything: false,
     },
     services: {
@@ -488,6 +507,17 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
         helpKey: "wizard.goals.marketplace.help",
         tipKey: "wizard.goals.marketplace.tip",
         testId: "easy-feature-marketplace",
+      },
+      {
+        // Planned: chosen as an intent, never installed (see
+        // PLANNED_USE_CASE_GOALS).
+        key: "property",
+        configKey: "property",
+        surface: "advanced",
+        titleKey: "wizard.goals.property.title",
+        descriptionKey: "wizard.goals.property.description",
+        helpKey: "wizard.goals.property.help",
+        testId: "easy-feature-property",
       },
     ],
     // The standard first, the local-only alternative second.

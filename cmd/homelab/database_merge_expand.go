@@ -39,22 +39,18 @@ func runDatabaseMergeExpand(ctx context.Context) error {
 	if err != nil || !pinned || identity.DatabaseName != "kombify_runtime" || identity.SystemIdentifier == "" {
 		return errDatabaseDeliveryAdmission
 	}
-	host, err := db.DeliveryForwardDatabaseHost()
+	host, provider, err := db.DeliveryForwardTarget()
 	if err != nil {
 		return err
 	}
-	providers := map[string]string{
-		"kombify-prd-pg-runtime-52af3c33.pgz4r1vc79kp5qv1ezdb68ahqx.c0.eu-central-1.aws.pg.clickhouse.cloud": "clickhouse-postgres:b6140b1d-3833-455a-b515-729055d3140d:f9301db0-e99d-8ad0-bec2-efb56642a37e:migrations",
-		"kombify-prd-pg-core-c42ec78c.pgdszt7an6ee5h1w660thxd8hb.c0.eu-central-1.aws.pg.clickhouse.cloud":    "clickhouse-postgres:b6140b1d-3833-455a-b515-729055d3140d:6e7fa3aa-a673-8ad0-8878-630351eb5115:migrations",
-	}
-	if providers[host] == "" || providers[host] != authorityProof.ProviderResource {
+	if provider != authorityProof.ProviderResource {
 		return errDatabaseDeliveryAdmission
 	}
 	dsn, err := url.Parse(os.Getenv(db.EnvMigrationDatabaseURL))
 	if err != nil || dsn.User == nil || dsn.User.Username() != "kombify_runtime_user" ||
 		dsn.Hostname() != host || dsn.Path != "/"+identity.DatabaseName ||
 		(dsn.Scheme != "postgres" && dsn.Scheme != "postgresql") || dsn.Fragment != "" ||
-		(dsn.Port() != "" && dsn.Port() != "5432") || dsn.Query().Get("sslmode") != "verify-full" || dsn.Query().Get("sslrootcert") == "" {
+		!verifiedDatabaseTransport(dsn) {
 		return errDatabaseDeliveryAdmission
 	}
 	if password, ok := dsn.User.Password(); !ok || password == "" {

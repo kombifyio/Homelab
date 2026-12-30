@@ -133,7 +133,7 @@ type Invitation struct {
 // IdentityRuntime runs the owner-approved StackKit identity operations on a
 // node. The owner approved them by sending the invitation or the removal.
 type IdentityRuntime interface {
-	Invite(ctx context.Context, target Target, username, email, displayName string, apps AppGrant) (Invitation, error)
+	Invite(ctx context.Context, target Target, username, email, displayName string, apps AppGrant, approveExpiredReissue bool) (Invitation, error)
 	Remove(ctx context.Context, target Target, username string) error
 	UpdateApps(ctx context.Context, target Target, username string, apps AppGrant) error
 }
@@ -166,6 +166,9 @@ type IdentityProjection struct {
 	Key, Action, Username, Email, DisplayName string
 	Revision                                  uint64
 	Apps                                      AppGrant
+	ApproveExpiredReissue                     bool
+	// PasskeyReset names the reset of a member who lost their phone.
+	PasskeyReset string
 }
 
 // Homelabs reads the owner's homelab.
@@ -231,8 +234,11 @@ type ProjectionRequest struct {
 	Member       Member
 	Action       string
 	// Apps are the node app ids of add and update_apps (see AppGrant).
-	Apps     AppGrant
-	Revision uint64
+	Apps                  AppGrant
+	Revision              uint64
+	ApproveExpiredReissue bool
+	// PasskeyReset names the reset of a member who lost their phone (add only).
+	PasskeyReset string
 }
 
 // ProjectionResult is the outcome of a projection.
@@ -254,6 +260,9 @@ var (
 // Project applies one projection. An owner without a homelab is not an error:
 // there is nothing to project.
 func (s *Service) Project(ctx context.Context, req ProjectionRequest) (ProjectionResult, error) {
+	if (req.ApproveExpiredReissue || req.PasskeyReset != "") && req.Action != ActionAdd {
+		return ProjectionResult{}, ErrMemberInvalid
+	}
 	owner := strings.TrimSpace(req.OwnerSubject)
 	subject := strings.TrimSpace(req.Member.Subject)
 	if owner == "" || subject == "" {
@@ -279,7 +288,7 @@ func (s *Service) Project(ctx context.Context, req ProjectionRequest) (Projectio
 	}
 	switch req.Action {
 	case ActionAdd:
-		return s.add(ctx, tenantID, owner, req.Member, req.Apps)
+		return s.add(ctx, tenantID, owner, req.Member, req.Apps, req.ApproveExpiredReissue)
 	case ActionUpdateApps:
 		return s.updateApps(ctx, tenantID, owner, subject, req.Apps)
 	case ActionRemove:
@@ -289,7 +298,7 @@ func (s *Service) Project(ctx context.Context, req ProjectionRequest) (Projectio
 	}
 }
 
-func (s *Service) add(ctx context.Context, tenantID, owner string, member Member, apps AppGrant) (ProjectionResult, error) {
+func (s *Service) add(ctx context.Context, tenantID, owner string, member Member, apps AppGrant, approveExpiredReissue bool) (ProjectionResult, error) {
 	member.Subject, member.Email, member.DisplayName = strings.TrimSpace(member.Subject), strings.TrimSpace(member.Email), strings.TrimSpace(member.DisplayName)
 	if member.Email == "" || !strings.Contains(member.Email, "@") || len(member.Email) > 254 ||
 		strings.ContainsAny(member.Email, "\r\n") || len(member.DisplayName) > 128 || strings.ContainsAny(member.DisplayName, "\r\n") {
@@ -325,7 +334,7 @@ func (s *Service) add(ctx context.Context, tenantID, owner string, member Member
 	for _, stack := range stacks {
 		username := s.usernameFor(existing, stack.ID, member)
 		target := Target{TenantID: tenantID, OwnerID: owner, StackID: stack.ID}
-		invitation, inviteErr := s.Identity.Invite(ctx, target, username, member.Email, member.DisplayName, apps)
+		invitation, inviteErr := s.Identity.Invite(ctx, target, username, member.Email, member.DisplayName, apps, approveExpiredReissue)
 		if inviteErr != nil {
 			lastErr = inviteErr
 			continue

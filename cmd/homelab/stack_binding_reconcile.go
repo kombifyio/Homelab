@@ -12,7 +12,7 @@ import (
 const deletedStackBindingReconciliationLock = "homelab/deleted-stack-binding-reconciliation"
 
 // Each pass visits at most 32 tenants and repairs at most 25 deleted stacks
-// per tenant. The existing secret-free registry directory supplies tenant IDs;
+// per tenant. The existing secret-free stack directory supplies tenant IDs;
 // all binding reads and writes run under each tenant's RLS context. lock keeps
 // one replica reconciling at a time during a rolling deploy; a pass skipped for
 // another replica restarts the tenant cursor, and a nil lock runs unlocked.
@@ -42,7 +42,7 @@ func runDeletedStackBindingReconciliation(ctx context.Context, store *controlpla
 func reconcileDeletedStackBindingPage(ctx context.Context, store *controlplane.PostgresStore, after string, log *logger.Logger) string {
 	passCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	tenants, err := store.ListServerProjectionTenants(passCtx, after, 32)
+	tenants, err := store.ListStackTenants(passCtx, after, 32)
 	if err != nil {
 		log.Warn("deleted_stack_binding_reconciliation_failed", "error", err)
 		return after

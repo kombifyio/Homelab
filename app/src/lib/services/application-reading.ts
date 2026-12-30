@@ -18,7 +18,7 @@ export interface ApplicationReading {
   state: ApplicationState;
 }
 
-function componentState(component: CanonicalService): ApplicationState {
+export function componentState(component: CanonicalService): ApplicationState {
   const measured = [component.health?.state, component.observed_state].map(
     (value) => (value ?? "").trim().toLowerCase(),
   );

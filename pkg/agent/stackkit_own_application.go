@@ -82,9 +82,42 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 	return nil, nil, err
 }
 
+// writeOwnApplicationFiles writes what one own-application command hands to
+// StackKits as a file: the capability of an execution, and the desired document
+// and the resolved images of a creation. The caller removes the listed files
+// after the command.
+func writeOwnApplicationFiles(workDir string, command *agentpb.StackKitCommand) (stackkitcommand.OwnApplicationFiles, []string, error) {
+	var out stackkitcommand.OwnApplicationFiles
+	capability, files, err := writeCommandCapability(workDir, command)
+	if err != nil {
+		return out, nil, err
+	}
+	out.Capability = capability
+	for _, input := range []struct {
+		pattern string
+		data    []byte
+		into    *string
+	}{
+		{".homelab-own-application-*.json", command.OwnApplicationDocumentJson, &out.Document},
+		{".homelab-own-application-images-*.json", command.OwnApplicationResolvedImagesJson, &out.ResolvedImages},
+	} {
+		if len(input.data) == 0 {
+			continue
+		}
+		path, err := writeStackKitPrivateFile(workDir, input.pattern, input.data)
+		if err != nil {
+			removeStackKitTempFiles(files)
+			return out, nil, fmt.Errorf("write own application input: %w", err)
+		}
+		files = append(files, path)
+		*input.into = relativeStackKitPath(workDir, path)
+	}
+	return out, files, nil
+}
+
 // stackKitOwnApplicationArgs renders one own-application operation from the
-// pinned release catalog: the required argv, the capability file of an
-// execution and, for a tag update the review admitted, --allow-major.
+// pinned release catalog: the required argv, the files its inputs travel in
+// and, for a tag update the review admitted, --allow-major.
 func stackKitOwnApplicationArgs(release stackkitrelease.Release, workDir string, command *agentpb.StackKitCommand) ([]string, []string, error) {
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, nil, err
@@ -113,7 +146,11 @@ func stackKitOwnApplicationArgs(release stackkitrelease.Release, workDir string,
 		}
 		return nil, nil, err
 	}
-	capability, files, err := writeCommandCapability(workDir, command)
+	// An optional group the release does not declare would be left out silently.
+	if command.OwnApplicationService != "" && !catalog.UpdatesOwnApplicationService() {
+		return nil, nil, fmt.Errorf("the pinned StackKits release does not update one service of an own application")
+	}
+	inputs, files, err := writeOwnApplicationFiles(workDir, command)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -124,7 +161,7 @@ func stackKitOwnApplicationArgs(release stackkitrelease.Release, workDir string,
 	if command.OwnApplicationAllowMajor {
 		literals = append(literals, "--allow-major")
 	}
-	args, err := catalog.RenderSelectedArgv(operation, stackkitcommand.OwnApplicationArgValues(command, capability), literals...)
+	args, err := catalog.RenderSelectedArgv(operation, stackkitcommand.OwnApplicationArgValues(command, inputs), literals...)
 	if err != nil {
 		removeStackKitTempFiles(files)
 		return nil, nil, err

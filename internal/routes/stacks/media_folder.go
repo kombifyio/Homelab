@@ -184,13 +184,7 @@ func (h wizardRunHandlers) changeMediaFolder(e *httpx.Event) error {
 	}
 	config := cloneConfigurationResult(stack.Config)
 	config[stackConfigKeySpecV2] = candidate
-	delete(config, jobs.MediaFolderChangeConfigKey)
-	switch {
-	case !stackkitcommand.ValidDriveMediaFolder(target):
-		delete(config, jobs.MediaFolderPreviousConfigKey)
-	case !onDrive:
-		config[jobs.MediaFolderPreviousConfigKey] = current
-	}
+	jobs.FollowMediaFolder(config, current, target)
 
 	// Without a media app the choice is only remembered; an app installed
 	// later reads it from the StackSpec.

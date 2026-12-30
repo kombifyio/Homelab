@@ -71,6 +71,9 @@ const (
 	// without a repository it runs `stackkit backup ensure` first. A routine
 	// question may be answered with the last healthy answer.
 	OpBackupStatus = "backup.status"
+	// OpConnectorStatus runs `stackkit connector status`, a read-only observation
+	// of the kombify connector's service, with a fixed argument vector.
+	OpConnectorStatus = "connector.status"
 	// OpHouseholdList runs `stackkit user list`, a read-only observation of the
 	// household identities of the node workspace, with a fixed argument vector.
 	// It is the reconciliation oracle of household identity mutations.
@@ -272,6 +275,9 @@ const (
 	// DockerProbeStarts says of every container when it last started and how
 	// often its restart policy has restarted it since a person last did.
 	DockerProbeStarts = "starts"
+	// DockerProbeRuntime describes the container runtime itself, without
+	// contacting the engine.
+	DockerProbeRuntime = "runtime"
 )
 
 // Stable reasons an observation could not run.

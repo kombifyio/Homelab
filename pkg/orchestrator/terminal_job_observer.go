@@ -38,6 +38,11 @@ func (o *Orchestrator) observeTerminalJob(ctx context.Context, job jobs.JobSnaps
 			return err
 		}
 	}
+	// Settle any pending Advanced add-use-cases rollback record once its group
+	// reaches a terminal state (retry-safe on transient store errors).
+	if err := o.reconcileWizardExtendOutcome(ctx, job); err != nil {
+		return err
+	}
 	// The link row of a Modern Homelab (S7): a verified rollout, a renewal
 	// and a completed deletion write it.
 	if err := o.observeModernLink(ctx, job); err != nil {

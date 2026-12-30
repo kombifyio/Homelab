@@ -11,6 +11,7 @@ import (
 	"time"
 
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
+	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monitoring"
@@ -216,5 +217,7 @@ func bootProductNotificationOutbox(v2 *v2Boot, edition config.Edition, log *logg
 			origin = public
 		}
 	}
-	return productnotifications.NewOutbox(v2.db.DB, client, log.Logger, origin)
+	outbox := productnotifications.NewOutbox(v2.db.DB, client, log.Logger, origin)
+	outbox.WithBackupStoreEncryptor(storageauth.GetEncryptor())
+	return outbox
 }

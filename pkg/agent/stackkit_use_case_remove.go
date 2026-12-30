@@ -28,8 +28,8 @@ func stackKitUseCaseRemoveArgs(workDir string, command *agentpb.StackKitCommand)
 	return []string{"remove", selector, removal.Ref, "--json", "--candidate-output", candidate, "--expected-spec-hash", removal.ExpectedSpecHash}, []string{candidate, directory}, nil
 }
 
-func attachUseCaseRemoveCandidate(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, tempFiles []string) error {
-	if err := attachStackKitIntentCandidate(result, tempFiles, ".homelab-remove-"); err != nil {
+func attachUseCaseRemoveCandidate(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, native []byte, tempFiles []string) error {
+	if err := attachStackKitIntentCandidate(result, native, tempFiles, ".homelab-remove-"); err != nil {
 		return err
 	}
 	_, err := stackkitcommand.ParseUseCaseRemovalEvidence(command, result)

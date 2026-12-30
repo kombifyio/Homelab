@@ -120,6 +120,7 @@ internal sealed partial class ClientWindow
             // one, for a bounded time; a refusal ends the wait at once.
             var session = _productSessionEpoch;
             NavigateHtml(RenderProgress(ShellText.Get("SigningInTitle")));
+            if (!deviceSignIn) ComeForwardAfterBrowserSignIn();
             await Task.WhenAny(GatewayTokenForDocumentAsync(session, fresh: false), Task.Delay(FirstTokenPageWait));
             // A sign-out or another account meanwhile has its own page.
             if (IsDisposed || session != _productSessionEpoch) return account;

@@ -202,6 +202,132 @@
       "schemaPath": [
         "ServerRestoreDrillAccepted"
       ]
+    },
+    {
+      "go": "internal/routes/server_last_change.go",
+      "struct": "serverLastChange",
+      "schemaPath": [
+        "ServerLastChange"
+      ]
+    },
+    {
+      "go": "internal/routes/server_last_change.go",
+      "struct": "serverLastChangeRef",
+      "schemaPath": [
+        "ServerLastChange",
+        "properties",
+        "change"
+      ]
+    },
+    {
+      "go": "internal/routes/server_last_change.go",
+      "struct": "serverLastChangeUndo",
+      "schemaPath": [
+        "ServerLastChange",
+        "properties",
+        "undo"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_point.go",
+      "struct": "agentRestorePointRequirement",
+      "schemaPath": [
+        "ServerLastChange",
+        "properties",
+        "agent_restore_point"
+      ]
+    },
+    {
+      "go": "internal/routes/server_last_change.go",
+      "struct": "serverLastChangeUndoAccepted",
+      "schemaPath": [
+        "ServerLastChangeUndoAccepted"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestore",
+      "schemaPath": [
+        "ServerRestore"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestoreBackup",
+      "schemaPath": [
+        "ServerRestore",
+        "properties",
+        "backup"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestoreCan",
+      "schemaPath": [
+        "ServerRestore",
+        "properties",
+        "restore"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestoreRun",
+      "schemaPath": [
+        "ServerRestore",
+        "properties",
+        "last"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestoreUndo",
+      "schemaPath": [
+        "ServerRestore",
+        "properties",
+        "undo"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore.go",
+      "struct": "serverRestoreAccepted",
+      "schemaPath": [
+        "ServerRestoreAccepted"
+      ]
+    },
+    {
+      "go": "internal/routes/existing_home_assistant.go",
+      "struct": "existingInstallations",
+      "schemaPath": [
+        "ExistingInstallations"
+      ]
+    },
+    {
+      "go": "internal/routes/homeassistant_moves.go",
+      "struct": "homeAssistantMove",
+      "schemaPath": [
+        "HomeAssistantMove"
+      ]
+    },
+    {
+      "go": "internal/routes/homeassistant_moves.go",
+      "struct": "homeAssistantSystem",
+      "schemaPath": [
+        "HomeAssistantMoveSystem"
+      ]
+    },
+    {
+      "go": "internal/routes/homeassistant_moves.go",
+      "struct": "homeAssistantCopy",
+      "schemaPath": [
+        "HomeAssistantMoveCopy"
+      ]
+    },
+    {
+      "go": "internal/routes/homeassistant_migration.go",
+      "struct": "homeAssistantConfirmation",
+      "schemaPath": [
+        "HomeAssistantMoveConfirmation"
+      ]
     }
   ],
   "undocumentedRoutes": [
@@ -232,7 +358,6 @@
     "GET /api/v1/service-applications",
     "GET /api/v1/service-applications/{applicationId}",
     "GET /api/v1/services/{serviceId}/managed-migration/eligibility",
-    "GET /api/v1/stackkits/use-cases",
     "GET /api/v1/stacks/{id}",
     "GET /api/v1/stacks/{id}/identity",
     "GET /api/v1/stacks/{id}/relocations/{jobId}",
@@ -251,6 +376,7 @@
     "GET /v1/ril/action-cards",
     "POST /api/internal/demo/reset",
     "POST /api/internal/stacks/domain-attach",
+    "POST /api/internal/stacks/domain-detach",
     "POST /api/v1/agent/binary/{os}/{arch}",
     "POST /api/v1/agent/release-evidence/{os}/{arch}",
     "POST /api/v1/agent/stackkit-release/{os}/{arch}",

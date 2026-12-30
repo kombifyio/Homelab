@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/providercatalog"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
@@ -33,8 +34,8 @@ func (o *Orchestrator) reconcileNoWorkspaceDestroy(ctx context.Context, request 
 	stackID := strings.TrimSpace(request.StackID)
 	tenantID := strings.TrimSpace(request.TenantID)
 	ownerID := strings.TrimSpace(request.OwnerID)
-	if stackID == "" || tenantID == "" || ownerID == "" {
-		return fmt.Errorf("exact stack, tenant, and owner are required for no-workspace destroy reconciliation")
+	if stackID == "" || tenantID == "" || ownerID == "" || strings.TrimSpace(request.JobID) == "" {
+		return fmt.Errorf("exact job, stack, tenant, and owner are required for no-workspace destroy reconciliation")
 	}
 	if o == nil {
 		return waitForNoWorkspaceDestroyReconciliation(errors.New("control-plane stack authority is unavailable"))
@@ -74,7 +75,11 @@ func (o *Orchestrator) reconcileNoWorkspaceDestroy(ctx context.Context, request 
 		}
 	}
 
-	if err := store.SoftDeleteStack(ctx, tenantID, stackID); err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+	end := backupstore.HomeEnd{OwnerID: ownerID, JobID: request.JobID}
+	if jobs.ValidCopiesWarningVersion(request.CopiesWarning.Version) {
+		end.Notice, end.WarnedAt = request.CopiesWarning.Version, request.CopiesWarning.WarnedAt
+	}
+	if err := store.ConfirmDestroyedStack(ctx, tenantID, stackID, end); err != nil && !errors.Is(err, controlplane.ErrNotFound) {
 		return waitForNoWorkspaceDestroyReconciliation(fmt.Errorf("archive exact stack projection: %w", err))
 	}
 	return nil

@@ -18,9 +18,10 @@ const restoreAbandonmentVersion = "stackkit.local-backup-restore-abandonment/v1"
 
 // drillRestoreSuffix is what `stackkit advanced restore-drill run` adds to its
 // operation id, the command id of the dispatch, to name its own restore
-// operation. A staged restore a person starts has the command id itself, or a
-// name of the person's own. A drill that runs again under the same id gets
-// "-restore-2" and so on.
+// operation. Homelab names the command that copies a backup for a server restore
+// the same way. A staged restore a person starts has the command id itself, or a
+// name of the person's own. A drill that runs again under the same id, or a copy
+// that is sent again to a busy server, gets "-restore-2" and so on.
 const drillRestoreSuffix = "-restore"
 
 // MaxDrillRestoreAttempts bounds how many operations of one drill are looked at.
@@ -41,6 +42,12 @@ func DrillRestoreAttempt(operationID string, attempt int) string {
 		return operationID
 	}
 	return operationID + "-" + strconv.Itoa(attempt)
+}
+
+// NamesDrillRestoreAttempt reports an operation name that says which run it is.
+func NamesDrillRestoreAttempt(operationID string) bool {
+	match := drillRestoreOperationPattern.FindStringSubmatch(operationID)
+	return match != nil && match[1] != ""
 }
 
 // RestoreAbandonRefusal says why the server closed nothing. absent: it has no

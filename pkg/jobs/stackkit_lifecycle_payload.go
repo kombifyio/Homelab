@@ -71,6 +71,9 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 // addOptionalLifecyclePayload adds the fields only some requests carry, so
 // every other payload stays as it was before they existed.
 func addOptionalLifecyclePayload(payload map[string]interface{}, req StackKitLifecycleRequest) {
+	if req.ServiceActionAttempt > 0 {
+		payload["service_action_attempt"] = req.ServiceActionAttempt
+	}
 	if req.OwnApplication != nil {
 		// Only an own-application step carries it, so every other payload
 		// is exactly as before.
@@ -85,6 +88,9 @@ func addOptionalLifecyclePayload(payload map[string]interface{}, req StackKitLif
 	if req.WikiInstallAdmission != "" {
 		payload[ManagedWikiInstallAdmissionKey] = req.WikiInstallAdmission
 	}
+	if req.RollbackFromSpecSHA256 != "" {
+		payload[rollbackFromSpecField] = req.RollbackFromSpecSHA256
+	}
 	if req.ScheduledRestoreCheck {
 		// Only a restore test of Homelab's own schedule carries it, so every
 		// other payload is exactly as before.
@@ -93,12 +99,21 @@ func addOptionalLifecyclePayload(payload map[string]interface{}, req StackKitLif
 			payload[restoreCheckRequestedByField] = req.RestoreCheckRequestedBy
 		}
 	}
+	if req.UndoneChangeID != "" {
+		// Only a rollback that undoes the server's last change carries them.
+		payload[undoneChangeIDField], payload[changeUndoRequestedByField] = req.UndoneChangeID, req.ChangeUndoRequestedBy
+	}
+	if isServerRestore(req) {
+		// Only restoring a server, or undoing that, carries them.
+		payload[restoreBackupTakenAtField], payload[undoneRestoreIDField] = req.RestoreBackupTakenAt, req.UndoneRestoreID
+		payload[serverRestoreRequestedByField] = req.ServerRestoreRequestedBy
+	}
 	if req.Operation == StackKitLifecycleRestoreDrill && req.ModernHomeAgentID != "" {
 		// Only the restore test of a Modern Homelab's Cloud server needs Home.
 		payload[modernHomeAgentIDField] = req.ModernHomeAgentID
 	}
 	if req.RestoreOperationID != "" {
-		// Only the job that closes the restore of an earlier test carries it.
+		// Only the job that closes an earlier restore carries it.
 		payload[restoreOperationIDField] = req.RestoreOperationID
 	}
 	if req.HomeReach != "" {
@@ -195,10 +210,16 @@ func lifecycleRequestFromPayload(stackID string, payload map[string]interface{})
 		ServiceID:                         stringFromInterface(payload["service_id"]),
 		DurableJobID:                      stringFromInterface(payload["durable_job_id"]),
 		ServiceActionDigest:               stringFromInterface(payload["service_action_digest"]),
+		ServiceActionAttempt:              int32FromInterface(payload["service_action_attempt"]),
 		WorkloadRef:                       stringFromInterface(payload[workloadRefField]),
 		SnapshotAnchorID:                  stringFromInterface(payload["snapshot_anchor_id"]),
 		ScheduledRestoreCheck:             boolFromInterface(payload[ScheduledRestoreCheckKey]),
 		RestoreCheckRequestedBy:           stringFromInterface(payload[restoreCheckRequestedByField]),
+		UndoneChangeID:                    stringFromInterface(payload[undoneChangeIDField]),
+		ChangeUndoRequestedBy:             stringFromInterface(payload[changeUndoRequestedByField]),
+		RestoreBackupTakenAt:              stringFromInterface(payload[restoreBackupTakenAtField]),
+		UndoneRestoreID:                   stringFromInterface(payload[undoneRestoreIDField]),
+		ServerRestoreRequestedBy:          stringFromInterface(payload[serverRestoreRequestedByField]),
 		ModernHomeAgentID:                 stringFromInterface(payload[modernHomeAgentIDField]),
 		RestoreOperationID:                stringFromInterface(payload[restoreOperationIDField]),
 		HomeReach:                         stringFromInterface(payload["home_reach"]),
@@ -211,6 +232,7 @@ func lifecycleRequestFromPayload(stackID string, payload map[string]interface{})
 		RestorePlanHash:                   stringFromInterface(payload["restore_plan_hash"]),
 		RestoreIdempotencyKeySHA256:       stringFromInterface(payload["restore_idempotency_key_sha256"]),
 		RollbackTargetRef:                 stringFromInterface(payload["rollback_target_ref"]),
+		RollbackFromSpecSHA256:            stringFromInterface(payload[rollbackFromSpecField]),
 		AIProviderBaseURL:                 stringFromInterface(payload["ai_provider_base_url"]),
 		WalletItemID:                      stringFromInterface(payload["wallet_item_id"]),
 		WalletItemRotate:                  boolFromInterface(payload["wallet_item_rotate"]),

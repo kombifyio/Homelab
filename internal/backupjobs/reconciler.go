@@ -2,10 +2,13 @@ package backupjobs
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/auth"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/db/backgroundlock"
 	"github.com/kombifyio/homelab/pkg/releasechannel"
 )
@@ -22,6 +25,17 @@ const (
 // that nobody answered, and changes nothing.
 type TermsReader func(ctx context.Context, tenantID, ownerID string) (Terms, error)
 
+// CopiesWarningNotice carries one eligible expiring managed-copy store with a
+// durably confirmed downloadable Home Assistant archive discovered during
+// terms reconciliation.
+type CopiesWarningNotice struct {
+	Target backupstore.CopiesWarningDeliveryEligibility
+}
+
+// CopiesWarningNotifier records personal advance-warning events inside its own
+// tenant-scoped transaction after core remote-copy terms have committed.
+type CopiesWarningNotifier func(ctx context.Context, tx *sql.Tx, notice CopiesWarningNotice) error
+
 // ReconcilerConfig wires the reconciler.
 type ReconcilerConfig struct {
 	Store *Store
@@ -29,8 +43,14 @@ type ReconcilerConfig struct {
 	// Immediately starts the first copy of a tenant's homes at once instead of
 	// in the next night. Only the runtime test lane needs it.
 	Immediately func(tenantID string) bool
-	Lock        *backgroundlock.Locker
-	OnError     func(tenantID, stackID string, err error)
+	// NotifyCopiesWarning and CopiesWarningEncryptor are optional: when both
+	// are wired, expiring managed stores with a proved downloadable Home
+	// Assistant archive record personal advance-warning events after core
+	// terms reconciliation commits, without blocking core backup terms.
+	NotifyCopiesWarning    CopiesWarningNotifier
+	CopiesWarningEncryptor *auth.SecretEncryptor
+	Lock                   *backgroundlock.Locker
+	OnError                func(tenantID, stackID string, err error)
 }
 
 // Reconciler keeps every home's remote copy at what its owner's plan promises.
@@ -94,6 +114,7 @@ func (r *Reconciler) pass(ctx context.Context) {
 }
 
 func (r *Reconciler) tenant(ctx context.Context, tenantID string) {
+	warnedStack := ""
 	for after := ""; ; {
 		homes, err := r.cfg.Store.homesWithoutFreshTerms(ctx, tenantID, r.now().Add(-termsRefresh), after, reconcilePage)
 		if err != nil {
@@ -102,8 +123,15 @@ func (r *Reconciler) tenant(ctx context.Context, tenantID string) {
 		}
 		for _, home := range homes {
 			after = home.StackID
-			if err := r.home(ctx, home); err != nil && !errors.Is(err, ErrScheduleNotYetAvailable) {
-				r.report(tenantID, home.StackID, err)
+			checkWarnings := home.StackID != warnedStack
+			if err := r.reconcileHome(ctx, home, checkWarnings); err != nil {
+				if !errors.Is(err, ErrScheduleNotYetAvailable) {
+					r.report(tenantID, home.StackID, err)
+				}
+				continue
+			}
+			if checkWarnings {
+				warnedStack = home.StackID
 			}
 		}
 		if len(homes) < reconcilePage {
@@ -113,12 +141,31 @@ func (r *Reconciler) tenant(ctx context.Context, tenantID string) {
 }
 
 func (r *Reconciler) home(ctx context.Context, home Home) error {
+	return r.reconcileHome(ctx, home, true)
+}
+
+func (r *Reconciler) reconcileHome(ctx context.Context, home Home, checkWarnings bool) error {
 	terms, err := r.cfg.Terms(ctx, home.TenantID, home.OwnerID)
 	if err != nil {
 		return fmt.Errorf("read the plan's remote copy: %w", err)
 	}
+	now := r.now()
 	immediately := r.cfg.Immediately != nil && r.cfg.Immediately(home.TenantID)
-	return r.cfg.Store.applyTerms(ctx, home, terms, r.now(), immediately)
+	expired, err := r.cfg.Store.applyTerms(ctx, home, terms, now, immediately)
+	if err != nil {
+		return err
+	}
+	// Run personal copy-expiry warnings only after core terms committed so a
+	// bad notice never rolls back or prevents core backup terms reconciliation.
+	// Do not gate on home.NodeRef == "" because modern-homelab reconciles
+	// named nodes (cloud-edge, home-main) while Home Assistant copies live on
+	// node_ref = ''.
+	if checkWarnings && r.cfg.NotifyCopiesWarning != nil && r.cfg.CopiesWarningEncryptor != nil && !(expired && home.NodeRef == "") {
+		if warnErr := r.cfg.Store.notifyCopiesWarnings(ctx, home, now, r.cfg.NotifyCopiesWarning, r.cfg.CopiesWarningEncryptor); warnErr != nil {
+			r.report(home.TenantID, home.StackID, warnErr)
+		}
+	}
+	return nil
 }
 
 func (r *Reconciler) report(tenantID, stackID string, err error) {

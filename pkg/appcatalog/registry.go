@@ -37,7 +37,10 @@ func (e registryStatusError) Error() string { return fmt.Sprintf("registry statu
 // UpdateResult is what the registry says about the newest comparable tag.
 type UpdateResult struct {
 	// Latest is empty unless a real registry check succeeded.
-	Latest    string
+	Latest string
+	// LatestTag is the published tag of a newer version, exactly as an update
+	// has to name it ("v1.4.0" where Latest is "1.4.0"). Empty unless Newer.
+	LatestTag string
 	Newer     bool
 	CheckedAt time.Time
 	// ReasonCode is set exactly when Latest is empty.
@@ -173,11 +176,15 @@ func (c *UpdateChecker) Check(reference, current string) UpdateResult {
 	c.mu.Unlock()
 
 	if len(tags) > 0 {
-		latest, newer, ok := SelectLatest(current, tags)
+		tag, newer, ok := SelectLatest(current, tags)
 		if !ok {
 			return UpdateResult{CheckedAt: fetched, ReasonCode: ReasonNoComparableTags}
 		}
-		return UpdateResult{Latest: latest, Newer: newer, CheckedAt: fetched}
+		result := UpdateResult{Latest: strings.TrimPrefix(tag, "v"), Newer: newer, CheckedAt: fetched}
+		if newer {
+			result.LatestTag = tag
+		}
+		return result
 	}
 	if failure != "" {
 		return UpdateResult{CheckedAt: fetched, ReasonCode: failure}

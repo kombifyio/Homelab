@@ -8,10 +8,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
-// StackKitLifecycleBackupRestoreAbandon closes the restore operation an earlier
-// restore test of Homelab's own left open. StackKits takes no new backup of a
-// home while one is open. Only Homelab starts it by itself, and only for a test
-// it dispatched (backupjobs.OpenDrillCloser); no route takes it.
+// StackKitLifecycleBackupRestoreAbandon closes the restore operation that an
+// earlier restore test of Homelab's own, or the failed copy of a server restore,
+// left open. StackKits takes no new backup of a home while one is open. Only
+// Homelab starts it by itself, and only for an operation it dispatched
+// (backupjobs.OpenDrillCloser, abandonServerRestoreStage); no route takes it. It
+// removes no copied data.
 const StackKitLifecycleBackupRestoreAbandon = "backup_restore_abandon"
 
 // restoreOperationIDField names the closed operation in a job's payload.
@@ -22,27 +24,31 @@ func validateRestoreAbandonRequest(req *StackKitLifecycleRequest) error {
 		return err
 	}
 	if req.RestoreOperationID == "" || req.DryRun || req.Offline {
-		return fmt.Errorf("%s takes exactly the restore operation of one restore test", req.Operation)
+		return fmt.Errorf("%s takes exactly the restore operation of one restore test or copied backup", req.Operation)
 	}
 	return nil
 }
 
 // runRestoreAbandonJob closes every restore operation this test can have left
-// open: a test that ran again under its id has more than one. It ends without an
-// error only when the server closed them or said that nothing of the test is
+// open: a test that ran again under its id has more than one. A name that already
+// carries its run is that one operation. It ends without an error only when the server closed them or said that nothing of the test is
 // open. Any other refusal, such as a full disk, fails the job, and the schedule
 // tries again (backupjobs.OpenDrillCloser).
 func runRestoreAbandonJob(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) error {
 	job.setStep("stackkit_" + StackKitLifecycleBackupRestoreAbandon)
-	q.UpdateProgress(job.ID, 30, "Closing what an earlier restore test left open")
-	outcome, message := "nothing_open", "No earlier restore test is open. The server's next report says whether it backs itself up"
-	for attempt := 1; attempt <= stackkitcommand.MaxDrillRestoreAttempts; attempt++ {
+	q.UpdateProgress(job.ID, 30, "Closing what an earlier restore left open")
+	outcome, message := "nothing_open", "No earlier restore is open. The server's next report says whether it backs itself up"
+	attempts := stackkitcommand.MaxDrillRestoreAttempts
+	if stackkitcommand.NamesDrillRestoreAttempt(req.RestoreOperationID) {
+		attempts = 1
+	}
+	for attempt := 1; attempt <= attempts; attempt++ {
 		closed, last, err := abandonRestore(ctx, cfg, job.ID, req, release, attempt)
 		if err != nil {
-			return NewPermanentError(fmt.Errorf("close the restore of an earlier test: %w", err))
+			return NewPermanentError(fmt.Errorf("close an earlier restore: %w", err))
 		}
 		if closed {
-			outcome, message = "abandoned", "The restore of an earlier test is closed. The server backs itself up again in its next night"
+			outcome, message = "abandoned", "The earlier restore is closed. The server backs itself up again in its next night"
 		}
 		if last {
 			break

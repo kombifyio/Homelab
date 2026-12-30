@@ -2,14 +2,10 @@ package executioncustody
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"strings"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
-	"github.com/google/uuid"
 )
 
 // CallerGrant is deployment authority installed by the privileged Execution
@@ -28,170 +24,71 @@ type CallerGrant struct {
 // NewRemoteHandler exposes the existing issuer, not a second signing or wallet
 // authority. Authentication binds every request to its exact body and route.
 func NewRemoteHandler(issuer *Issuer, grants map[string]CallerGrant, provider *Provider) (http.Handler, error) {
-	if issuer == nil || len(grants) == 0 || provider == nil || provider.Database == nil || provider.AuditDatabase == nil || provider.Runtime == nil || provider.Actions.LeaseManager == nil || provider.Actions.LeaseDecommissioner == nil || provider.Power == nil || provider.Channel == nil || provider.Envelopes == nil || len(provider.BindingBase) == 0 {
+	if issuer == nil || len(grants) == 0 || !remoteProviderReady(provider) {
 		return nil, errors.New("advanced issuer requires its retained key and explicit caller grants")
 	}
-	keys := map[string]servicecall.CallerPublicKey{}
-	byCaller := map[string]CallerGrant{}
-	kidByCaller := map[string]string{}
-	var callers []string
+	registry, err := admitCallerGrants(grants)
+	if err != nil {
+		return nil, err
+	}
+	core := &remoteIssuer{issuer: issuer, provider: provider, callers: registry}
+	return servicecall.RequireBoundServiceAuth(servicecall.BoundRequestConfig{Config: servicecall.Config{ServiceName: RemoteAudience, CallerPublicKeys: registry.keys, RequireEd25519: true, AllowedCallers: registry.names, Enabled: true}, RequiredScope: remoteScope, MaxBodyBytes: remoteBodyLimit})(core), nil
+}
+
+// remoteProviderReady reports whether every authority the remote surface
+// dispatches to is installed.
+func remoteProviderReady(provider *Provider) bool {
+	return provider != nil && provider.Database != nil && provider.AuditDatabase != nil && provider.Runtime != nil &&
+		provider.Actions.LeaseManager != nil && provider.Actions.LeaseDecommissioner != nil && provider.Power != nil &&
+		provider.Channel != nil && provider.Envelopes != nil && len(provider.BindingBase) != 0
+}
+
+// callerRegistry holds the admitted grants by the lookups a request needs.
+type callerRegistry struct {
+	keys        map[string]servicecall.CallerPublicKey
+	byCaller    map[string]CallerGrant
+	kidByCaller map[string]string
+	names       []string
+}
+
+// admitCallerGrants requires every grant to be complete and each caller to
+// have exactly one.
+func admitCallerGrants(grants map[string]CallerGrant) (callerRegistry, error) {
+	registry := callerRegistry{
+		keys:        map[string]servicecall.CallerPublicKey{},
+		byCaller:    map[string]CallerGrant{},
+		kidByCaller: map[string]string{},
+	}
 	for kid, grant := range grants {
 		key, err := decodePublicKey(grant.PublicKey)
-		ownedRecords := grant.DeploymentAdmission == "owned-records" && grant.OwnerRef == "" && grant.DeploymentIDs != nil && len(grant.DeploymentIDs) == 0
-		fixed := grant.DeploymentAdmission == "" && ownerRefPattern.MatchString(grant.OwnerRef) && len(grant.DeploymentIDs) > 0
-		if err != nil || !callerKeyIDPattern.MatchString(kid) || !stackIDPattern.MatchString(grant.Caller) || grant.TenantID == "" || grant.OwnerID == "" || (!ownedRecords && !fixed) {
-			return nil, errors.New("advanced issuer caller grant is incomplete")
+		if err != nil || !callerGrantComplete(kid, grant) {
+			return callerRegistry{}, errors.New("advanced issuer caller grant is incomplete")
 		}
-		if _, exists := byCaller[grant.Caller]; exists {
-			return nil, errors.New("advanced issuer caller has ambiguous grants")
+		if _, exists := registry.byCaller[grant.Caller]; exists {
+			return callerRegistry{}, errors.New("advanced issuer caller has ambiguous grants")
 		}
 		for _, deployment := range grant.DeploymentIDs {
 			if !deploymentIDPattern.MatchString(deployment) {
-				return nil, errors.New("advanced issuer caller deployment is invalid")
+				return callerRegistry{}, errors.New("advanced issuer caller deployment is invalid")
 			}
 		}
-		keys[kid] = servicecall.CallerPublicKey{Service: grant.Caller, Key: key}
-		byCaller[grant.Caller] = grant
-		kidByCaller[grant.Caller] = kid
-		callers = append(callers, grant.Caller)
+		registry.keys[kid] = servicecall.CallerPublicKey{Service: grant.Caller, Key: key}
+		registry.byCaller[grant.Caller] = grant
+		registry.kidByCaller[grant.Caller] = kid
+		registry.names = append(registry.names, grant.Caller)
 	}
-	core := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/json")
-		caller := servicecall.FromContext(r.Context())
-		if caller == nil {
-			http.Error(w, "issuer caller required", http.StatusUnauthorized)
-			return
-		}
-		grant, ok := byCaller[caller.Service]
-		id, err := uuid.Parse(caller.RequestID)
-		if !ok || err != nil || id == uuid.Nil || id.String() != caller.RequestID {
-			http.Error(w, "issuer request denied", http.StatusForbidden)
-			return
-		}
-		admitted := func(tenant, deployment, owner string) bool {
-			if tenant != grant.TenantID || owner != "" && grant.OwnerRef != "" && owner != grant.OwnerRef {
-				return false
-			}
-			if grant.DeploymentAdmission == "owned-records" {
-				return provider.scopeDeployment(r.Context(), grant, tenant, deployment, grant.OwnerID) == nil
-			}
-			for _, allowed := range grant.DeploymentIDs {
-				if allowed == deployment {
-					return true
-				}
-			}
-			return false
-		}
-		decode := func(value any) bool {
-			decoder := json.NewDecoder(r.Body)
-			decoder.DisallowUnknownFields()
-			if decoder.Decode(value) != nil || decoder.Decode(&struct{}{}) != io.EOF {
-				http.Error(w, "issuer request invalid", http.StatusBadRequest)
-				return false
-			}
-			return true
-		}
-		respond := func(value any, err error) {
-			if err != nil {
-				status := http.StatusConflict
-				if errors.Is(err, ErrTrustBindingMissing) {
-					status = http.StatusNotFound
-				}
-				http.Error(w, "issuer operation denied", status)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(value)
-		}
-		if r.Method != http.MethodPost {
-			http.Error(w, "method denied", http.StatusMethodNotAllowed)
-			return
-		}
-		action := strings.TrimPrefix(r.URL.Path, remotePath)
-		if action == "issue" && id.Version() != 7 {
-			http.Error(w, "capability request requires UUIDv7", http.StatusBadRequest)
-			return
-		}
-		if mutates(action) {
-			if err := provider.claimRequest(r.Context(), grant, caller.RequestID, r.URL.Path); err != nil {
-				status := http.StatusServiceUnavailable
-				if errors.Is(err, errRequestReplay) {
-					status = http.StatusConflict
-				}
-				http.Error(w, "execution request admission denied", status)
-				return
-			}
-		}
-		switch action {
-		case "worker-binding/pins", "worker-binding/sign", "worker-binding/local-grant", "worker-binding/predecessor-recovery":
-			var request workerBindingRequest
-			if !decode(&request) {
-				return
-			}
-			provider.serveWorkerBinding(w, r, grant, request)
-		case "metadata":
-			if !decode(&struct{}{}) {
-				return
-			}
-			respond(Metadata{IssuerID: issuer.IssuerID(), KeyID: issuer.KeyID(), Bundle: issuer.TrustBundle(), CallerKeyID: kidByCaller[grant.Caller], Grant: grant}, nil)
-		case "binding":
-			var request TrustBinding
-			if !decode(&request) {
-				return
-			}
-			if !admitted(request.TenantID, request.DeploymentID, "") {
-				http.Error(w, "issuer scope denied", http.StatusForbidden)
-				return
-			}
-			binding, err := issuer.TrustBindingFor(r.Context(), request.TenantID, request.DeploymentID)
-			if err == nil && grant.OwnerRef != "" && binding.OwnerRef != grant.OwnerRef {
-				http.Error(w, "issuer owner denied", http.StatusForbidden)
-				return
-			}
-			respond(binding, err)
-		case "bind":
-			var binding TrustBinding
-			if !decode(&binding) {
-				return
-			}
-			if !admitted(binding.TenantID, binding.DeploymentID, binding.OwnerRef) {
-				http.Error(w, "issuer scope denied", http.StatusForbidden)
-				return
-			}
-			if err := provider.verifyTrustImport(r.Context(), grant, binding); err != nil {
-				http.Error(w, "authenticated host trust-import evidence required", http.StatusForbidden)
-				return
-			}
-			respond(struct{}{}, issuer.RecordTrustBinding(r.Context(), binding))
-		case "issue":
-			var request Request
-			if !decode(&request) {
-				return
-			}
-			if !admitted(request.TenantID, request.DeploymentID, request.OwnerRef) || request.TTL < 0 || request.TTL > DefaultTTL {
-				http.Error(w, "issuer scope denied", http.StatusForbidden)
-				return
-			}
-			binding, err := issuer.TrustBindingFor(r.Context(), request.TenantID, request.DeploymentID)
-			if err != nil {
-				respond(nil, err)
-				return
-			}
-			if binding.OwnerRef != request.OwnerRef || binding.StackID != request.StackID || binding.IssuerID != issuer.IssuerID() || binding.KeyID != issuer.KeyID() || binding.BundleSHA256 != issuer.TrustBundleSHA256() {
-				http.Error(w, "issuer trust binding denied", http.StatusForbidden)
-				return
-			}
-			capability, err := issuer.IssueBoundRequest(r.Context(), request, id)
-			respond(capability, err)
-		default:
-			if provider != nil {
-				provider.serve(w, r, grant)
-			} else {
-				http.NotFound(w, r)
-			}
-		}
-	})
-	return servicecall.RequireBoundServiceAuth(servicecall.BoundRequestConfig{Config: servicecall.Config{ServiceName: RemoteAudience, CallerPublicKeys: keys, RequireEd25519: true, AllowedCallers: callers, Enabled: true}, RequiredScope: remoteScope, MaxBodyBytes: remoteBodyLimit})(core), nil
+	return registry, nil
+}
+
+// callerGrantComplete accepts a grant that names its caller, tenant and Owner
+// and is either fixed to listed deployments or admitted by owned records.
+func callerGrantComplete(kid string, grant CallerGrant) bool {
+	if !callerKeyIDPattern.MatchString(kid) || !stackIDPattern.MatchString(grant.Caller) || grant.TenantID == "" || grant.OwnerID == "" {
+		return false
+	}
+	ownedRecords := grant.DeploymentAdmission == "owned-records" && grant.OwnerRef == "" && grant.DeploymentIDs != nil && len(grant.DeploymentIDs) == 0
+	fixed := grant.DeploymentAdmission == "" && ownerRefPattern.MatchString(grant.OwnerRef) && len(grant.DeploymentIDs) > 0
+	return ownedRecords || fixed
 }
 
 func decodePublicKey(value string) ([]byte, error) {

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 )
 
 func (s *PostgresStore) CreateStack(ctx context.Context, req CreateStackRequest) (*Stack, error) {
@@ -167,7 +169,35 @@ func (s *PostgresStore) ListOwnerHomelabSpecs(ctx context.Context, tenantID, own
 	return out, err
 }
 
+func (s *PostgresStore) OwnerHomelabRemoved(ctx context.Context, tenantID, ownerSubjectID, homelabID string) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(ownerSubjectID) == "" || strings.TrimSpace(homelabID) == "" {
+		return false, fmt.Errorf("controlplane: owner Homelab scope required")
+	}
+	removed := false
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `
+			SELECT COALESCE(bool_and(deleted_at IS NOT NULL) AND bool_or(homelab_id = $3), FALSE)
+			FROM stacks
+			WHERE tenant_id = $1 AND owner_subject_id = $2 AND (homelab_id = $3 OR homelab_id IS NULL)
+		`, tenantID, ownerSubjectID, homelabID).Scan(&removed)
+	})
+	return removed, err
+}
+
 func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID string) error {
+	return s.archiveStack(ctx, tenantID, stackID, nil)
+}
+
+// ConfirmDestroyedStack is reserved for a completed teardown. A reset,
+// orphan cleanup or other soft delete is never proof of a home end.
+func (s *PostgresStore) ConfirmDestroyedStack(ctx context.Context, tenantID, stackID string, end backupstore.HomeEnd) error {
+	if strings.TrimSpace(end.OwnerID) == "" || strings.TrimSpace(end.JobID) == "" {
+		return ErrConflict
+	}
+	return s.archiveStack(ctx, tenantID, stackID, &end)
+}
+
+func (s *PostgresStore) archiveStack(ctx context.Context, tenantID, stackID string, end *backupstore.HomeEnd) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("controlplane: database not configured")
 	}
@@ -178,17 +208,21 @@ func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID s
 
 	var ended []*ServerEventResult
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE stacks
-			SET deleted_at = now(), status = 'stopped', updated_at = now()
-			WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
-		`, tenantID, stackID)
+		// Check the owner again under the same lock as the archive. A new
+		// owner must not lose the home between the lease check and this write.
+		// Allow a job holding the shared content lock to finish its foreign
+		// key check before we acquire the exclusive content lock below.
+		var owner string
+		err := tx.QueryRowContext(ctx, `SELECT coalesce(owner_subject_id,'') FROM stacks
+            WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL FOR NO KEY UPDATE`, tenantID, stackID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		affected, _ := res.RowsAffected()
-		if affected == 0 {
-			return ErrNotFound
+		if end != nil && end.OwnerID != owner {
+			return ErrConflict
 		}
 		if err := purgeDeletedStackContentTx(ctx, tx, tenantID, stackID); err != nil {
 			return err
@@ -197,7 +231,26 @@ func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID s
 			return err
 		}
 		ended, err = releaseDeletedStackBindingsTx(ctx, tx, tenantID, stackID, s.serverEventProjector)
-		return err
+		if err != nil {
+			return err
+		}
+		if end != nil {
+			if err := backupstore.LockHomeEndTx(ctx, tx, tenantID, stackID); err != nil {
+				return err
+			}
+		}
+		// Take the clock after waits for the row and outstanding content
+		// writers. The archive and each store get the very same instant.
+		var at time.Time
+		if err = tx.QueryRowContext(ctx, `UPDATE stacks
+            SET deleted_at=clock_timestamp(),status='stopped',updated_at=clock_timestamp()
+            WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL RETURNING deleted_at`, tenantID, stackID).Scan(&at); err != nil {
+			return err
+		}
+		if end != nil {
+			return backupstore.ConfirmHomeEndTx(ctx, tx, tenantID, stackID, *end, at)
+		}
+		return nil
 	})
 	if err == nil {
 		s.announceServerEvents(ended...)
@@ -228,21 +281,54 @@ func purgeDeletedStackContentTx(ctx context.Context, tx *sql.Tx, tenantID, stack
 	// The exclusive stack content lock waits for every in-flight job payload
 	// write of this stack, so the jobs statement below sees the rows it must
 	// strip; a writer that arrives after the deletion commits is refused by
-	// lockLiveStackTx instead.
+	// LockLiveStackTx instead.
 	if err := LockStackJobsTx(ctx, tx, tenantID, stackID); err != nil {
 		return err
 	}
 	for _, statement := range []string{
 		`DELETE FROM stack_spec_files WHERE tenant_id = $1 AND stack_id = $2`,
 		`DELETE FROM stack_disk_archive WHERE tenant_id = $1 AND stack_id = $2`,
-		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' - 'privileged_route_settlement_pending' - 'home_reach_change' WHERE tenant_id = $1 AND id = $2`,
-		`UPDATE jobs SET payload_json = payload_json - 'spec' - 'stack_spec_v2' WHERE tenant_id = $1 AND stack_id = $2`,
+		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' - 'import_candidate_inventory' - 'import_candidate_validation' - 'import_candidate_successor_sha256' - 'privileged_route_settlement_pending' - 'home_reach_change' - 'rolled_back_setup' WHERE tenant_id = $1 AND id = $2`,
+		`UPDATE jobs SET payload_json = payload_json - 'spec' - 'stack_spec_v2' - 'import_candidate_validation' WHERE tenant_id = $1 AND stack_id = $2`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, tenantID, stackID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return clearHomeAssistantAttachmentsTx(ctx, tx, tenantID, stackID)
+}
+
+// retainedHomeAssistantAttachment holds for a row b that keeps anything a person
+// attached, or an attachment still being verified.
+const retainedHomeAssistantAttachment = `(b.token_enc IS NOT NULL OR b.endpoint IS NOT NULL OR b.lease_id IS NOT NULL OR b.configure_granted OR b.settings_json <> '{}'::jsonb)`
+
+// clearHomeAssistantAttachmentsTx removes token, address, lease, settings and
+// grants of a deleted stack's stored attachments, managed ones too: nothing can
+// use them without the stack. The caller holds LockStackJobsTx, which excludes
+// attaching and detaching, so the row order does not matter. The keys and
+// addresses of local reads of the stack go with them.
+func clearHomeAssistantAttachmentsTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE home_assistant_owner_bindings b
+		SET endpoint = NULL, token_enc = NULL, lease_id = NULL, settings_json = '{}'::jsonb, configure_granted = false
+		WHERE b.tenant_id = $1 AND b.stack_id = $2 AND `+retainedHomeAssistantAttachment, tenantID, stackID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM home_assistant_local_reads r USING services v
+		WHERE r.tenant_id = $1 AND v.tenant_id = r.tenant_id AND v.id = r.service_id AND v.stack_id = $2`, tenantID, stackID)
+	return err
+}
+
+// EndHomeAssistantLocalReadTx ends the local read of one application, by its owner or with
+// their approval of the application: key, address, grant and mark go, so it occupies no Home
+// Assistant any more and an attempt still under way finds nothing to connect. What stays of
+// one that was connected is only that no stored access token takes its place.
+func EndHomeAssistantLocalReadTx(ctx context.Context, tx *sql.Tx, tenantID, serviceID string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM home_assistant_local_reads WHERE tenant_id = $1 AND service_id = $2 AND narrow_since IS NULL`, tenantID, serviceID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE home_assistant_local_reads SET key_enc = '', endpoint = NULL, installation = NULL, grant_json = NULL, mark = '' WHERE tenant_id = $1 AND service_id = $2`, tenantID, serviceID)
+	return err
 }
 
 // refuseWithOrderedServerTx keeps a home that still has a server its restore
@@ -356,18 +442,39 @@ func (s *PostgresStore) CompareAndSwapStackConfig(ctx context.Context, command S
 func compareAndSwapStackConfigTx(ctx context.Context, tx *sql.Tx, prepared StackConfigCAS) (*Stack, error) {
 	current, err := scanStack(tx.QueryRowContext(ctx, `SELECT id, tenant_id, instance_id, owner_subject_id, homelab_id, stackkit_instance_id, name, description,
  mode, status, config_json::text, services_json::text, runtime_summary_json::text, drift_status, drift_checked_at,
- created_at, updated_at, deleted_at FROM stacks WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND updated_at=$3 FOR UPDATE`, prepared.TenantID, prepared.StackID, prepared.ExpectedUpdatedAt))
+ created_at, updated_at, deleted_at FROM stacks WHERE tenant_id=$1 AND id=$2 AND deleted_at IS NULL AND updated_at=$3 FOR NO KEY UPDATE`, prepared.TenantID, prepared.StackID, prepared.ExpectedUpdatedAt))
 	if err == sql.ErrNoRows {
 		return nil, ErrConflict
 	}
 	if err != nil {
 		return nil, err
 	}
+	// Match deletion's row-before-advisory order. A non-key row lock
+	// lets an in-flight job finish its foreign-key check before this fence.
+
+	if prepared.RequireNoJobs {
+		if err := LockStackJobsTx(ctx, tx, prepared.TenantID, prepared.StackID); err != nil {
+			return nil, err
+		}
+		var exists bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE tenant_id=$1 AND stack_id=$2)`,
+			prepared.TenantID, prepared.StackID).Scan(&exists)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, ErrConflict
+		}
+	}
 	config, err := settlePendingStackSpec(current.Config, prepared)
 	if err != nil {
 		return nil, err
 	}
 	config, err = keepHomeReachChange(current.Config, config, prepared.HomeReach)
+	if err != nil {
+		return nil, err
+	}
+	config, err = keepRolledBackSetup(current.Config, config, prepared.RolledBackSetup)
 	if err != nil {
 		return nil, err
 	}

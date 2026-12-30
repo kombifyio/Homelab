@@ -22,8 +22,8 @@ const (
 	// ReasonAdvisoryFeedUnverified: the feed is absent, unreadable, does not
 	// match its receipt or is older than MaxFeedAge.
 	ReasonAdvisoryFeedUnverified = "advisory_feed_unverified"
-	// ReasonUpstreamUnverified: the feed could not read the application's
-	// registry or advisory source.
+	// ReasonUpstreamUnverified: the application, registry or advisory
+	// source could not be verified across all matching observations.
 	ReasonUpstreamUnverified = "upstream_unverified"
 	// ReasonInstalledVersionUnknown: the node reported no comparable version
 	// or digest of the running image.
@@ -85,6 +85,9 @@ type Evaluation struct {
 	ReasonCode     string
 	ObservedAt     *time.Time
 	Installed      string
+	// SharedRepository admits only common observations. It never grants
+	// a version offer, an update name or a qualification.
+	SharedRepository bool
 	// Newer lists every newer version, newest first, each with its
 	// recommendation. A major version carries no digest to install.
 	Newer        []Offer
@@ -115,6 +118,9 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 	}
 	application, ok := s.Application(image)
 	if !ok {
+		if s.index[imageKey(image)] == ambiguousApplication {
+			return s.sharedEvaluation(image, label)
+		}
 		return Evaluation{}
 	}
 	observedAt := application.ObservedAt.UTC()
@@ -149,6 +155,22 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 		order, _ := appcatalog.CompareVersions(out.Newer[i].Version, out.Newer[j].Version)
 		return order > 0
 	})
+	var high []Advisory
+	out.Advisories, high = applicationAdvisories(application, installed)
+	out.SecurityFix = securityFix(high, sameMajorOffers(installed, out.Newer))
+	recommend(installed, out.Newer, out.SecurityFix, high, time.Now().UTC())
+	for i := range out.Newer {
+		if out.Newer[i].Tested && out.Newer[i].Recommendation.Step != StepMajor {
+			tested := out.Newer[i]
+			out.LatestTested = &tested
+			break
+		}
+	}
+	return out
+}
+
+func applicationAdvisories(application *Application, installed string) ([]AdvisoryFact, []Advisory) {
+	var facts []AdvisoryFact
 	pinned := sameVersion(installed, application.Current.Version)
 	var high []Advisory
 	for _, advisory := range application.Advisories {
@@ -169,18 +191,9 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 		} else if fact.High {
 			high = append(high, advisory)
 		}
-		out.Advisories = append(out.Advisories, fact)
+		facts = append(facts, fact)
 	}
-	out.SecurityFix = securityFix(high, sameMajorOffers(installed, out.Newer))
-	recommend(installed, out.Newer, out.SecurityFix, high, time.Now().UTC())
-	for i := range out.Newer {
-		if out.Newer[i].Tested && out.Newer[i].Recommendation.Step != StepMajor {
-			tested := out.Newer[i]
-			out.LatestTested = &tested
-			break
-		}
-	}
-	return out
+	return facts, high
 }
 
 func (s Status) qualified(application *Application, candidate Candidate, image string, context QualificationContext) bool {
@@ -188,8 +201,17 @@ func (s Status) qualified(application *Application, candidate Candidate, image s
 	return ok
 }
 
+// QualificationModulePattern matches the full runtime ID in the signed
+// receipt schema (stackkit-app-update-qualification-v1.schema.json).
+// The hold check uses the same expression for persisted claims.
+const QualificationModulePattern = `^stackkits-[a-z0-9]+(-[a-z0-9]+)*-runtime$`
+
+var qualificationModuleID = regexp.MustCompile(QualificationModulePattern)
+
 func (s Status) qualificationFor(application *Application, candidate Candidate, image string, context QualificationContext, now time.Time) (QualificationEntry, bool) {
-	if s.qualification == nil || context.Arch == "" || context.Kit == "" || context.OSPin == "" {
+	if s.qualification == nil || len(application.CatalogModule) > 128 ||
+		!qualificationModuleID.MatchString(application.CatalogModule) ||
+		context.Arch == "" || context.Kit == "" || context.OSPin == "" {
 		return QualificationEntry{}, false
 	}
 	oldDigest := appcatalog.ParseImage(image).Digest
@@ -201,7 +223,7 @@ func (s Status) qualificationFor(application *Application, candidate Candidate, 
 		return QualificationEntry{}, false
 	}
 	for _, entry := range s.qualification.Entries {
-		if entry.Module != application.Module ||
+		if entry.Module != application.CatalogModule ||
 			(entry.PlatformArch != context.Arch && entry.PlatformArch != "linux/"+context.Arch) ||
 			entry.Kit != context.Kit || entry.OSPin != context.OSPin ||
 			entry.TargetIndexDigest != candidate.Digest ||
@@ -260,30 +282,43 @@ func safeHTTPS(raw string) string {
 	return raw
 }
 
-// installedVersion is the version the node runs: the measured tag or label,
-// else the version whose digest the running image carries.
+// A moving major names a release line. Prefer an exact signed digest
+// match to a label that may have come from the image's base layer.
 func installedVersion(application *Application, image, label string) string {
-	if current, _, _ := appcatalog.CurrentVersion(image, label); current != "" {
-		return current
-	}
-	digest := appcatalog.ParseImage(image).Digest
-	if digest == "" {
+	ref := appcatalog.ParseImage(image)
+	current, _, _ := appcatalog.CurrentVersion(image, label)
+	if ref.MajorAlias() && ref.Digest == "" {
 		return ""
 	}
-	if application.Current.Digest == digest {
-		return strings.TrimPrefix(application.Current.Version, "v")
+	if current != "" && !ref.MajorAlias() || ref.Digest == "" {
+		return current
+	}
+	version := ""
+	if application.Current.Digest == ref.Digest {
+		version = strings.TrimPrefix(application.Current.Version, "v")
 	}
 	for _, candidate := range application.Candidates {
-		if candidate.Digest == digest {
-			return strings.TrimPrefix(candidate.Version, "v")
-		}
+		matched := candidate.Digest == ref.Digest
 		for _, platform := range candidate.Platforms {
-			if platform == digest {
-				return strings.TrimPrefix(candidate.Version, "v")
+			matched = matched || platform == ref.Digest
+		}
+		if matched {
+			value := strings.TrimPrefix(candidate.Version, "v")
+			if version != "" && version != value {
+				return ""
 			}
+			version = value
 		}
 	}
-	return ""
+	if ref.MajorAlias() {
+		if version == "" {
+			// A base image label cannot overrule missing digest evidence.
+			return ""
+		}
+		resolved, _, _ := appcatalog.CurrentVersion(image, version)
+		return resolved
+	}
+	return version
 }
 
 func sameVersion(a, b string) bool {

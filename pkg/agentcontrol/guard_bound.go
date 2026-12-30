@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -52,6 +54,9 @@ type PollOptions struct {
 	// KnownCommands are the command IDs the Guard holds in its durable journal
 	// without an acknowledged terminal outcome. They are never re-offered.
 	KnownCommands []string
+	// JournalUnreadable: the Guard could not read its journal. Nothing is offered
+	// again or ended on the ground that it does not name a command.
+	JournalUnreadable bool
 	// ObserveOnly withholds mutating commands: the Guard authenticated with a
 	// bearer credential alone (no key-bound identity) and may only observe.
 	ObserveOnly bool
@@ -177,8 +182,15 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 }
 
 func (h *Hub) pollBoundWithRetries(ctx context.Context, opts PollOptions, bound bool) (*Offer, error) {
+	approvals := &handOutApprovals{read: map[string]error{}, confirm: map[string]ConfirmHandOut{}}
 	for attempt := 0; attempt < 8; attempt++ {
-		offer, retry, err := h.pollBoundOnce(ctx, opts, bound)
+		offer, retry, err := h.pollBoundOnce(ctx, opts, bound, approvals)
+		if err == nil && approvals.ask != "" {
+			// Read outside the dispatch transaction: it holds a connection and
+			// the lock of this worker.
+			h.readApproval(ctx, opts, approvals)
+			continue
+		}
 		if err != nil || offer != nil || !retry {
 			return offer, err
 		}
@@ -186,7 +198,83 @@ func (h *Hub) pollBoundWithRetries(ctx context.Context, opts PollOptions, bound 
 	return nil, nil
 }
 
-func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (*Offer, bool, error) {
+// handOutApprovals holds the approvals read during one pass over the queue.
+type handOutApprovals struct {
+	read    map[string]error
+	confirm map[string]ConfirmHandOut
+	// A dispatched command may still return its original result even
+	// if the current Guard can no longer safely receive another copy.
+	withheld []string
+	// ask names the command whose approval must be read before the pass goes on.
+	ask string
+}
+
+// requiresHandOutApproval reports operations that control an adopted or host
+// container and must pass transactional hand-out approval before forwarding.
+func requiresHandOutApproval(command *agentpb.StackKitCommand) bool {
+	if command == nil {
+		return false
+	}
+	switch command.Operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL, agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION:
+		return true
+	default:
+		return false
+	}
+}
+
+// known reports whether the approval behind this command was read, and asks for
+// it otherwise. A command that acts on no container needs none.
+func (a *handOutApprovals) known(id string, command *agentpb.StackKitCommand) (bool, error) {
+	if !requiresHandOutApproval(command) {
+		return true, nil
+	}
+	err, read := a.read[id]
+	if !read {
+		a.ask = id
+	}
+	return read, err
+}
+
+// holds locks the approval that was read until the dispatch transaction ends,
+// and asks for it again when it changed since or something else holds it.
+func (a *handOutApprovals) holds(ctx context.Context, tx *sql.Tx, id string) bool {
+	confirm := a.confirm[id]
+	if confirm == nil {
+		return true
+	}
+	held, err := confirm(ctx, tx)
+	if err == nil && held {
+		return true
+	}
+	if err != nil {
+		slog.Warn("typed_command_approval_not_held", "command_id", id, "error", secrets.Redact(err.Error()))
+	}
+	a.ask = id
+	return false
+}
+
+func (h *Hub) readApproval(ctx context.Context, opts PollOptions, approvals *handOutApprovals) {
+	h.mu.Lock()
+	admit := h.admitHandOut
+	h.mu.Unlock()
+	id := approvals.ask
+	approvals.ask = ""
+	err := errors.New("no approval authority is configured")
+	var confirm ConfirmHandOut
+	if admit != nil {
+		confirm, err = admit(ctx, opts.TenantID, opts.AgentID, id)
+	}
+	if err == nil && confirm == nil {
+		err = errors.New("the approval cannot be held")
+	}
+	if err != nil && !errors.Is(err, ErrApprovalEnded) {
+		slog.Warn("typed_command_approval_unread", "command_id", id, "error", secrets.Redact(err.Error()))
+	}
+	approvals.read[id], approvals.confirm[id] = err, confirm
+}
+
+func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool, approvals *handOutApprovals) (*Offer, bool, error) {
 	tx, err := h.tenantTx(ctx, opts.TenantID)
 	if err != nil {
 		return nil, false, err
@@ -199,10 +287,13 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 		return nil, false, err
 	}
 
-	if bound && !opts.ObserveOnly {
-		offer, retry, reofferErr := h.reofferUnknownDispatched(ctx, tx, opts)
+	if bound && !opts.ObserveOnly && !opts.JournalUnreadable {
+		offer, retry, reofferErr := h.reofferUnknownDispatched(ctx, tx, opts, approvals)
 		if reofferErr != nil {
 			return nil, false, reofferErr
+		}
+		if approvals.ask != "" {
+			return nil, true, nil
 		}
 		if offer != nil || retry {
 			if err := tx.Commit(); err != nil {
@@ -254,6 +345,20 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 		command := &agentpb.StackKitCommand{}
 		if err := protojson.Unmarshal(c.payload, command); err != nil {
 			return nil, false, err
+		}
+		// During an upgrade a stored command can still carry bare area
+		// ids. Never forward such a request to an older Guard and CLI.
+		if stackkitcommand.IsHomeGraphSyncOperation(command.Operation) {
+			if _, _, err := stackkitcommand.DecodeHomeGraphSyncRequest(command.HomeGraphSyncRequest); err != nil {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE typed_agent_commands SET state = 'failed', completed_at = now(),
+					    error = 'home graph request needs a new projection',
+					    ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
+					WHERE command_id = $1 AND state = 'queued'`, c.id); err != nil {
+					return nil, false, err
+				}
+				continue
+			}
 		}
 		if command.UpdateInspection != nil || command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
 			// Inspections originate only from an authenticated idle poll. Retire
@@ -345,6 +450,27 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 				// outcome; this one waits, observation-only commands do not.
 				continue
 			}
+		}
+		if read, approvalErr := approvals.known(c.id, command); !read {
+			return nil, true, nil
+		} else if errors.Is(approvalErr, ErrApprovalEnded) {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE typed_agent_commands SET state = 'failed', error = $4, completed_at = now(),
+				    ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
+				WHERE tenant_id = $1 AND agent_id = $2 AND command_id = $3 AND state = 'queued'
+			`, opts.TenantID, opts.AgentID, c.id, cancelledBeforeDispatchPrefix+approvalEndedMarker+ErrApprovalEnded.Error()); err != nil {
+				return nil, false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, false, err
+			}
+			return nil, true, nil
+		} else if approvalErr != nil {
+			// Unread is no answer: the command stays queued until its expiry.
+			continue
+		}
+		if !approvals.holds(ctx, tx, c.id) {
+			return nil, true, nil
 		}
 		digest, err := guardbinding.DigestOf(command)
 		if err != nil {
@@ -477,21 +603,34 @@ func offerApplicationRead(ctx context.Context, tx *sql.Tx, opts PollOptions) (*O
 // retry result tells the caller to look again after a state change. Automatic
 // updates are single use. A replacement Guard with an empty journal cannot
 // establish that the previous Guard did nothing. Keep the original dispatch
-// available for its result and never offer it again.
-func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts PollOptions) (*Offer, bool, error) {
-	known, err := json.Marshal(append([]string{}, opts.KnownCommands...))
+// available for its result and never offer it again. A command whose approval
+// ended is not offered again either: the first offer can still arrive, so it
+// keeps its state until its authority expires.
+func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts PollOptions, approvals *handOutApprovals) (*Offer, bool, error) {
+	skip := append([]string{}, opts.KnownCommands...)
+	skip = append(skip, approvals.withheld...)
+	for id, approvalErr := range approvals.read {
+		if approvalErr != nil {
+			skip = append(skip, id)
+		}
+	}
+	known, err := json.Marshal(skip)
 	if err != nil {
 		return nil, false, err
 	}
 	var id, digest string
 	var payload []byte
 	var expires time.Time
+	var expired bool
 	err = tx.QueryRowContext(ctx, `
-		SELECT command_id, command_json, COALESCE(payload_digest, ''), authority_expires_at
+		SELECT command_id, command_json, COALESCE(payload_digest, ''), authority_expires_at, authority_expires_at <= now()
 		FROM typed_agent_commands
 		WHERE tenant_id = $1 AND agent_id = $2 AND command_family = 'stackkit' AND state = 'dispatched'
 		  AND contract_version = $3 AND authority_expires_at IS NOT NULL
-		  AND NOT (command_json ? 'rilExecutionProof')
+		  -- The proof of a governed command is gone once it was handed out, so it is
+		  -- never offered again. It only ends here, well after its authority: a start
+		  -- at the last moment is in the journal by then.
+		  AND (NOT (command_json ? 'rilExecutionProof') OR authority_expires_at <= now() - interval '2 minutes')
 		  AND NOT (command_json ? 'automaticPolicyAuthorized')
     AND NOT (command_json ? 'releaseObservation')
     AND NOT (command_json ? 'updateInspection')
@@ -500,14 +639,14 @@ func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts Pol
 		ORDER BY created_at
 		FOR UPDATE SKIP LOCKED
 		LIMIT 1
-	`, opts.TenantID, opts.AgentID, guardbinding.ContractVersion, string(known), reofferAfter.Seconds()).Scan(&id, &payload, &digest, &expires)
+	`, opts.TenantID, opts.AgentID, guardbinding.ContractVersion, string(known), reofferAfter.Seconds()).Scan(&id, &payload, &digest, &expires, &expired)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
-	if !expires.After(time.Now()) {
+	if expired {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE typed_agent_commands
 			SET state = 'failed', completed_at = now(), mutating = false,
@@ -521,6 +660,21 @@ func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts Pol
 	command := &agentpb.StackKitCommand{}
 	if err := protojson.Unmarshal(payload, command); err != nil {
 		return nil, false, err
+	}
+	if stackkitcommand.IsHomeGraphSyncOperation(command.Operation) {
+		// The first dispatch can still arrive. Keep its outcome fence
+		// until the normal expiry, but never resend an obsolete request
+		// or send references to a downgraded Guard.
+		_, _, err := stackkitcommand.DecodeHomeGraphSyncRequest(command.HomeGraphSyncRequest)
+		if err != nil || !containsCapability(opts.Capabilities, stackkitcommand.HomeGraphInstallationCapability) ||
+			(stackkitcommand.HomeGraphSyncNeedsAreaRemoval(command.HomeGraphSyncRequest) &&
+				!containsCapability(opts.Capabilities, stackkitcommand.HomeGraphAreaRemovalCapability)) {
+			approvals.withheld = append(approvals.withheld, id)
+			return nil, true, nil
+		}
+	}
+	if read, approvalErr := approvals.known(id, command); !read || approvalErr != nil || !approvals.holds(ctx, tx, id) {
+		return nil, true, nil
 	}
 	if digest == "" {
 		if digest, err = guardbinding.DigestOf(command); err != nil {

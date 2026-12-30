@@ -17,6 +17,7 @@ import (
 	"github.com/kombifyio/homelab/internal/providercatalog"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -607,7 +608,7 @@ func (s *Service) mayOrder(ctx context.Context, a *attempt, send func(ordering c
 			WHERE tenant_id = $1 AND stack_id = $2 AND copy_state <> 'included'`, a.home.TenantID, a.home.StackID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_wipe_after = NULL, store_given_up = false
+		_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_wipe_after = NULL, `+backupstore.ClearCopyRelease+`, store_given_up = false
 			WHERE tenant_id = $1 AND id = $2 AND state = 'open' AND store_wiped_at IS NULL`, a.home.TenantID, a.runID)
 		return err
 	})

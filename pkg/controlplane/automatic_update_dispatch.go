@@ -13,9 +13,19 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	wire "github.com/kombifyio/stackkits/contracts/advancedcapability"
 )
+
+// UnboundModuleRollback identifies an uncleared rollback whose stored
+// module cannot identify a runtime. Like a claim without a module, it
+// still holds the exact failed digest for this server and workload.
+// Both callers scope the claims alias c before applying this predicate.
+const UnboundModuleRollback = `c.hold_cleared_at IS NULL
+ AND c.status IN ('rolled_back','rollback_failed')
+ AND c.application_module IS NOT NULL
+ AND (length(c.application_module)>128 OR c.application_module !~ '` + appreleases.QualificationModulePattern + `')`
 
 // Only the durable command transaction may add this recovery input. Queue
 // snapshots replace result_json, never the running job's recovery payload.
@@ -125,10 +135,13 @@ func BindAutomaticUpdateTx(ctx context.Context, tx *sql.Tx, tenant, agent string
 	var server, workload, module string
 	var deadline, claimedAt, decidedAt time.Time
 	err = tx.QueryRowContext(ctx, `
-  SELECT server_id,workload_ref,execute_before,created_at,updated_at,application_module FROM app_update_policy_claims
+  SELECT server_id,workload_ref,execute_before,created_at,updated_at,application_module FROM app_update_policy_claims claim
   WHERE tenant_id=$1 AND id=$2 AND status='dispatched'
    AND expected_old_platform_manifest_digest=$3 AND target_index_digest=$4 AND target_version=$5 AND execute_before>clock_timestamp()
    AND NOT app_update_release_held(tenant_id,server_id,workload_ref,application_module,target_index_digest,target_version)
+   AND NOT EXISTS (SELECT 1 FROM app_update_policy_claims c
+     WHERE c.tenant_id=claim.tenant_id AND c.server_id=claim.server_id AND c.workload_ref=claim.workload_ref
+       AND c.target_index_digest=claim.target_index_digest AND `+UnboundModuleRollback+`)
   FOR UPDATE`, tenant, cmd.CommandId, scope.ExpectedOldPlatformManifestDigest, cmd.ApplicationDigest, cmd.ApplicationVersion).Scan(&server, &workload, &deadline, &claimedAt, &decidedAt, &module)
 	if err != nil {
 		return zero, err

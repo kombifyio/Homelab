@@ -136,16 +136,34 @@ func (o *Orchestrator) modernNodeRetryDecision(ctx context.Context, stack *orche
 	return true, binding, "", nil
 }
 
-func validateModernNodeRetrySource(source controlplane.Job, stackID string) error {
-	state := canonicalEnrollmentJobState(source.State)
-	canceledChange := false
-	if state == string(jobs.JobStateCancelled) {
-		change, err := jobs.ModernChangeFromPayload(source.Payload)
-		canceledChange = err == nil && change != nil
-	}
+// withdrawnFirstSetup: the owner took the approval back before anything was
+// sent. They may start the setup again with a new one.
+func withdrawnFirstSetup(jobType, state string, result map[string]any) bool {
+	_, withdrawn := jobs.ApplicationConsentJobMarks(result)
+	return withdrawn && strings.EqualFold(strings.TrimSpace(jobType), string(jobs.JobTypeDeploy)) &&
+		canonicalEnrollmentJobState(state) == string(jobs.JobStateCancelled)
+}
+
+// retryableDeploy: a failed deploy, or a canceled one that is unfinished like
+// it. Only its own retry may finish a canceled Modern change (the deploy
+// refuses everything else).
+func retryableDeploy(source controlplane.Job, stackID string) bool {
 	if strings.TrimSpace(source.StackID) != strings.TrimSpace(stackID) ||
-		strings.ToLower(strings.TrimSpace(source.Type)) != string(jobs.JobTypeDeploy) ||
-		(state != string(jobs.JobStateFailed) && !canceledChange) {
+		strings.ToLower(strings.TrimSpace(source.Type)) != string(jobs.JobTypeDeploy) {
+		return false
+	}
+	switch canonicalEnrollmentJobState(source.State) {
+	case string(jobs.JobStateFailed):
+		return true
+	case string(jobs.JobStateCancelled):
+		change, err := jobs.ModernChangeFromPayload(source.Payload)
+		return (err == nil && change != nil) || withdrawnFirstSetup(source.Type, source.State, source.Result)
+	}
+	return false
+}
+
+func validateModernNodeRetrySource(source controlplane.Job, stackID string) error {
+	if !retryableDeploy(source, stackID) {
 		return fmt.Errorf("%w: source job is not a failed deploy for this stack", ErrRolloutRetryInvalid)
 	}
 	return nil

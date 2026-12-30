@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,11 +97,16 @@ func storedPlanNeedsRollout(reasonCode string) bool {
 // upgrade Homelab never sent because the node lacks the target CLI. Such a
 // failed job leaves the deployment as it was.
 func StackKitRefusedBeforeChange(reasonCode string) bool {
-	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped ||
-		reasonCode == StackKitReasonRestartPlanChanged || reasonCode == stackKitReasonRuntimeConvergencePending ||
-		reasonCode == StackKitReasonTargetCLINotInstalled || reasonCode == StackKitReasonUpdatesOnHold ||
-		reasonCode == StackKitReasonStaleOperationsDigest ||
-		reasonCode == StackKitReasonUpgradeSourceTooOld || reasonCode == StackKitReasonUpgradeServiceStopped || storedPlanNeedsRollout(reasonCode)
+	return slices.Contains(refusedBeforeChange, reasonCode)
+}
+
+var refusedBeforeChange = []string{
+	StackKitReasonUpgradeKitUnsupported, StackKitReasonServiceStopped,
+	StackKitReasonRestartPlanChanged, stackKitReasonRuntimeConvergencePending,
+	StackKitReasonTargetCLINotInstalled, StackKitReasonUpdatesOnHold,
+	StackKitReasonStaleOperationsDigest, StackKitReasonChangeNotUndoable, StackKitReasonServerNotRestored,
+	StackKitReasonUpgradeSourceTooOld, StackKitReasonUpgradeServiceStopped,
+	StackKitReasonStoredPlanRegenerateRequired, StackKitReasonStoredPlanUpgradeRequired, StackKitReasonStoredPlanInvalid,
 }
 
 // storedPlanRolloutHint is the operator text for storedPlanNeedsRollout.
@@ -149,6 +155,12 @@ func (e *StackKitLifecycleFailedError) Error() string {
 	if e.Failure.ReasonCode == StackKitReasonUpgradeServiceStopped {
 		return e.Failure.Message + " (" + StackKitReasonUpgradeServiceStopped + ")"
 	}
+	if e.Failure.ReasonCode == StackKitReasonChangeNotUndoable {
+		return "the last change of the server was not undone, because that no longer applies (" + e.Failure.Message + "); nothing was changed"
+	}
+	if e.Failure.ReasonCode == StackKitReasonServerNotRestored {
+		return serverNotRestoredText(e.Failure.Message)
+	}
 	if e.Failure.ReasonCode == StackKitReasonUpgradeUnfinished {
 		return "the StackKits update is not finished yet; start it again and it continues (" + StackKitReasonUpgradeUnfinished + ")"
 	}
@@ -192,6 +204,7 @@ type stackKitFailureEnvelope struct {
 		RetryAfter       string   `json:"retryAfter"`
 		AccessPolicyRefs []string `json:"accessPolicyRefs"`
 		Output           string   `json:"output"`
+		TimedOut         bool     `json:"timedOut"`
 		Error            string   `json:"error"`
 		Message          string   `json:"message"`
 	} `json:"data"`
@@ -219,6 +232,65 @@ func (e stackKitFailureEnvelope) serviceDenial() (stackKitFailureEnvelope, bool)
 	return inner, true
 }
 
+// Guard wraps the exact service logs CLI result in its transport envelope.
+// A service can print anything. A log line, an error message or another
+// command must never admit a release of the node's stored description.
+func (e stackKitFailureEnvelope) failedLogCommand(exit int32) bool {
+	return exit != 0 && e.SchemaVersion == stackkitcommand.CommandResultVersion && e.Status == "failed" &&
+		e.Command == StackKitLifecycleServiceLogs && e.Data.SchemaVersion == "" && e.Data.Code == "" &&
+		e.Data.ReasonCode == "" && e.Data.Retryable == nil && len(e.Data.Output) <= 64<<10
+}
+
+// A Guard failure can precede CLI execution. Distinguish an absent or
+// unreadable report from a valid failure whose code we don't recognize.
+// Only report known categories. Neither stdout nor stderr is safe to copy.
+func (e stackKitFailureEnvelope) serviceLogFailure(result *agentpb.StackKitResult) typedStackKitFailure {
+	if !e.failedLogCommand(result.ExitCode) {
+		return typedStackKitFailure{ReasonCode: "service_logs_invalid_result"}
+	}
+	if e.Data.TimedOut {
+		return typedStackKitFailure{ReasonCode: "service_logs_timeout"}
+	}
+	if e.Data.Output == "" {
+		return typedStackKitFailure{ReasonCode: "service_logs_no_result"}
+	}
+	var native stackKitFailureEnvelope
+	if json.Unmarshal([]byte(e.Data.Output), &native) != nil ||
+		native.SchemaVersion != stackkitcommand.CommandResultVersion || native.Command != "stackkit service logs" ||
+		(native.Status != "failed" && native.Status != "denied") ||
+		native.Data.SchemaVersion != "stackkit.actionable-error/v1" || native.Data.Code != "stackkit_command_failed" ||
+		native.Data.Retryable == nil || native.Data.Output != "" || native.Data.Error != "" {
+		return typedStackKitFailure{ReasonCode: "service_logs_invalid_result"}
+	}
+	return native.logReason()
+}
+
+func (native stackKitFailureEnvelope) logReason() typedStackKitFailure {
+	reason := native.Data.ReasonCode
+	if reason == "invalid_stackspec" || reason == stackkitcommand.PrivilegedRouteOwnerDecision {
+		if native.Status != "failed" || *native.Data.Retryable || native.Data.RetryAfter != "" {
+			return typedStackKitFailure{ReasonCode: "service_logs_invalid_result"}
+		}
+		return typedStackKitFailure{ReasonCode: reason}
+	}
+	switch reason {
+	case "invalid_log_limit", "invalid_log_cursor", "unknown_service", "unknown_action", "workload_manager_conflict",
+		"desired_state_plan_changed", "desired_state_contract_changed", "workspace_missing", "logs_failed", "logs_denied",
+		"service_retained_apply_unusable", "service_apply_unfinished", "service_runtime_unavailable", "service_logs_not_supported",
+		"invalid_inventory", "migration_required", "migration_blocked", "authority_load", "resolve_failed", "resolved_plan_invalid", "resolved_plan_unavailable",
+		"generation_authorization_failed", "apply_authorization_failed", "request_too_large", "unsupported_media_type",
+		"resolve_busy", "operational_surface_unavailable", "authorization_time_mismatch", "origin_tls_rejected",
+		"invalid_plan", "invalid_contract", "non_canonical", "hash_mismatch", "binding_mismatch", "invalid_path", "path_escape",
+		"duplicate_artifact", "artifact_missing", "artifact_changed", "incompatible_component", "execution_readiness_blocked",
+		"renderer_not_implemented", "executor_not_implemented", "executor_failed", "verifier_not_implemented", "apply_evidence_set_mismatch",
+		"duplicate_apply_evidence", "apply_evidence_freshness", "apply_evidence_untrusted", "io",
+		"docker_missing", "docker_bridge_failed", "docker_socket_denied", "docker_daemon_failed", "oom_killed",
+		"disk_full", "clock_skew", "host_resource_shortage", "health_timeout", "registry_rate_limited", "registry_unreachable":
+		return typedStackKitFailure{ReasonCode: reason}
+	}
+	return typedStackKitFailure{ReasonCode: "service_logs_command_failed"}
+}
+
 // typedStackKitFailureFromResult reads the actionable detail of a command
 // that Guard and the transport have already matched to the pending operation.
 func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKitFailure {
@@ -230,6 +302,13 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 	}
 	var envelope stackKitFailureEnvelope
 	if json.Unmarshal(result.CommandResultJson, &envelope) != nil {
+		return typedStackKitFailure{}
+	}
+	if envelope.Command == StackKitLifecycleServiceLogs {
+		return envelope.serviceLogFailure(result)
+	}
+	if envelope.Command == "stackkit service logs" {
+		// Native documents are only evidence inside the Guard response.
 		return typedStackKitFailure{}
 	}
 	if envelope.SchemaVersion == stackkitcommand.CommandResultVersion &&

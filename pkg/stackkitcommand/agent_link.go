@@ -57,6 +57,67 @@ func AgentLinkRequestDigest(request []byte) string {
 	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
+// AgentLinkRequestBindingIdentity returns the canonical serverId and tenantId
+// of an AGENT_LINK_INSTALL request after strict bounded parsing.
+func AgentLinkRequestBindingIdentity(raw []byte) (serverID, tenantID string, err error) {
+	serverID, tenantID, err = parseAgentLinkRequest(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if serverID == "" || tenantID == "" {
+		return "", "", fmt.Errorf("agent link request requires serverId and tenantId")
+	}
+	return serverID, tenantID, nil
+}
+
+// parseAgentLinkRequest parses one bounded stackkit.home-agent-link-request/v1
+// JSON object with duplicate-key rejection and exact canonical names for
+// schema, serverId and tenantId (rejecting any Go JSON EqualFold variant).
+func parseAgentLinkRequest(raw []byte) (serverID, tenantID string, err error) {
+	if len(raw) == 0 || len(raw) > MaxAgentLinkRequestBytes {
+		return "", "", fmt.Errorf("StackKit agent link install requires one JSON request within %d bytes", MaxAgentLinkRequestBytes)
+	}
+	if err := rejectConnectorDuplicateKeys(raw); err != nil {
+		return "", "", err
+	}
+	var fields map[string]json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if decoder.Decode(&fields) != nil || decoder.Decode(new(any)) != io.EOF || len(fields) == 0 {
+		return "", "", fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
+	}
+	for name := range fields {
+		for _, canonical := range []string{"schema", "serverId", "tenantId"} {
+			if strings.EqualFold(name, canonical) && name != canonical {
+				return "", "", fmt.Errorf("StackKit agent link install request must use canonical %q key", canonical)
+			}
+		}
+	}
+	readField := func(key string) (string, bool, error) {
+		val, ok := fields[key]
+		if !ok {
+			return "", false, nil
+		}
+		var s string
+		if json.Unmarshal(val, &s) != nil || strings.TrimSpace(s) != s {
+			return "", true, fmt.Errorf("StackKit agent link install request has invalid %s", key)
+		}
+		return s, true, nil
+	}
+	schema, okSchema, err := readField("schema")
+	if err != nil || !okSchema || schema != AgentLinkRequestSchema {
+		return "", "", fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
+	}
+	serverID, _, err = readField("serverId")
+	if err != nil {
+		return "", "", err
+	}
+	tenantID, _, err = readField("tenantId")
+	if err != nil {
+		return "", "", err
+	}
+	return serverID, tenantID, nil
+}
+
 // validateAgentLinkCommand admits an install with Owner approval and one
 // bounded JSON request of the agent link schema, and a remove with Owner
 // approval and no request. They act on the identity workspace, never on a
@@ -77,18 +138,8 @@ func validateAgentLinkCommand(command *agentpb.StackKitCommand) error {
 		}
 		return nil
 	}
-	request := command.AgentLinkRequest
-	if len(request) == 0 || len(request) > MaxAgentLinkRequestBytes || !json.Valid(request) {
-		return fmt.Errorf("StackKit agent link install requires one JSON request within %d bytes", MaxAgentLinkRequestBytes)
-	}
-	var envelope struct {
-		Schema string `json:"schema"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(request))
-	if decoder.Decode(&envelope) != nil || decoder.Decode(new(any)) != io.EOF || envelope.Schema != AgentLinkRequestSchema {
-		return fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
-	}
-	return nil
+	_, _, err := parseAgentLinkRequest(command.AgentLinkRequest)
+	return err
 }
 
 // AgentLinkEvidence is what the node reports after an agent link operation.

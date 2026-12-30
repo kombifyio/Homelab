@@ -21,9 +21,11 @@
   import { refreshEmbeddedCloudSession } from "#lib/auth/embedded-session.js";
   import {
     buildSsoContinuationPath,
-    sanitizeAuthReturnTo,
+    resolveSsoReturnTo,
+    withAuthReturnTo,
   } from "#lib/auth/login-experience.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
+  import { deploymentMode } from "#lib/stores/deploymentMode.js";
   import {
     hostNavigationRequested,
     withHostNavigation,
@@ -36,9 +38,11 @@
   let returnUrl = $state("/dashboard");
   let isEmbedded = $state(false);
   let hostNavigation = $state(false);
+  let mounted = false;
 
   onMount(() => {
     if (!browser) return;
+    mounted = true;
 
     // Detect embedded mode
     const queryParams = new URLSearchParams(window.location.search);
@@ -47,7 +51,26 @@
     hostNavigation = isEmbedded && hostNavigationRequested(queryParams);
 
     void authenticate();
+
+    return () => {
+      mounted = false;
+    };
   });
+
+  function replaceContinuationUrl(exchanging = false): void {
+    const path = buildSsoContinuationPath({
+      returnTo: returnUrl,
+      embedded: isEmbedded,
+      hostNavigation,
+    });
+    // Preserve no credential. Reloading before the verified cookie has been
+    // adopted must not quietly resume the previous person's valid cookie.
+    window.history.replaceState(
+      window.history.state,
+      "",
+      exchanging ? path + "&exchange=pending" : path,
+    );
+  }
 
   async function authenticate(fresh = false): Promise<void> {
     status = "loading";
@@ -55,79 +78,88 @@
     const queryParams = new URLSearchParams(window.location.search);
 
     try {
-      // Extract token from URL fragment
+      // Extract token from URL fragment or query
       const hash = window.location.hash.substring(1);
       const params = new URLSearchParams(hash);
-      const token = params.get("token");
-      const returnPath =
-        params.get("return_url") ?? queryParams.get("return_url");
-
-      const target = sanitizeAuthReturnTo(returnPath ?? "/dashboard");
-      returnUrl = target;
-
+      const credentials = [
+        ...params.getAll("token"),
+        ...queryParams.getAll("token"),
+      ];
+      const token =
+        credentials.length === 1 ? credentials[0]?.trim() : undefined;
+      returnUrl = resolveSsoReturnTo(
+        window.location.search,
+        window.location.hash,
+      );
+      const exchanging =
+        !isEmbedded && (credentials.length > 0 || queryParams.has("exchange"));
+      replaceContinuationUrl(exchanging);
+      if (exchanging && !token)
+        throw new Error(tr("ui.auth.portalSignInDidNot"));
       if (isEmbedded) {
         const refreshed = await refreshEmbeddedCloudSession({ fresh });
         if (!refreshed) {
-          throw new Error(
-            tr("ui.authSso.yourKombifyCloudSessionCould"),
-          );
+          throw new Error(tr("ui.authSso.yourKombifyCloudSessionCould"));
         }
+        await deploymentMode.init(authStore.deploymentMode);
         await finishAuthentication();
         return;
       }
 
-      if (!token) {
-        // No token - check query params (alternative format)
-        const queryToken = queryParams.get("token");
-
-        if (!queryToken) {
-          throw new Error(tr("ui.authSso.noSsoTokenProvided"));
-        }
-
-        await completeLegacyLogin(queryToken);
-      } else {
+      if (token) {
         await completeLegacyLogin(token);
+        return;
       }
+
+      // A reload during the post-exchange handoff arrives here after
+      // replaceState stripped the one-time token. Confirm whether the browser
+      // already holds a verified session before failing.
+      await authStore.refreshSession({ embedded: false });
+      await deploymentMode.init(authStore.deploymentMode);
+      if (authStore.gatewayLoginRedirecting) return;
+      if (authStore.isAuthenticated) {
+        await finishAuthentication();
+        return;
+      }
+
+      throw new Error(tr("ui.authSso.noSsoTokenProvided"));
     } catch (err) {
-      console.error("[SSO] Error:", err);
+      if (!mounted) return;
       status = "error";
       errorMessage =
-        err instanceof Error ? err.message : tr("ui.authSso.ssoAuthenticationFailed");
+        err instanceof Error
+          ? err.message
+          : tr("ui.authSso.ssoAuthenticationFailed");
     }
   }
 
   async function completeLegacyLogin(token: string): Promise<void> {
     await authStore.completePortalLogin(token);
+    if (!mounted) return;
+    replaceContinuationUrl();
+    await authStore.init({ embedded: false });
+    await deploymentMode.init(authStore.deploymentMode);
+    if (authStore.gatewayLoginRedirecting) return;
+    if (!authStore.isAuthenticated) {
+      throw new Error(tr("ui.auth.portalSignInDidNot"));
+    }
     await finishAuthentication();
   }
 
   async function finishAuthentication(): Promise<void> {
-    // Success!
+    if (!mounted) return;
     status = "success";
-
-    // Clean the token/fragment while retaining the continuation. The root
-    // layout can remount this page when it switches to the authenticated,
-    // host-owned branch during the delay below.
-    window.history.replaceState(
-      {},
-      "",
-      buildSsoContinuationPath({
-        returnTo: returnUrl,
-        embedded: isEmbedded,
-        hostNavigation,
-      }),
-    );
-
-    // Short delay for UX, then redirect
-    await new Promise((resolve) => setTimeout(resolve, 500));
     // SvelteKit 3: goto() rejects destinations that do not resolve to an
     // application route, so a caller-supplied return_url can no longer strand
     // the user on this page. Fall back to the default landing route.
     try {
-      await goto(hostNavigation ? withHostNavigation(returnUrl) : returnUrl);
+      await goto(hostNavigation ? withHostNavigation(returnUrl) : returnUrl, {
+        replaceState: true,
+      });
     } catch {
       await goto(
         hostNavigation ? withHostNavigation("/dashboard") : "/dashboard",
+        { replaceState: true },
       );
     }
   }
@@ -137,7 +169,7 @@
       void authenticate(true);
       return;
     }
-    window.location.href = "/login";
+    window.location.href = withAuthReturnTo("/login", returnUrl);
   }
 </script>
 
@@ -164,7 +196,9 @@
         <div class="mb-6">
           <CheckCircle class="h-12 w-12 mx-auto text-success" />
         </div>
-        <h1 class="text-2xl font-bold text-foreground mb-2">{tr("ui.sso.welcomeBack")}</h1>
+        <h1 class="text-2xl font-bold text-foreground mb-2">
+          {tr("ui.sso.welcomeBack")}
+        </h1>
         <p class="text-muted-foreground">{tr("ui.sso.redirecting")}</p>
       </div>
     {:else}

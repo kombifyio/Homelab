@@ -43,6 +43,7 @@ const (
 	ReasonCopyNotReadable      = "copy_not_readable"
 	ReasonReleaseTooOld        = "stackkits_too_old"
 	ReasonRestoreRunning       = "restore_running"
+	ReasonPhotosNotCopied      = "photos_not_copied"
 	ReasonRestoreNotConfigured = "restore_unavailable"
 )
 
@@ -87,7 +88,7 @@ func (r *Refusal) Retryable() bool {
 	switch r.Reason {
 	case ReasonOldServerAnswers, ReasonServerRecentlySeen, ReasonServerSetupRunning, ReasonCopyNotReadable, ReasonReleaseTooOld,
 		ReasonNoServerAvailable, ReasonServerStarting, ReasonPlanUnreadable, ReasonServerLimit,
-		ReasonCopyRunning, ReasonServerUnreachable, ReasonFirstCopyPending, ReasonAccessJustMade:
+		ReasonArchiveUpload, ReasonHomeChanging, ReasonCopyRunning, ReasonServerUnreachable, ReasonFirstCopyPending, ReasonAccessJustMade:
 		return true
 	}
 	return false
@@ -131,6 +132,13 @@ type GuardAccess interface {
 // fresh reads it anew; otherwise a value from moments ago is enough.
 type ReleaseReader func(ctx context.Context, tenantID, stackID string, fresh bool) (version string, err error)
 
+// CopyProvider issues temporary access and checks the stores that a change
+// of key would retire. Checking can only list protected copies and uploads.
+type CopyProvider interface {
+	managedstackkit.ReadAccessIssuer
+	CheckKeyChange(ctx context.Context, stackID, bucket, endpoint string) error
+}
+
 // Service is the one authority for restores. Its database rows decide; the
 // job, the routes and the store sweep only read and fill them.
 type Service struct {
@@ -143,15 +151,17 @@ type Service struct {
 	release   ReleaseReader
 	orders    Orders
 	open      *openRestores
+
+	checkKeyChange func(context.Context, string, string, string) error
 }
 
 // New returns the restore authority. Every part is needed: a restore that could
 // not tell the Owner or not cut off the old server must not start.
-func New(db *sql.DB, encryptor *auth.SecretEncryptor, provider managedstackkit.ReadAccessIssuer, outbox notifications.ProductEventTxEnqueuer, guards GuardAccess) (*Service, error) {
+func New(db *sql.DB, encryptor *auth.SecretEncryptor, provider CopyProvider, outbox notifications.ProductEventTxEnqueuer, guards GuardAccess) (*Service, error) {
 	if db == nil || encryptor == nil || provider == nil || outbox == nil || guards == nil {
 		return nil, errors.New("home restore: database, encryption key, store provider, notices and Guard access are required")
 	}
-	return &Service{db: db, encryptor: encryptor, provider: provider, outbox: outbox, guards: guards, open: &openRestores{homes: map[string]string{}, sending: make(chan struct{}, ordersAtOnce)}}, nil
+	return &Service{db: db, encryptor: encryptor, provider: provider, checkKeyChange: provider.CheckKeyChange, outbox: outbox, guards: guards, open: &openRestores{homes: map[string]string{}, sending: make(chan struct{}, ordersAtOnce)}}, nil
 }
 
 // WithRuntime returns the service with the managed-server side, the release and

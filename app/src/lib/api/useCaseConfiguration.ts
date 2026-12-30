@@ -10,8 +10,23 @@ export interface PublicConfigurationSetting {
   key: string;
   type: "string" | "number" | "boolean";
   label: string;
+  /** Absent from a release before the described owner settings, like every
+   * field below except `current` and `options`. */
+  help?: string;
+  /** What the application runs with; the default while nobody chose a value. */
   current?: PublicSettingValue;
+  default?: PublicSettingValue;
   options?: PublicSettingValue[];
+  option_labels?: Record<string, string>;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  max_length?: number;
+  pattern?: string;
+  format?: string;
+  /** What a value other than the default opens up, such as `self-signup`. */
+  widens?: string;
 }
 export interface ExistingSecretReference {
   key: string;
@@ -28,6 +43,8 @@ export interface InstalledWorkloadConfiguration {
     accelerator: ConfigurationProfile;
   };
   settings: PublicConfigurationSetting[];
+  /** Why the release offers no settings for this application. */
+  no_settings_reason?: string;
   secret_refs: ExistingSecretReference[];
   eligible: boolean;
   removal_eligible?: boolean;
@@ -52,6 +69,8 @@ export interface ConfigureInstalledWorkloadRequest {
   accelerator_profile?: string;
   settings?: Record<string, PublicSettingValue>;
   secret_refs?: Record<string, string>;
+  /** The person turned on a setting that `widens` the application. */
+  owner_approved?: true;
 }
 export interface ConfigureInstalledWorkloadAccepted {
   kit_deployment_id: string;
@@ -74,9 +93,10 @@ export async function getUseCaseConfiguration(
   if (
     response.data.kit_deployment_id !== stackId ||
     !Array.isArray(response.data.use_cases) ||
-    (!response.data.expected_spec_hash && response.data.use_cases.some((entry) =>
-      entry.workloads.some((workload) => workload.eligible),
-    ))
+    (!response.data.expected_spec_hash &&
+      response.data.use_cases.some((entry) =>
+        entry.workloads.some((workload) => workload.eligible),
+      ))
   ) {
     throw new Error("The configuration response does not match this StackKit.");
   }

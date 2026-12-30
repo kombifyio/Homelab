@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>Home Node सेट अप करें</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>Home Node सेट अप करें…</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>Home Node का अवलोकन</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>Home Node, WSL2 में एक पृथक Ubuntu Linux नोड के भीतर अपने स्वयं के Guard और नेटिव Docker Engine के साथ Homelab चलाता है (Docker Desktop का उपयोग नहीं होता)। WSL2 को सक्षम और उपयोग करने के अलावा Windows में कुछ भी नहीं बदलता।</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>जब तक यह PC चालू है और आप Windows में साइन इन हैं, Home Node चलता रहता है। डेस्कटॉप PC 24/7 होस्ट नहीं है: PC के स्लीप मोड में जाने या बंद होने पर यह homelab और इसके ऐप रुक जाते हैं। यदि इसे लगातार ऑनलाइन रहना है, तो इसे समर्पित सर्वर पर ले जाएं।</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>पेयरिंग टोकन Homelab (डिवाइस जोड़ें) से मिलता है। इसका उपयोग केवल एक बार होता है और इसे सहेजा नहीं जाता।</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>Homelab इस नोड को यहाँ साइन इन किए गए खाते से जोड़ता है; कॉपी करने के लिए कोई टोकन नहीं है।</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>सर्वर</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>वह Homelab सर्वर URL जिससे यह Home Node जुड़ता है।</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>पेयरिंग टोकन</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>Homelab (डिवाइस जोड़ें) से कॉपी किया गया एक-बार का पेयरिंग टोकन।</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>Ubuntu रूट फ़ाइल सिस्टम</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>Ubuntu WSL रूट फ़ाइल सिस्टम आर्काइव का पथ।</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>जाँचें</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>बिना कोई बदलाव किए जाँचता है कि यह PC Home Node की आवश्यकताएँ पूरी करता है या नहीं।</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>सेट अप करें</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>इस PC पर Home Node सेट अप करता है।</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>बंद करें</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>रद्द करें</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>इस संवाद को बंद करता है या चल रहे सेटअप को रद्द करता है।</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>Home Node की स्थिति</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>Home Node जाँच या सेटअप की वर्तमान स्थिति।</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>इस PC को Home Node के रूप में जाँचने या सेट अप करने के लिए तैयार।</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>इस PC की जाँच हो रही है…</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>Home Node सेट अप हो रहा है…</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>योजना की जाँच हो गई; कुछ भी नहीं बदला गया।</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Home Node तैयार है।</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>WSL2 को पूरी तरह सक्षम करने के लिए Windows को पुनरारंभ करें।</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>यह PC अभी Home Node नहीं बन सकता।</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>सेटअप रुक गया।</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>रद्द किया गया।</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>सेटअप आउटपुट</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>Home Node जाँच परिणाम, प्रोविज़निंग चरण और त्रुटि संदेश दिखाता है।</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>पेयरिंग टोकन आवश्यक है। इसे Homelab (डिवाइस जोड़ें) से कॉपी करें।</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>पेयरिंग से पहले सेटअप रुक गया: {0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>Homelab (डिवाइस जोड़ें) से पेयरिंग टोकन पेस्ट करें और फिर से सेट अप करें चुनें।</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>रद्द किया गया।</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>एक मान्य Homelab सर्वर URL दर्ज करें (HTTPS, या localhost पर HTTP)।</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>Ubuntu रूट फ़ाइल सिस्टम फ़ाइल का पूर्ण पथ दर्ज करें।</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>क्लाइंट स्टेट डायरेक्टरी एक पूर्ण पथ होना चाहिए।</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>Home Node की कोई सेटिंग मान्य नहीं है। सर्वर URL और फ़ाइल पथ जाँचें और दोबारा प्रयास करें।</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>Home Node तैयार करते समय Windows ने पहुँच अस्वीकार कर दी। फ़ाइल अनुमतियाँ जाँचें और दोबारा प्रयास करें।</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>Home Node के लिए आवश्यक फ़ाइल या फ़ोल्डर पढ़ा या लिखा नहीं जा सका। उपलब्ध डिस्क स्थान और फ़ाइल पथ जाँचें, फिर दोबारा प्रयास करें।</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>Windows एक आवश्यक सेटअप टूल (जैसे WSL) शुरू नहीं कर सका। जाँचें कि WSL उपलब्ध है और दोबारा प्रयास करें।</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>एक अप्रत्याशित त्रुटि के कारण Home Node सेटअप रुक गया। दोबारा प्रयास करें या क्लाइंट को पुनरारंभ करें।</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>यह PC अभी Home Node नहीं बन सकता: {0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>WSL2 को सक्षम करना पूरा करने के लिए Windows को पुनरारंभ करना आवश्यक है। पुनरारंभ के बाद क्लाइंट को फिर से शुरू करें।</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>योजना की जाँच हो गई; कुछ भी नहीं बदला गया।</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Home Node तैयार है। जब तक यह PC चालू है और आप Windows में साइन इन हैं, यह चलता रहता है।</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>सेटअप चरण "{0}" पर रुक गया: {1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>एक अज्ञात चरण</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>नियोजित</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>शुरू हुआ</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>सफल</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>विफल</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>WSL2 सक्षम करें (Windows एक बार अनुमति माँगता है)</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>पृथक Ubuntu नोड बनाएँ</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>नोड में systemd चालू करें</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>नोड पुनरारंभ करें</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>systemd जाँचें</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>जाँचें कि नोड Windows तक नहीं पहुँच सकता</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>Docker Engine इंस्टॉल करें और Guard जोड़ें</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>नोड जाँचें</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>साइन इन रहने तक नोड को चालू रखें</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>Home Node केवल Windows पर चलता है।</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>WSL2 के लिए Windows 10 21H2 या Windows 11 आवश्यक है।</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>कम से कम 20 GB खाली डिस्क स्थान आवश्यक है।</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>इस इंस्टॉलेशन में Ubuntu रूट फ़ाइल सिस्टम मौजूद नहीं है; क्लाइंट की मरम्मत करें या उसे फिर से इंस्टॉल करें।</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>एक चरण विफल हो गया; ऊपर दिए गए विवरण में उसका नाम है।</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>पेयरिंग टोकन आवश्यक है। इसे Homelab (डिवाइस जोड़ें) से कॉपी करें।</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>Home Node सेट अप और पेयर हो गया है तथा इस विंडो के खुले रहने तक चलता है, लेकिन विंडो के बिना इसे चालू रखने वाला साइन-इन कार्य बनाया नहीं जा सका; पुनः प्रयास करने के लिए फिर से सेट अप करें चुनें।</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>नोड में systemd सक्षम नहीं किया जा सका।</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>नोड को Windows से पृथक नहीं किया जा सका (इंटरऑप और ड्राइव माउंट चालू हैं)।</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>नोड अभी भी Windows तक पहुँच सकता है (कोई ड्राइव माउंट है या इंटरऑप चालू है), इसलिए सेटअप रोक दिया गया।</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>यह विंडो अब किसी अन्य खाते में साइन इन है। इस संवाद को बंद करें और फिर से खोलें।</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>यह डिवाइस अब इस खाते में साइन इन नहीं है।</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>इस डिवाइस पर अब कोई डिवाइस कुंजी नहीं है।</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>इस विंडो में Homelab साइन-इन समाप्त हो गया है। फिर से साइन इन करें, फिर Home Node सेट अप करें।</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>डिवाइस कुंजी स्टोर व्यस्त है। एक मिनट बाद दोबारा प्रयास करें।</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>Homelab अभी पेयरिंग टोकन नहीं बना सका। एक मिनट बाद दोबारा प्रयास करें।</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>यह खाता अपने homelab का सक्रिय सदस्य नहीं है।</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>यह डिवाइस इस विंडो से भिन्न खाते में साइन इन है।</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>इस डिवाइस का साइन-इन अब मान्य नहीं है। इस विंडो में फिर से साइन इन करें।</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>Homelab इस डिवाइस की पुष्टि नहीं कर सका।</value></data>
+</root>

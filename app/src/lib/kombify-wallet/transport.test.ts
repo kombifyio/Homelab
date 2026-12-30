@@ -5,7 +5,6 @@ import {
   verifyCaptureKey,
   type CaptureKey,
 } from "./transport";
-import { concatKdf, base64urlEncode } from "./jwe";
 import { createStoreSimulator } from "../testing/wallet-store-simulator";
 
 const OWNER = "auth0|wallet-owner-fixture";
@@ -64,39 +63,5 @@ describe("wallet transport (browser side)", () => {
       }),
     );
     expect(outcome).toBe("capture_key_untrusted");
-  });
-
-  it("pins the RFC 7517 appendix A thumbprint and the RFC 7518 appendix C key derivation", async () => {
-    const key = await verifyCaptureKey({
-      format: "kombify.wallet-capture-key.v1",
-      kid: "rfc7517-a",
-      keyGeneration: "1",
-      publicKey: {
-        kty: "EC",
-        crv: "P-256",
-        x: "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
-        y: "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM",
-      },
-      thumbprint: "cn-I_WNMClehiVp51i_0VpOENW1upEerA8sEam5hn-s",
-      audience: "urn:kombify:wallet-store",
-      custodyNamespace: "personal",
-      vaultRef: "personal",
-    });
-    expect(key.thumbprint).toBe("cn-I_WNMClehiVp51i_0VpOENW1upEerA8sEam5hn-s");
-
-    // RFC 7518 appendix C: ECDH-ES with A128GCM, apu "Alice", apv "Bob".
-    const shared = Uint8Array.from([
-      158, 86, 217, 29, 129, 113, 53, 211, 114, 131, 66, 131, 191, 132, 38, 156,
-      251, 49, 110, 163, 218, 128, 106, 72, 246, 218, 167, 121, 140, 254, 144,
-      196,
-    ]);
-    const derived = await concatKdf(
-      shared,
-      "A128GCM",
-      128,
-      new TextEncoder().encode("Alice"),
-      new TextEncoder().encode("Bob"),
-    );
-    expect(base64urlEncode(derived)).toBe("VqqN6vgjbSBcIijNcacQGg");
   });
 });

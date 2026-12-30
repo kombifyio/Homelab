@@ -68,6 +68,36 @@ func (d ManagedRuntimeEntitlementDecision) Details() map[string]any {
 	return details
 }
 
+// EvaluateManagedRuntimeBaseEntitlement enforces the account-level managed
+// runtime grants (RequiredFeatureKeys) without requiring a validated
+// provider_id. Because managed-runtime plan grants are provider-independent
+// (D-2026-12-21-13), write endpoints call this before provider/body input
+// validation so unentitled callers always fail closed with 403 rather than
+// receiving 400 validation errors.
+func EvaluateManagedRuntimeBaseEntitlement(
+	ctx context.Context,
+	checker FeatureChecker,
+	userID string,
+) ManagedRuntimeEntitlementDecision {
+	if LocalManagedRuntimeE2EAllowed() {
+		return ManagedRuntimeEntitlementDecision{}
+	}
+	requiredFeatures := RequiredFeatureKeys()
+	if checker == nil {
+		return deniedManagedRuntimeEntitlement("", EntitlementReasonCheckerUnavailable, requiredFeatures, nil)
+	}
+	for _, featureKey := range requiredFeatures {
+		enabled, checkErr := checker.IsEnabled(ctx, featureKey, userID)
+		if checkErr != nil {
+			return deniedManagedRuntimeEntitlement("", EntitlementReasonFeatureCheckFailed, requiredFeatures, []string{featureKey})
+		}
+		if !enabled {
+			return deniedManagedRuntimeEntitlement("", EntitlementReasonFeatureDisabled, requiredFeatures, []string{featureKey})
+		}
+	}
+	return ManagedRuntimeEntitlementDecision{RequiredFeatures: requiredFeatures}
+}
+
 // EvaluateManagedRuntimeEntitlement fails closed before persistence, queueing,
 // admission, or provider dispatch. The local E2E exception is product policy
 // here, not a route-specific fork; no platform role skips the subscription.
@@ -81,23 +111,9 @@ func EvaluateManagedRuntimeEntitlement(
 	if err != nil {
 		return deniedManagedRuntimeEntitlement(providerID, EntitlementReasonProviderUnsupported, nil, nil)
 	}
-	if LocalManagedRuntimeE2EAllowed() {
-		return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID}
-	}
-	requiredFeatures := RequiredFeatureKeys()
-	if checker == nil {
-		return deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonCheckerUnavailable, requiredFeatures, nil)
-	}
-	for _, featureKey := range requiredFeatures {
-		enabled, checkErr := checker.IsEnabled(ctx, featureKey, userID)
-		if checkErr != nil {
-			return deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonFeatureCheckFailed, requiredFeatures, []string{featureKey})
-		}
-		if !enabled {
-			return deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonFeatureDisabled, requiredFeatures, []string{featureKey})
-		}
-	}
-	return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID, RequiredFeatures: requiredFeatures}
+	decision := EvaluateManagedRuntimeBaseEntitlement(ctx, checker, userID)
+	decision.ProviderID = canonicalProviderID
+	return decision
 }
 
 // EvaluateManagedRuntimeRenewal decides whether a managed lease of providerID

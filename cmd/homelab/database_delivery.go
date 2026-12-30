@@ -19,27 +19,38 @@ import (
 	"github.com/kombifyio/homelab/pkg/db"
 )
 
+const (
+	deliverySchemaField    = "schema"
+	deliverySourceField    = "source_sha"
+	deliveryTenantField    = "tenant_id"
+	deliverySchema         = "homelab.database-delivery/v1"
+	deliveryApply          = "apply"
+	deliveryVerify         = "verify"
+	deliveryInspect        = "inspect"
+	deliveryOperationField = "operation"
+	deliveryRoleField      = "application_role"
+	deliveryEnvTrue        = "true"
+)
+
 var errDatabaseDeliveryAdmission = errors.New("database delivery requires the owning compiled production publish authority")
 
-const stagingDeliveryHost = "kombify-stg-pg-8146d168.pgv20v39ze9j4j3d3dwbj6p979.c0.eu-central-1.aws.pg.clickhouse.cloud"
-const stagingDeliveryIdentity = "kombify_runtime@7699436836349883199"
+var stagingDeliveryHost, stagingDeliveryIdentity = db.StagingDeliveryTarget()
+
+func verifiedDatabaseTransport(u *url.URL) bool {
+	q, err := url.ParseQuery(u.RawQuery)
+	ca := q.Get("sslrootcert")
+	return err == nil && (u.Port() == "" || u.Port() == "5432" || u.Port() == "6432") &&
+		len(q["sslmode"]) == 1 && q.Get("sslmode") == "verify-full" && len(q["sslrootcert"]) == 1 &&
+		ca != "" && (ca == "system") == strings.HasSuffix(strings.ToLower(u.Hostname()), ".pg.psdb.cloud")
+}
 
 // The existing governed staging runner may inspect/forward the exact product
 // manifest without pretending to hold production publication authority.
 func stagingDeliveryContext() error {
-	// GitHub's immutable repository ID survives an owner/repository rename and
-	// keeps hosted admission out of the public source's private organization map.
-	workspace := os.Getenv("GITHUB_REPOSITORY_ID") == "1252283457" &&
-		os.Getenv("GITHUB_WORKFLOW_REF") == os.Getenv("GITHUB_REPOSITORY")+"/.github/workflows/privileged-managed-pg.yml@refs/heads/main"
-	inlineExpand := os.Getenv("GITHUB_REPOSITORY_ID") == "1129956899" && os.Getenv("GITHUB_REPOSITORY") == "kombifyio/Homelab" &&
-		os.Getenv("GITHUB_WORKFLOW_REF") == "kombifyio/Homelab/.github/workflows/early-access-merge.yml@refs/heads/main" &&
-		os.Getenv("GITHUB_SHA") == buildRevision && os.Getenv("HOMELAB_DATABASE_CONTEXT") == "stage-development"
-	if os.Getenv("GITHUB_ACTIONS") != "true" || (!workspace && !inlineExpand) ||
-		os.Getenv("GITHUB_REF") != "refs/heads/main" || os.Getenv("GITHUB_RUN_ATTEMPT") != "1" ||
-		!regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(os.Getenv("GITHUB_REPOSITORY")) ||
-		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) || os.Getenv("HOMELAB_DATABASE_SOURCE_SHA") != buildRevision ||
-		os.Getenv("HOMELAB_DATABASE_MANIFEST_SHA256") != db.DeliveryForwardManifestDigest() ||
-		os.Getenv(db.EnvExpectedDatabaseIdentity) != stagingDeliveryIdentity {
+	if !stagingDeliveryRunner() {
+		return errDatabaseDeliveryAdmission
+	}
+	if !stagingDeliverySource() {
 		return errDatabaseDeliveryAdmission
 	}
 	switch os.Getenv("HOMELAB_DATABASE_CONTEXT") {
@@ -58,20 +69,39 @@ func stagingDeliveryContext() error {
 	return nil
 }
 
+func stagingDeliveryRunner() bool {
+	// GitHub's immutable repository ID survives an owner/repository rename and
+	// keeps hosted admission out of the public source's private organization map.
+	workspace := os.Getenv("GITHUB_REPOSITORY_ID") == "1252283457" &&
+		os.Getenv("GITHUB_WORKFLOW_REF") == os.Getenv("GITHUB_REPOSITORY")+"/.github/workflows/privileged-managed-pg.yml@refs/heads/main"
+	inlineExpand := os.Getenv("GITHUB_REPOSITORY_ID") == "1129956899" && os.Getenv("GITHUB_REPOSITORY") == "kombifyio/Homelab" &&
+		os.Getenv("GITHUB_WORKFLOW_REF") == "kombifyio/Homelab/.github/workflows/early-access-merge.yml@refs/heads/main" &&
+		os.Getenv("GITHUB_SHA") == buildRevision && os.Getenv("HOMELAB_DATABASE_CONTEXT") == "stage-development"
+	return stagingDeliveryHost != "" && stagingDeliveryIdentity != "" && os.Getenv("GITHUB_ACTIONS") == deliveryEnvTrue && (workspace || inlineExpand) &&
+		os.Getenv("GITHUB_REF") == "refs/heads/main" && os.Getenv("GITHUB_RUN_ATTEMPT") == "1"
+}
+
+func stagingDeliverySource() bool {
+	return regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(os.Getenv("GITHUB_REPOSITORY")) &&
+		regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) && os.Getenv("HOMELAB_DATABASE_SOURCE_SHA") == buildRevision &&
+		os.Getenv("HOMELAB_DATABASE_MANIFEST_SHA256") == db.DeliveryForwardManifestDigest() &&
+		os.Getenv(db.EnvExpectedDatabaseIdentity) == stagingDeliveryIdentity
+}
+
 func stagingDeliveryBinding(dsn, role string) error {
 	u, err := url.Parse(dsn)
 	if err != nil || u.User == nil || u.User.Username() != role || u.Hostname() != stagingDeliveryHost ||
-		(u.Port() != "" && u.Port() != "5432" && u.Port() != "6432") || u.Path != "/kombify_runtime" || u.Fragment != "" ||
+		!verifiedDatabaseTransport(u) || u.Path != "/kombify_runtime" || u.Fragment != "" ||
 		(u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return errDatabaseDeliveryAdmission
 	}
 	if password, ok := u.User.Password(); !ok || password == "" {
 		return errDatabaseDeliveryAdmission
 	}
-	query, err := url.ParseQuery(u.RawQuery)
-	if err != nil || query.Get("sslmode") != "verify-full" || query.Get("sslrootcert") == "" {
-		return errDatabaseDeliveryAdmission
-	}
+	return checkStagingDeliveryQuery(u.Query())
+}
+
+func checkStagingDeliveryQuery(query url.Values) error {
 	for name, values := range query {
 		if len(values) != 1 || values[0] == "" {
 			return errDatabaseDeliveryAdmission
@@ -86,37 +116,93 @@ func stagingDeliveryBinding(dsn, role string) error {
 }
 
 func runDatabaseDelivery(ctx context.Context, args []string) error {
-	if len(args) == 1 && args[0] == "merge-expand" {
+	if len(args) != 1 {
+		return errDatabaseDeliveryAdmission
+	}
+	operation := args[0]
+	if operation == "merge-expand" {
 		return runDatabaseMergeExpand(ctx)
 	}
-	staging := len(args) == 1 && strings.HasPrefix(args[0], "staging-")
+	staging := strings.HasPrefix(operation, "staging-")
 	if staging {
 		if err := stagingDeliveryContext(); err != nil {
 			return err
 		}
-		args = []string{strings.TrimPrefix(args[0], "staging-")}
-	}
-	if staging && args[0] == "fixture" {
-		return prepareStagingPreviewFixture(ctx)
-	}
-	if staging && args[0] == "local-tenant" {
-		return prepareStagingLocalTenant(ctx)
-	}
-	if !staging && len(args) == 1 && args[0] == "contract" {
+		operation = strings.TrimPrefix(operation, "staging-")
+		switch operation {
+		case "fixture":
+			return prepareStagingPreviewFixture(ctx)
+		case "local-tenant":
+			return prepareStagingLocalTenant(ctx)
+		}
+	} else if operation == "contract" {
 		return runContractMigrations(ctx)
 	}
-	if len(args) != 1 || (args[0] != "inspect" && args[0] != "apply" && args[0] != "verify") {
+	switch operation {
+	case deliveryInspect, deliveryApply, deliveryVerify:
+		delivery := databaseDelivery{operation: operation, staging: staging}
+		return delivery.run(ctx)
+	default:
 		return errDatabaseDeliveryAdmission
 	}
-	apply := args[0] == "apply"
-	var contextKey databaseContextKeyRegistration
+}
+
+type databaseDelivery struct {
+	operation  string
+	staging    bool
+	contextKey databaseContextKeyRegistration
+	batch      []db.ForwardMigrationArtifact
+	evidence   map[string]any
+}
+
+func (d *databaseDelivery) run(ctx context.Context) error {
+	apply := d.operation == deliveryApply
 	if apply {
 		var err error
-		contextKey, err = databaseContextKeyFromMigrationEnv()
+		d.contextKey, err = databaseContextKeyFromMigrationEnv()
 		if err != nil {
 			return err
 		}
 	}
+	if err := admitDatabaseDelivery(apply, d.staging); err != nil {
+		return err
+	}
+	batch, err := db.DeliveryForwardBatch()
+	if err != nil {
+		return err
+	}
+	d.batch = batch
+	d.evidence = map[string]any{"manifest_sha256": db.DeliveryForwardManifestDigest(), "phase": "production"}
+	if d.staging {
+		if err = d.bindStaging(); err != nil {
+			return err
+		}
+		if d.operation == deliveryVerify {
+			return d.verifyStaging(ctx)
+		}
+		if err = stagingDeliveryBinding(os.Getenv(db.EnvMigrationDatabaseURL), "kombify_runtime_user"); err != nil {
+			return err
+		}
+	}
+	cfg, err := advancedIssuerBootstrapConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	if err = checkDeliveryTargets(cfg, d.staging); err != nil {
+		return err
+	}
+	authority, err := db.OpenContext(ctx, cfg.migration)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = authority.Close() }()
+	if err := db.VerifyExpectedDatabaseIdentity(ctx, authority.DB); err != nil {
+		return err
+	}
+	return d.execute(ctx, authority, cfg)
+}
+
+func admitDatabaseDelivery(apply, staging bool) error {
 	if os.Getenv(db.EnvAllowDBGenesis) != "false" || config.RejectRetiredReleaseChannel() != nil {
 		return errDatabaseDeliveryAdmission
 	}
@@ -125,68 +211,72 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 	// merge-time expand-only lint and the old-binary-on-new-schema check
 	// carry the safety, and the schema floor admits any newer ledger.
 	if apply && !staging {
-		if os.Getenv(db.EnvDatabaseMigrationMode) != "apply" || os.Getenv("DELIVERY_OPERATION") != "publish" ||
-			os.Getenv("DELIVERY_ARTIFACT") != "database-schema" || os.Getenv("SOURCE_REPOSITORY") != "kombify-StackKits" ||
-			os.Getenv("SOURCE_SHA") != buildRevision || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) ||
-			!regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(os.Getenv("DELIVERY_PLAN_DIGEST")) ||
-			os.Getenv("DELIVERY_DATABASE_ADMITTED") != "true" {
-			return errDatabaseDeliveryAdmission
+		if err := admitProductionApply(); err != nil {
+			return err
 		}
-	} else if (apply && os.Getenv(db.EnvDatabaseMigrationMode) != "apply") || (!apply && os.Getenv(db.EnvDatabaseMigrationMode) != "verify") {
+	} else if (apply && os.Getenv(db.EnvDatabaseMigrationMode) != deliveryApply) || (!apply && os.Getenv(db.EnvDatabaseMigrationMode) != deliveryVerify) {
 		return errDatabaseDeliveryAdmission
 	}
 	pin, pinned, err := db.ExpectedDatabaseIdentityFromEnv()
 	if err != nil || !pinned || pin.SystemIdentifier == "" {
 		return errDatabaseDeliveryAdmission
 	}
-	batch, err := db.DeliveryForwardBatch()
-	if err != nil {
-		return err
+	return nil
+}
+
+func admitProductionApply() error {
+	if os.Getenv(db.EnvDatabaseMigrationMode) != deliveryApply || os.Getenv("DELIVERY_OPERATION") != "publish" ||
+		os.Getenv("DELIVERY_ARTIFACT") != "database-schema" || os.Getenv("SOURCE_REPOSITORY") != "kombify-StackKits" ||
+		os.Getenv("SOURCE_SHA") != buildRevision || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) ||
+		!regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(os.Getenv("DELIVERY_PLAN_DIGEST")) ||
+		os.Getenv("DELIVERY_DATABASE_ADMITTED") != deliveryEnvTrue {
+		return errDatabaseDeliveryAdmission
 	}
-	evidence := map[string]any{"manifest_sha256": db.DeliveryForwardManifestDigest(), "phase": "production"}
-	if staging {
-		evidence["phase"] = "staging"
-		evidence["context"] = os.Getenv("HOMELAB_DATABASE_CONTEXT")
-		evidence["plan_digest"] = os.Getenv("HOMELAB_DATABASE_PLAN_DIGEST")
-		evidence["release_id"] = os.Getenv("HOMELAB_DATABASE_RELEASE_ID")
-		for name, role := range map[string]string{"DATABASE_URL": db.HostedApplicationRole, "HOMELAB_ADVANCED_ISSUER_DATABASE_URL": "techstack_advanced_issuer"} {
-			if err := stagingDeliveryBinding(os.Getenv(name), role); err != nil {
-				return err
-			}
-		}
-		if args[0] == "verify" {
-			if os.Getenv(db.EnvMigrationDatabaseURL) != "" {
-				return errDatabaseDeliveryAdmission
-			}
-			appConfig, err := db.ConfigFromEnv()
-			if err != nil {
-				return err
-			}
-			application, err := db.OpenContext(ctx, appConfig)
-			if err != nil {
-				return err
-			}
-			state, err := application.InspectForwardBatch(ctx, batch)
-			application.Close()
-			if err != nil {
-				return err
-			}
-			evidence["schema"] = "homelab.database-delivery/v1"
-			evidence["operation"] = "verify"
-			evidence["migrations"] = batch
-			evidence["database_effects"] = false
-			evidence["issuer_preserved"] = true
-			evidence["forward"] = state
-			return verifyAdvancedIssuerRuntimeWithEvidence(ctx, evidence)
-		}
-		if err := stagingDeliveryBinding(os.Getenv(db.EnvMigrationDatabaseURL), "kombify_runtime_user"); err != nil {
+	return nil
+}
+
+func (d *databaseDelivery) bindStaging() error {
+	evidence := d.evidence
+	evidence["phase"] = "staging"
+	evidence["context"] = os.Getenv("HOMELAB_DATABASE_CONTEXT")
+	evidence["plan_digest"] = os.Getenv("HOMELAB_DATABASE_PLAN_DIGEST")
+	evidence["release_id"] = os.Getenv("HOMELAB_DATABASE_RELEASE_ID")
+	for name, role := range map[string]string{"DATABASE_URL": db.HostedApplicationRole, "HOMELAB_ADVANCED_ISSUER_DATABASE_URL": "techstack_advanced_issuer"} {
+		if err := stagingDeliveryBinding(os.Getenv(name), role); err != nil {
 			return err
 		}
 	}
-	cfg, err := advancedIssuerBootstrapConfigFromEnv()
+	return nil
+}
+
+func (d *databaseDelivery) verifyStaging(ctx context.Context) error {
+	batch, evidence := d.batch, d.evidence
+	if os.Getenv(db.EnvMigrationDatabaseURL) != "" {
+		return errDatabaseDeliveryAdmission
+	}
+	appConfig, err := db.ConfigFromEnv()
 	if err != nil {
 		return err
 	}
+	application, err := db.OpenContext(ctx, appConfig)
+	if err != nil {
+		return err
+	}
+	state, err := application.InspectForwardBatch(ctx, batch)
+	_ = application.Close()
+	if err != nil {
+		return err
+	}
+	evidence[deliverySchemaField] = deliverySchema
+	evidence[deliveryOperationField] = deliveryVerify
+	evidence["migrations"] = batch
+	evidence["database_effects"] = false
+	evidence["issuer_preserved"] = true
+	evidence["forward"] = state
+	return verifyAdvancedIssuerRuntimeWithEvidence(ctx, evidence)
+}
+
+func checkDeliveryTargets(cfg advancedIssuerBootstrapConfig, staging bool) error {
 	host, err := db.DeliveryForwardDatabaseHost()
 	if err != nil {
 		return err
@@ -196,18 +286,46 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 	}
 	for _, dsn := range []string{cfg.application.DSN, cfg.migration.DSN, cfg.issuerDSN} {
 		uri, err := url.Parse(dsn)
-		if err != nil || uri.Hostname() != host || uri.Query().Get("sslmode") != "verify-full" {
+		if err != nil || uri.Hostname() != host || !verifiedDatabaseTransport(uri) {
 			return errors.New("database delivery target or transport differs")
 		}
 	}
-	authority, err := db.OpenContext(ctx, cfg.migration)
-	if err != nil {
+	return nil
+}
+
+type deliveryPrincipals struct {
+	application, backup db.ApplicationPrincipal
+}
+
+func (d *databaseDelivery) verifyPosture(ctx context.Context, tx *sql.Tx, roles deliveryPrincipals) error {
+	principal, backupPrincipal := roles.application, roles.backup
+	if err := verifyDeliveryMigrationPosture(ctx, tx); err != nil {
 		return err
 	}
-	defer authority.Close()
-	if err := db.VerifyExpectedDatabaseIdentity(ctx, authority.DB); err != nil {
+	if d.operation == deliveryApply {
+		// The exact migration and the capabilities it removes from PUBLIC
+		// commit together. No role provisioning, blanket grant or owner login
+		// enters the application pool.
+		if err := db.InstallApplicationCapabilities(ctx, tx, principal); err != nil {
+			return err
+		}
+		if err := db.InstallApplicationCapabilities(ctx, tx, backupPrincipal); err != nil {
+			return err
+		}
+		// Register only in this governed migration transaction, after the
+		// canonical schema exists. Runtime/fixture/verify children never
+		// receive issuer custody, and an existing key is never reactivated.
+		return registerDatabaseContextKey(ctx, tx, d.contextKey)
+	}
+	if err := db.VerifyApplicationPrivileges(ctx, tx, principal, true); err != nil {
 		return err
 	}
+	return db.VerifyApplicationPrivileges(ctx, tx, backupPrincipal, true)
+}
+
+// Keep the verification transaction open through application checks and the
+// final receipt. It rolls back before the caller closes the authority pool.
+func (d *databaseDelivery) execute(ctx context.Context, authority *db.DB, cfg advancedIssuerBootstrapConfig) error {
 	issuerID, keyID, err := verifyRetainedIssuerBeforePreparation(ctx, authority, cfg)
 	if err != nil {
 		return err
@@ -218,71 +336,61 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 	}
 	principal := db.ApplicationPrincipal{Role: cfg.appRole, AuthorityOwner: owner}
 	backupPrincipal := db.ApplicationPrincipal{Role: db.BackupWorkerRole, AuthorityOwner: owner}
-	before, err := authority.InspectForwardBatch(ctx, batch)
+	before, err := authority.InspectForwardBatch(ctx, d.batch)
 	if err != nil {
 		return err
 	}
+	roles := deliveryPrincipals{application: principal, backup: backupPrincipal}
 	verify := func(ctx context.Context, tx *sql.Tx) error {
-		if err := verifyDeliveryMigrationPosture(ctx, tx); err != nil {
+		return d.verifyPosture(ctx, tx, roles)
+	}
+	switch d.operation {
+	case deliveryApply:
+		if err := authority.MigrateForwardBatch(ctx, d.batch, verify); err != nil {
 			return err
 		}
-		if apply {
-			// The exact migration and the capabilities it removes from PUBLIC
-			// commit together. No role provisioning, blanket grant or owner login
-			// enters the application pool.
-			if err := db.InstallApplicationCapabilities(ctx, tx, principal); err != nil {
-				return err
-			}
-			if err := db.InstallApplicationCapabilities(ctx, tx, backupPrincipal); err != nil {
-				return err
-			}
-			// Register only in this governed migration transaction, after the
-			// canonical schema exists. Runtime/fixture/verify children never
-			// receive issuer custody, and an existing key is never reactivated.
-			return registerDatabaseContextKey(ctx, tx, contextKey)
-		}
-		if err := db.VerifyApplicationPrivileges(ctx, tx, principal, true); err != nil {
+		if err := authority.VerifyMigrations(ctx); err != nil {
 			return err
 		}
-		return db.VerifyApplicationPrivileges(ctx, tx, backupPrincipal, true)
-	}
-	if apply {
-		err = authority.MigrateForwardBatch(ctx, batch, verify)
-		if err == nil {
-			err = authority.VerifyMigrations(ctx)
+	case deliveryVerify:
+		if err := authority.VerifyMigrations(ctx); err != nil {
+			return err
 		}
-	} else if args[0] == "verify" {
-		err = authority.VerifyMigrations(ctx)
-		if err == nil {
-			tx, txErr := authority.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-			if txErr != nil {
-				return txErr
-			}
-			defer tx.Rollback()
-			err = verify(ctx, tx)
+		tx, err := authority.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
 		}
-	} else {
-		err = nil // The original read-only admission above supplies the inspect receipt.
+		defer tx.Rollback()
+		if err := verify(ctx, tx); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if args[0] != "inspect" {
+	if d.operation != deliveryInspect {
 		application, err := db.OpenContext(ctx, cfg.application)
 		if err != nil {
 			return err
 		}
-		defer application.Close()
-		if err = db.VerifyExpectedDatabaseIdentity(ctx, application.DB); err != nil {
-			return err
-		}
-		if err = db.VerifyRuntimeRolePosture(ctx, application.DB, db.RuntimeRoleHosted); err != nil {
-			return err
-		}
-		if err = db.VerifyApplicationPrivileges(ctx, application.DB, principal, true); err != nil {
+		defer func() { _ = application.Close() }()
+		if err := verifyDeliveryApplication(ctx, application, principal); err != nil {
 			return err
 		}
 	}
+	return d.finish(ctx, authority, cfg, issuerID, keyID, before)
+}
+
+func verifyDeliveryApplication(ctx context.Context, application *db.DB, principal db.ApplicationPrincipal) error {
+	if err := db.VerifyExpectedDatabaseIdentity(ctx, application.DB); err != nil {
+		return err
+	}
+	if err := db.VerifyRuntimeRolePosture(ctx, application.DB, db.RuntimeRoleHosted); err != nil {
+		return err
+	}
+	return db.VerifyApplicationPrivileges(ctx, application.DB, principal, true)
+}
+
+func (d *databaseDelivery) finish(ctx context.Context, authority *db.DB, cfg advancedIssuerBootstrapConfig, issuerID, keyID string, before db.ForwardBatchState) error {
+	batch, evidence := d.batch, d.evidence
+	apply := d.operation == deliveryApply
 	observedIssuer, observedKey, err := verifyRetainedIssuerBeforePreparation(ctx, authority, cfg)
 	if err != nil {
 		return err
@@ -298,7 +406,7 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 		return err
 	}
 	evidence["forward"] = state
-	if staging && args[0] == "inspect" && os.Getenv("HOMELAB_DATABASE_CONTEXT") == "stage-development" {
+	if d.staging && d.operation == deliveryInspect && os.Getenv("HOMELAB_DATABASE_CONTEXT") == "stage-development" {
 		posture, postureErr := authority.InspectStageForwardPosture(ctx, batch, state)
 		if postureErr != nil {
 			return postureErr
@@ -306,22 +414,10 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 		evidence["forward_posture"] = posture
 	}
 	if apply {
-		evidence["forward_before"] = before
-		for _, pending := range before.Pending {
-			if pending.Version == "183_ril_queue_proof_expiry.sql" {
-				evidence["execution_adapter"] = db.RILQueueAdapterEvidence()
-				break
-			}
-			if pending.Version == "190_substrate_failed_provision_guest_absence.sql" {
-				evidence["execution_adapter"] = db.SubstrateAbsenceAdapterEvidence()
-				break
-			}
-		}
-		evidence["db_context_key_id"] = contextKey.id
-		evidence["db_context_registered"] = true
+		d.recordApply(before)
 	}
 	receipt := map[string]any{
-		"schema": "homelab.database-delivery/v1", "operation": args[0], "source_sha": buildRevision,
+		deliverySchemaField: deliverySchema, deliveryOperationField: d.operation, deliverySourceField: buildRevision,
 		"migrations": batch, "database_effects": apply, "status": "acknowledged", "plan_digest": os.Getenv("DELIVERY_PLAN_DIGEST"),
 		"database_identity": os.Getenv(db.EnvExpectedDatabaseIdentity), "issuer_id": issuerID, "key_id": keyID,
 		"issuer_preserved": true, "wrapping_verified": true, "role_or_provider_mutations": false,
@@ -330,6 +426,23 @@ func runDatabaseDelivery(ctx context.Context, args []string) error {
 		receipt[name] = value
 	}
 	return json.NewEncoder(os.Stdout).Encode(receipt)
+}
+
+func (d *databaseDelivery) recordApply(before db.ForwardBatchState) {
+	evidence := d.evidence
+	evidence["forward_before"] = before
+	for _, pending := range before.Pending {
+		if pending.Version == "183_ril_queue_proof_expiry.sql" {
+			evidence["execution_adapter"] = db.RILQueueAdapterEvidence()
+			break
+		}
+		if pending.Version == "190_substrate_failed_provision_guest_absence.sql" {
+			evidence["execution_adapter"] = db.SubstrateAbsenceAdapterEvidence()
+			break
+		}
+	}
+	evidence["db_context_key_id"] = d.contextKey.id
+	evidence["db_context_registered"] = true
 }
 
 // Only the governed development operation can materialize the canonical test
@@ -341,20 +454,7 @@ func prepareStagingPreviewFixture(ctx context.Context) error {
 		subject = os.Getenv(testidentity.EnvFixtureSubject)
 	}
 	tenantID := testidentity.OwnerTenant(subject)
-	if os.Getenv("HOMELAB_DATABASE_CONTEXT") != "stage-development" ||
-		!regexp.MustCompile(`^auth0\|[A-Za-z0-9_-]{1,128}$`).MatchString(subject) ||
-		os.Getenv(testidentity.EnvSubjects) != subject || testidentity.Admit(subject, tenantID) != nil ||
-		os.Getenv(db.EnvAllowDBGenesis) != "false" || os.Getenv(db.EnvDatabaseMigrationMode) != "verify" ||
-		config.RejectRetiredReleaseChannel() != nil {
-		return errDatabaseDeliveryAdmission
-	}
-	for _, name := range []string{db.EnvMigrationDatabaseURL, "HOMELAB_ADVANCED_ISSUER_DATABASE_URL",
-		"HOMELAB_PROVIDER_CONTROL_RUNTIME_DATABASE_URL", "HOMELAB_ENCRYPTION_KEY"} {
-		if os.Getenv(name) != "" {
-			return errDatabaseDeliveryAdmission
-		}
-	}
-	if err := stagingDeliveryBinding(os.Getenv("DATABASE_URL"), db.HostedApplicationRole); err != nil {
+	if err := admitPreviewFixture(subject, tenantID); err != nil {
 		return err
 	}
 	cfg, err := db.ConfigFromEnv()
@@ -365,7 +465,7 @@ func prepareStagingPreviewFixture(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer application.Close()
+	defer func() { _ = application.Close() }()
 	if err := db.VerifyExpectedDatabaseIdentity(ctx, application.DB); err != nil {
 		return err
 	}
@@ -376,7 +476,44 @@ func prepareStagingPreviewFixture(ctx context.Context) error {
 		return err
 	}
 	store := controlplane.NewPostgresStore(application.DB)
-	_, err = store.GetMembership(ctx, tenantID, subject)
+	created, err := ensurePreviewOwner(ctx, store, tenantID, subject)
+	if err != nil {
+		return err
+	}
+	serverCreated, err := ensureStagingPreviewFixtureServer(ctx, store, tenantID, subject)
+	if err != nil {
+		return err
+	}
+	created = created || serverCreated
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		deliverySchemaField: deliverySchema, deliveryOperationField: "fixture", "status": "acknowledged",
+		deliverySourceField: buildRevision, "manifest_sha256": db.DeliveryForwardManifestDigest(),
+		"phase": "staging", "context": "stage-development", "database_identity": stagingDeliveryIdentity,
+		"fixture_subject": subject, deliveryTenantField: tenantID, deliveryRoleField: db.HostedApplicationRole,
+		"migration_mode": deliveryVerify, "genesis": false, "database_effects": created,
+		"plan_digest": "", "release_id": "",
+	})
+}
+
+func admitPreviewFixture(subject, tenantID string) error {
+	if os.Getenv("HOMELAB_DATABASE_CONTEXT") != "stage-development" ||
+		!regexp.MustCompile(`^auth0\|[A-Za-z0-9_-]{1,128}$`).MatchString(subject) ||
+		os.Getenv(testidentity.EnvSubjects) != subject || testidentity.Admit(subject, tenantID) != nil ||
+		os.Getenv(db.EnvAllowDBGenesis) != "false" || os.Getenv(db.EnvDatabaseMigrationMode) != deliveryVerify ||
+		config.RejectRetiredReleaseChannel() != nil {
+		return errDatabaseDeliveryAdmission
+	}
+	for _, name := range []string{db.EnvMigrationDatabaseURL, "HOMELAB_ADVANCED_ISSUER_DATABASE_URL",
+		"HOMELAB_PROVIDER_CONTROL_RUNTIME_DATABASE_URL", "HOMELAB_ENCRYPTION_KEY"} {
+		if os.Getenv(name) != "" {
+			return errDatabaseDeliveryAdmission
+		}
+	}
+	return stagingDeliveryBinding(os.Getenv("DATABASE_URL"), db.HostedApplicationRole)
+}
+
+func ensurePreviewOwner(ctx context.Context, store *controlplane.PostgresStore, tenantID, subject string) (bool, error) {
+	_, err := store.GetMembership(ctx, tenantID, subject)
 	created := false
 	if errors.Is(err, controlplane.ErrNotFound) {
 		// Reuse the login/request projection, including its test-tenant fence.
@@ -385,8 +522,12 @@ func prepareStagingPreviewFixture(ctx context.Context) error {
 		created = err == nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
+	return created, verifyPreviewOwner(ctx, store, tenantID, subject)
+}
+
+func verifyPreviewOwner(ctx context.Context, store *controlplane.PostgresStore, tenantID, subject string) error {
 	tenant, err := store.GetTenant(ctx, tenantID)
 	if err != nil {
 		return err
@@ -400,19 +541,7 @@ func prepareStagingPreviewFixture(ctx context.Context) error {
 		membership.ProviderKey != "cloud" || membership.Status != "active" || membership.RoleKey != "member" {
 		return errors.New("staging preview fixture differs from its canonical owner projection")
 	}
-	serverCreated, err := ensureStagingPreviewFixtureServer(ctx, store, tenantID, subject)
-	if err != nil {
-		return err
-	}
-	created = created || serverCreated
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
-		"schema": "homelab.database-delivery/v1", "operation": "fixture", "status": "acknowledged",
-		"source_sha": buildRevision, "manifest_sha256": db.DeliveryForwardManifestDigest(),
-		"phase": "staging", "context": "stage-development", "database_identity": stagingDeliveryIdentity,
-		"fixture_subject": subject, "tenant_id": tenantID, "application_role": db.HostedApplicationRole,
-		"migration_mode": "verify", "genesis": false, "database_effects": created,
-		"plan_digest": "", "release_id": "",
-	})
+	return nil
 }
 
 // The Preview has no enrolled host of its own (the Stage Execution host is

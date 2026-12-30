@@ -19,7 +19,7 @@ import (
 // failing the job. The same holds for a server that is busy with its own work
 // when the caller asked for that wait (withServerWait), except for a command
 // with a grant that may end during it. Any other result, success or failure, is
-// returned as is.
+// returned as is. The command is returned also when no answer to it came.
 func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSender, commandID string, req StackKitLifecycleRequest, release stackkitrelease.Release, expectedPlanHash string, original ...*agentpb.StackKitReleasePin) (*agentpb.StackKitCommand, *agentpb.StackKitResult, error) {
 	wait := newLifecycleServerWait(ctx, req)
 	for attempt := 1; ; attempt++ {
@@ -33,7 +33,7 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 		}
 		result, err := sendStackKitCommandBoundedForTenant(ctx, sender, req.TenantID, req.AgentID, command)
 		if err != nil {
-			return nil, nil, NewResourceError(fmt.Errorf("typed StackKits dispatch failed: %w", err))
+			return command, nil, NewResourceError(fmt.Errorf("typed StackKits dispatch failed: %w", err))
 		}
 		waited, err := wait.whileBusy(ctx, &req, result)
 		if err != nil {

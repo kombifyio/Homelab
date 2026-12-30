@@ -19,11 +19,15 @@ type memoryJobExecutionLease struct {
 }
 
 func (s *MemoryStore) issueJobExecutionLeaseLocked(jobID string, at time.Time) {
+	s.issueJobExecutionLeaseToLocked(jobID, processExecutionOwnerID, at)
+}
+
+func (s *MemoryStore) issueJobExecutionLeaseToLocked(jobID, ownerID string, at time.Time) {
 	if s.jobLeases == nil {
 		s.jobLeases = make(map[string]memoryJobExecutionLease)
 	}
 	s.jobLeases[jobID] = memoryJobExecutionLease{
-		OwnerID:   processExecutionOwnerID,
+		OwnerID:   ownerID,
 		ExpiresAt: at.UTC().Add(JobExecutionLeaseTTL),
 	}
 }
@@ -58,22 +62,6 @@ func (s *MemoryStore) ExpireJobExecutionLease(jobID string, expiredAt time.Time)
 		return
 	}
 	lease.ExpiresAt = expiredAt.UTC()
-	s.jobLeases[jobID] = lease
-}
-
-// SetJobExecutionLeaseOwner rewrites one lease's owner so a test can express
-// "this execution belongs to a process that is gone".
-func (s *MemoryStore) SetJobExecutionLeaseOwner(jobID, ownerID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.jobLeases == nil {
-		return
-	}
-	lease, ok := s.jobLeases[jobID]
-	if !ok {
-		return
-	}
-	lease.OwnerID = strings.TrimSpace(ownerID)
 	s.jobLeases[jobID] = lease
 }
 

@@ -118,7 +118,7 @@ func (h *Host) probeTerminal(ctx context.Context) ([]byte, error) {
 	if _, err := os.Stat(terminalEngineSocketPath); errors.Is(err, os.ErrNotExist) {
 		return nil, deny(CodeNotFound, "the container engine socket is absent")
 	}
-	engine, err := newMobyTerminalEngine()
+	engine, err := newMobyTerminalEngine(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("container engine client: %w", err)
 	}

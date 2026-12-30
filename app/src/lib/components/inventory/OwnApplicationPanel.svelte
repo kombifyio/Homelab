@@ -1,8 +1,8 @@
 <!--
-  An app StackKits runs as an own application (adopted with Stack it): its
-  signed state, health from the last status observation, image, and the data
-  copy of its latest tag update with its size, Restore and Discard. Every
-  change is reviewed on the server first and approved once.
+  An app StackKits runs as an own application (adopted with Stack it or created
+  on the server): what it is called and for, its signed state, health from the
+  last status observation, image, and the data copy of its latest tag update with its size, Restore and
+  Discard. Every change is reviewed on the server first and approved once.
 -->
 <script lang="ts">
   import {
@@ -25,6 +25,8 @@
     runOwnApplicationRemove,
   } from "#lib/services/own-application.js";
   import { byteSize } from "#lib/services/stack-it-plan.js";
+  import { features, getDefaultEnabled } from "#lib/stores/features.js";
+  import OwnApplicationProfileDialog from "./OwnApplicationProfileDialog.svelte";
 
   let {
     component,
@@ -36,7 +38,13 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let editingProfile = $state(false);
 
+  const allFeatures = features.allFeatures;
+  const profileOn = $derived(
+    $allFeatures.get("own_application_creation")?.enabled ??
+      getDefaultEnabled("own_application_creation"),
+  );
   const own = $derived(component.own_application);
   const status = $derived(own?.status);
   const security = $derived(own?.security);
@@ -141,16 +149,39 @@
   >
     <div class="flex items-center justify-between gap-3">
       <h2 class="text-base font-semibold text-foreground">{tr("ui.ownApp.title")}</h2>
-      {#if ownApplicationGrants(component, "status")}
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onclick={() => act(() => refreshOwnApplicationStatus(component))}
-          testId="own-app-status">{tr("ui.ownApp.checkStatus")}</Button
-        >
-      {/if}
+      <div class="flex flex-wrap justify-end gap-2">
+        {#if profileOn && status?.state !== "removed"}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onclick={() => (editingProfile = true)}
+            testId="own-app-profile">{tr("ui.ownApp.profile.button")}</Button
+          >
+        {/if}
+        {#if ownApplicationGrants(component, "status")}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onclick={() => act(() => refreshOwnApplicationStatus(component))}
+            testId="own-app-status">{tr("ui.ownApp.checkStatus")}</Button
+          >
+        {/if}
+      </div>
     </div>
+
+    {#if own.profile?.summary}
+      <p class="break-words text-foreground" data-testid="own-app-summary">
+        {own.profile.summary}
+      </p>
+    {/if}
+
+    {#if status?.state !== "removed"}
+      <p class="text-muted-foreground" data-testid="own-app-support">
+        {tr("ui.ownApp.support")}
+      </p>
+    {/if}
 
     {#if own.reason_code && own.actions.length === 0}
       <p class="text-muted-foreground">{ownApplicationReason(own.reason_code)}</p>
@@ -279,4 +310,11 @@
       </p>{/if}
     {#if error}<ErrorCallout message={error} />{/if}
   </section>
+  {#if editingProfile}
+    <OwnApplicationProfileDialog
+      {component}
+      onClose={() => (editingProfile = false)}
+      onSaved={onChanged}
+    />
+  {/if}
 {/if}

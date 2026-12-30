@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kombifyio/homelab/internal/providerevidence"
 	"github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -30,6 +31,7 @@ type registeredAdapter struct {
 	atMostOnce         AtMostOnceProvisionExecutor
 	reconcile          ExactHandleReconcileExecutor
 	resolution         ProvisionResolutionProvider
+	settleUnreadable   func(context.Context, OperationRecord, *providerevidence.ProviderStatement, string) error
 	manifestHash       string
 	// continuationManifestHashes is an explicit allow-list for historical
 	// manifests that can be resumed only at a read-only, post-dispatch phase.
@@ -191,6 +193,11 @@ func (r *Registry) RegisterAtMostOnceProvision(adapterID string, executor AtMost
 		atMostOnce: executor, reconcile: reconcile, resolution: resolution, manifestHash: capability.AdapterManifestHash,
 		continuationManifestHashes: continuationManifestHashSet(capability.CompatibleContinuationManifestHashes),
 	}
+	if settler, ok := executor.(UnreadableCreateSettler); ok {
+		registered := r.adapters[adapterID]
+		registered.settleUnreadable = settler.SettleUnreadableCreate
+		r.adapters[adapterID] = registered
+	}
 	if resolver, ok := executor.(ProviderCreateRegionResolver); ok {
 		if reporter, ok := executor.(ManagedProviderSafetyReporter); ok {
 			providerID := reporter.ProviderSafetyCapabilities().ProviderID
@@ -256,6 +263,15 @@ func (r *Registry) invalidateCapacityCache(provider, region string) {
 	for _, invalidate := range invalidators {
 		invalidate(region)
 	}
+}
+
+// UnreadableCreateSettler is implemented by an adapter whose create can leave
+// only an asynchronous provider job behind. It records the provider's statement
+// that this job ended without a server, after reading the provider again. It
+// neither deletes anything nor advances the operation: the decommission does,
+// with its own reads.
+type UnreadableCreateSettler interface {
+	SettleUnreadableCreate(ctx context.Context, record OperationRecord, statement *providerevidence.ProviderStatement, operator string) error
 }
 
 // ProvisionResolutionProviderForOperation returns a read/evidence-only view

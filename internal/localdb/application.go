@@ -3,6 +3,7 @@ package localdb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -84,6 +85,9 @@ func PrepareApplication(ctx context.Context, operatorDSN, migrationDSN, applicat
 	}
 	if err := authority.Migrate(ctx); err != nil {
 		return err
+	}
+	if err := authority.ClearLocalObservedAccess(ctx, pin); err != nil {
+		return fmt.Errorf("clear observed Home Assistant access: %w", err)
 	}
 	tx, err := authority.BeginTx(ctx, nil)
 	if err != nil {

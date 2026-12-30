@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
+	"github.com/kombifyio/homelab/pkg/ril/primitives"
 )
 
 // PostgresDispatchAuthority re-checks and binds the admitted card, server and
@@ -33,10 +34,26 @@ type PostgresDispatchAuthority struct {
 	// ReadmitCard admits an executing restart card again on the current
 	// inventory: actions.PostgresAuthority.ReadmitRestart.
 	ReadmitCard func(ctx context.Context, tenantID, ownerID, cardID string) error
+	// RequireConsent refuses a card that reaches an adopted application without
+	// the household owner's approval it was prepared under:
+	// actions.PostgresAuthority.RequireConsent.
+	RequireConsent func(ctx context.Context, tenantID, ownerID, cardID string) error
 	// OwnerDecides admits an execution its Owner approved on a self-hosted
 	// Homelab without the Gateway (actions.ConfigureOwnerDecision). False
 	// refuses every dispatch without a Gateway proof.
 	OwnerDecides bool
+}
+
+// CheckConsent re-checks the household owner consent in force for a container
+// action without locking server or card rows.
+func (a PostgresDispatchAuthority) CheckConsent(ctx context.Context, request rilaction.Request, owner string) error {
+	if !namesContainer(request) {
+		return nil
+	}
+	if a.RequireConsent == nil {
+		return actions.ErrExecutionAdmission
+	}
+	return a.RequireConsent(ctx, request.TenantID, owner, request.ActionCardID)
 }
 
 // ReadmitRestart refuses a restart whose target no longer is the admitted one.
@@ -74,6 +91,24 @@ func (a PostgresDispatchAuthority) RestartTurn(ctx context.Context, request rila
          AND (other.execution_started_at,other.id)<(me.execution_started_at,me.id))))
  FROM ril_action_cards me WHERE me.tenant_id=$1 AND me.id=$2`, request.TenantID, request.ActionCardID).Scan(&turn)
 	return turn, err
+}
+
+// CardPreparedAt reads the creation of the executing card.
+func (a PostgresDispatchAuthority) CardPreparedAt(ctx context.Context, request rilaction.Request) (time.Time, error) {
+	var at time.Time
+	if a.DB == nil {
+		return at, fmt.Errorf("RIL authority unavailable")
+	}
+	tx, err := tenantcontext.Database(ctx, a.DB).BeginTx(ctx, nil)
+	if err != nil {
+		return at, err
+	}
+	defer tx.Rollback()
+	if err = tenantcontext.ApplyTenant(ctx, tx, request.TenantID); err != nil {
+		return at, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT created_at FROM ril_action_cards WHERE tenant_id=$1 AND id=$2 AND execution_id=$3 AND status='executing'`, request.TenantID, request.ActionCardID, request.ExecutionID).Scan(&at)
+	return at.UTC(), err
 }
 
 func (a PostgresDispatchAuthority) OwnerFor(ctx context.Context, request rilaction.Request, admission string) (string, error) {
@@ -220,6 +255,14 @@ func (a PostgresDispatchAuthority) WithWorker(ctx context.Context, request rilac
 			return err
 		}
 	}
+	if namesContainer(request) {
+		if a.RequireConsent == nil {
+			return actions.ErrExecutionAdmission
+		}
+		if err := a.RequireConsent(ctx, request.TenantID, owner, request.ActionCardID); err != nil {
+			return err
+		}
+	}
 	bounded, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	return dispatch(bounded, worker)
@@ -277,4 +320,11 @@ func (a PostgresDispatchAuthority) IssuedLease(ctx context.Context, request rila
 		return empty, fmt.Errorf("RIL issued lease mismatch")
 	}
 	return issued, nil
+}
+
+// namesContainer reports a request that acts on one exact container, the only
+// kind that can reach an application the household adopted in place.
+func namesContainer(request rilaction.Request) bool {
+	return primitives.InputValue(request.Inputs, primitives.InputApplicationRef) != "" ||
+		primitives.InputValue(request.Inputs, primitives.InputHostContainerRef) != ""
 }

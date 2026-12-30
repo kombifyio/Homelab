@@ -394,13 +394,13 @@
           data-testid="server-monitoring-identity"
         >
           {[
-            server.environment_class,
-            server.offering,
+            `${tr("ui.stacksIdServersServerId.serverId")} ${server.id}`,
+            humanize(server.environment_class),
+            humanize(server.offering),
             server.provider_id || server.provider?.ref,
             server.worker_id ? `agent ${server.worker_id}` : tr("ui.creationRun.notConnectedYet"),
           ]
             .filter(Boolean)
-            .map(humanize)
             .join(" · ")}
         </span>
       </div>

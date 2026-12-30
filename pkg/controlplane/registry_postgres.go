@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 func (s *PostgresStore) UpsertNode(ctx context.Context, node Node) (*Node, error) {
@@ -59,6 +61,28 @@ func (s *PostgresStore) UpsertNode(ctx context.Context, node Node) (*Node, error
 }
 
 func (s *PostgresStore) UpsertService(ctx context.Context, service Service) (*Service, error) {
+	return s.writeService(ctx, service, "")
+}
+
+func (s *PostgresStore) RecordService(ctx context.Context, service Service, replace bool) (*Service, error) {
+	condition := "WHERE false"
+	if replace {
+		condition = "WHERE services.tenant_id = EXCLUDED.tenant_id AND " + recordedByHandSQL
+	}
+	out, err := s.writeService(ctx, service, condition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrConflict
+	}
+	return out, err
+}
+
+// recordedByHandSQL is RecordedByHand for a stored row.
+const recordedByHandSQL = `services.source = '` + serviceSourceObserved + `' AND services.management_state = '` + string(serviceregistry.ManagementObserved) + `'
+	AND NOT jsonb_exists(services.metadata_json, '` + guardReporterKey + `')`
+
+// writeService inserts the row or replaces the existing one where condition, a
+// constant SQL clause, admits it; a row it does not admit answers sql.ErrNoRows.
+func (s *PostgresStore) writeService(ctx context.Context, service Service, condition string) (*Service, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("controlplane: database not configured")
 	}
@@ -98,6 +122,7 @@ func (s *PostgresStore) UpsertService(ctx context.Context, service Service) (*Se
 				metadata_json = EXCLUDED.metadata_json,
 				management_state = EXCLUDED.management_state,
 				updated_at = now()
+			`+condition+`
 			RETURNING id, tenant_id, instance_id, stack_id, node_id, service_key, name, status,
 				source, url, migration_status, metadata_json::text, management_state,
 				created_at, updated_at
@@ -256,6 +281,38 @@ func (s *PostgresStore) DeleteService(ctx context.Context, tenantID, serviceID s
 			return ErrNotFound
 		}
 		return nil
+	})
+}
+
+func (s *PostgresStore) DeleteRecordedService(ctx context.Context, tenantID, serviceID, marker string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("controlplane: database not configured")
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return fmt.Errorf("controlplane: tenant id required")
+	}
+	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM services
+			WHERE tenant_id = $1 AND id = $2 AND jsonb_exists(metadata_json, $3) AND `+recordedByHandSQL, tenantID, serviceID, marker)
+		if err != nil {
+			return err
+		}
+		if affected, _ := res.RowsAffected(); affected != 0 {
+			return nil
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM services WHERE tenant_id = $1 AND id = $2)`, tenantID, serviceID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return ErrConflict
+		}
+		return ErrNotFound
 	})
 }
 

@@ -278,6 +278,16 @@ func homelabItem(homelab *controlplane.Homelab) map[string]any {
 	if homelab == nil {
 		return nil
 	}
+	intent := homelab.Intent
+	if intent != nil && intent[jobs.WizardExtendIntentRollbackKey] != nil {
+		cleaned := make(map[string]any, len(intent))
+		for key, value := range intent {
+			if key != jobs.WizardExtendIntentRollbackKey {
+				cleaned[key] = value
+			}
+		}
+		intent = cleaned
+	}
 	item := map[string]any{
 		"id":              homelab.ID,
 		creationNameField: homelab.Name,
@@ -285,7 +295,7 @@ func homelabItem(homelab *controlplane.Homelab) map[string]any {
 		// cannot derive from the string: renaming to exactly the generated
 		// name is legal, and the generated name is not a stable contract.
 		"named":   homelab.NamedAt != nil,
-		"intent":  homelab.Intent,
+		"intent":  intent,
 		"created": formatAPITime(homelab.CreatedAt),
 		"updated": formatAPITime(homelab.UpdatedAt),
 	}

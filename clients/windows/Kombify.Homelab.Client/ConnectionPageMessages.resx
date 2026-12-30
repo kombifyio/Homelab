@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="NoInternetTitle" xml:space="preserve"><value>You're not connected to the internet</value></data>
+  <data name="NoInternetText" xml:space="preserve"><value>Homelab Runtime needs the internet. Check your Wi‑Fi or your network cable. As soon as the connection is back, it goes on by itself.</value></data>
+  <data name="NoAnswerTitle" xml:space="preserve"><value>kombify isn't answering right now</value></data>
+  <data name="NoAnswerText" xml:space="preserve"><value>Homelab Runtime keeps trying and goes on by itself as soon as kombify answers.</value></data>
+  <data name="ServerNoAnswerTitle" xml:space="preserve"><value>Your server isn't answering right now</value></data>
+  <data name="ServerNoAnswerText" xml:space="preserve"><value>Check that your server is switched on and that this computer is connected to the network. As soon as the server answers, it goes on by itself.</value></data>
+  <data name="LocalNoAnswerTitle" xml:space="preserve"><value>Homelab Runtime isn't answering on this computer</value></data>
+  <data name="LocalNoAnswerText" xml:space="preserve"><value>Choose “Try again” to start it again.</value></data>
+  <data name="TryAgain" xml:space="preserve"><value>Try again</value></data>
+  <data name="Trying" xml:space="preserve"><value>Trying…</value></data>
+  <data name="WhatHappened" xml:space="preserve"><value>What happened</value></data>
+  <data name="MaybeSignIn" xml:space="preserve"><value>Some networks, for example in a hotel, first want a sign-in in the browser.</value></data>
+  <data name="NetworkSignInTitle" xml:space="preserve"><value>This network may need a sign-in</value></data>
+  <data name="NetworkSignInText" xml:space="preserve"><value>Open the browser and sign in to the network there. After that, it goes on here by itself.</value></data>
+  <data name="NotSecureTitle" xml:space="preserve"><value>The connection to kombify isn't secure</value></data>
+  <data name="NotSecureText" xml:space="preserve"><value>Somebody could be in between. That is why Homelab Runtime stops here. Check the date and time on this computer. In a hotel or a café, first sign in to the network in the browser.</value></data>
+  <data name="ServerNotSecureTitle" xml:space="preserve"><value>The connection to your server isn't secure</value></data>
+  <data name="ServerNotSecureText" xml:space="preserve"><value>Somebody could be in between, or your server's certificate is not valid. That is why Homelab Runtime stops here. Check the date and time on this computer and on your server.</value></data>
+  <data name="OpenBrowser" xml:space="preserve"><value>Open the browser</value></data>
+  <data name="GetHelp" xml:space="preserve"><value>Get help</value></data>
+  <data name="ReasonDisconnected" xml:space="preserve"><value>This computer has no network connection.</value></data>
+  <data name="ReasonNoInternet" xml:space="preserve"><value>Windows reports no internet access.</value></data>
+  <data name="ReasonPortal" xml:space="preserve"><value>Windows reports limited internet access. The network has its own sign-in page.</value></data>
+  <data name="ReasonProxy" xml:space="preserve"><value>The network wants a sign-in before it lets the connection through (proxy).</value></data>
+  <data name="ReasonRedirect" xml:space="preserve"><value>The answer led to another address instead of Homelab Runtime.</value></data>
+  <data name="ReasonName" xml:space="preserve"><value>The server's name could not be found (DNS).</value></data>
+  <data name="ReasonNoReply" xml:space="preserve"><value>The server did not answer in time.</value></data>
+  <data name="ReasonBroken" xml:space="preserve"><value>The connection to the server failed or broke off.</value></data>
+  <data name="ReasonHttp" xml:space="preserve"><value>The service in front of the server reports that the server is not available.</value></data>
+  <data name="ReasonCertName" xml:space="preserve"><value>The certificate belongs to another address.</value></data>
+  <data name="ReasonCertDate" xml:space="preserve"><value>The certificate has expired or is not valid yet. The clock of this computer can be the cause.</value></data>
+  <data name="ReasonCertRevoked" xml:space="preserve"><value>The certificate was withdrawn.</value></data>
+  <data name="ReasonCertInvalid" xml:space="preserve"><value>The certificate is not trusted.</value></data>
+</root>

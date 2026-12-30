@@ -318,11 +318,9 @@
       {/if}
       {#if view.change?.problem_code}
         <p class="mt-1 text-sm text-warning">
-          {tr(
-            view.change.problem_code === "stackkits_too_old"
-              ? "copyKey.reason.stackkits_too_old"
-              : "copyKey.failed",
-          )}
+          {view.change.problem_code === "copy_failed"
+            ? tr("copyKey.failed")
+            : reason(view.change.problem_code)}
         </p>
       {/if}
     {/if}

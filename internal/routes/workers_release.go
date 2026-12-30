@@ -3,6 +3,7 @@ package routes
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,6 +37,7 @@ const (
 
 var (
 	announcedAgentBinaryVersion atomic.Value
+	signedGuardReleaseObserved  atomic.Bool
 )
 
 // SetAgentBinaryVersion records the version of the executable this control plane
@@ -50,37 +52,62 @@ func announcedVersion() string {
 	return value
 }
 
-// guardReleaseDir returns the configured signed release directory, or "" when
-// none is configured or it holds no manifest. The runtime image always sets the
-// variable; an image built without a signed release has an empty directory and
-// publishes none.
-func guardReleaseDir() string {
+func guardReleaseTrustEnvConfigured() bool {
+	return strings.TrimSpace(os.Getenv("HOMELAB_GUARD_RELEASE_TRUSTED_ROOT")) != "" ||
+		strings.TrimSpace(os.Getenv("HOMELAB_GUARD_RELEASE_SIGNER_ISSUER")) != "" ||
+		strings.TrimSpace(os.Getenv("HOMELAB_GUARD_RELEASE_SIGNER_SAN_REGEXP")) != ""
+}
+
+// configuredGuardReleaseDir returns the configured signed Guard release
+// directory and whether signed verification is required.
+//
+// Signed verification is always required in hosted delivery, whenever Sigstore
+// trust overrides are set, whenever this process has already observed a signed
+// release (so deleting or replacing the manifest at runtime still fails
+// closed), or whenever HOMELAB_GUARD_RELEASE_DIR names a missing, unreadable,
+// or non-empty directory. Only a self-hosted process without trust overrides or
+// a prior signed release, and with an unset HOMELAB_GUARD_RELEASE_DIR or an
+// existing empty placeholder directory (an unsigned local image build), runs
+// unsigned.
+func configuredGuardReleaseDir() (string, bool) {
 	dir := strings.TrimSpace(os.Getenv(guardReleaseDirEnv))
+	if !servesOwnGuardBinary() {
+		if dir != "" {
+			signedGuardReleaseObserved.Store(true)
+		}
+		return dir, true
+	}
 	if dir == "" {
-		return ""
+		if signedGuardReleaseObserved.Load() || guardReleaseTrustEnvConfigured() || guardrelease.LatestObservedPolicy() != nil {
+			return "", true
+		}
+		return "", false
 	}
-	info, err := os.Stat(filepath.Join(dir, guardReleaseManifestFile)) // #nosec G703 -- dir is the operator-set HOMELAB_GUARD_RELEASE_DIR and the file name is the constant release-manifest.json
-	if err != nil || !info.Mode().IsRegular() {
-		return ""
+	entries, err := os.ReadDir(dir) // #nosec G703 -- dir is the operator-set HOMELAB_GUARD_RELEASE_DIR
+	if err != nil {
+		return dir, true
 	}
-	return dir
+	if len(entries) > 0 {
+		signedGuardReleaseObserved.Store(true)
+		return dir, true
+	}
+	if signedGuardReleaseObserved.Load() || guardReleaseTrustEnvConfigured() || guardrelease.LatestObservedPolicy() != nil {
+		return dir, true
+	}
+	return "", false
 }
 
 func signedGuardBinaryName(goos, goarch string) string {
 	return fmt.Sprintf("homelab-%s-%s", goos, goarch)
 }
 
-// signedGuardReleaseVersion reads the version of the release directory's manifest.
+// signedGuardReleaseVersion returns the version of the verified release manifest.
 func signedGuardReleaseVersion(dir string) string {
-	raw, err := readBoundedFile(filepath.Join(dir, guardReleaseManifestFile), guardrelease.MaxManifestBytes)
+	served, _, err := currentGuardManifest(dir)
 	if err != nil {
 		return ""
 	}
-	manifest, err := guardrelease.ParseManifest(raw)
-	if err != nil {
-		return ""
-	}
-	return manifest.Version
+	return served.manifest.Version
 }
 
 func readBoundedFile(path string, limit int64) ([]byte, error) {
@@ -111,44 +138,62 @@ func (h workerRouteHandlers) agentReleaseEvidence(e *httpx.Event) error {
 	if rawToken == "" {
 		return httpx.Unauthorized(e, "A valid agent download capability is required")
 	}
-	authorization, authorized, err := h.authorizeAgentBinary(e, rawToken, time.Now().UTC())
+	now := time.Now().UTC()
+	authorization, authorized, err := h.authorizeAgentBinary(e, rawToken, now)
 	if err != nil || !authorized {
 		return err
 	}
-	dir := guardReleaseDir()
-	if dir == "" {
+	dir, signedRequired := configuredGuardReleaseDir()
+	if !signedRequired {
 		return httpx.NotFound(e, "This control plane publishes no signed Guard release")
 	}
 	unavailable := func(reason string, err error) error {
 		logger.Get().Error("guard_release_evidence_unavailable", "reason", reason, "error", fmt.Sprint(err))
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The signed Guard release is temporarily unavailable", nil)
 	}
+	if dir == "" {
+		return unavailable("release_dir", errors.New("signed Guard release directory is unavailable"))
+	}
 	served, reason, err := currentGuardManifest(dir)
 	if err != nil {
 		return unavailable(reason, err)
 	}
-	manifestRaw, manifestSig, manifest := served.raw, served.sig, served.manifest
-	if err := manifest.Fresh(time.Now().UTC()); err != nil {
-		return unavailable("manifest_stale", err)
+	verifier, manifest, err := verifyServedGuardManifest(served, now)
+	if err != nil {
+		return unavailable("manifest_unverified", err)
 	}
+	manifestRaw, manifestSig := served.raw, served.sig
 	entry, found := manifest.Artifact(requestedOS, requestedArch)
 	if !found {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The deployed control plane does not publish a signed binary for the requested architecture", nil)
+	}
+	if denial := manifest.Admit(manifest.Version, entry.SHA256); denial != nil {
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
 	}
 	artifactSig, err := readBoundedFile(filepath.Join(dir, signedGuardBinaryName(requestedOS, requestedArch)+".sigstore.json"), guardrelease.MaxBundleBytes)
 	if err != nil {
 		return unavailable("artifact_bundle", err)
 	}
-	// The bytes this control plane hands out: the R2 index names them, or a
-	// self-hosted installation serves its release file itself.
-	var servedSHA256 string
-	var servedSize int64
+	// Verify the exact served artifact offline against the locked trusted root:
+	// self-hosted reads its local release file; hosted checks the immutable R2
+	// delivery index digest/size without keeping or fetching binaries on Render.
 	if servesOwnGuardBinary() {
 		artifact, err := selfHostedAgentBinaryArtifact(requestedOS, requestedArch)
 		if err != nil {
 			return unavailable("artifact", err)
 		}
-		servedSHA256, servedSize = artifact.sha256, artifact.size
+		evidence, verifyErr := verifySignedGuardArtifactFile(verifier, manifest, dir, requestedOS, requestedArch, artifact.path, artifactSig)
+		if verifyErr != nil {
+			forgetSelfHostedAgentBinaryArtifact(artifact.path)
+			if isGuardReleasePolicyDenial(verifyErr) {
+				return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
+			}
+			return unavailable("artifact_signature", verifyErr)
+		}
+		if evidence.SHA256 != artifact.sha256 || evidence.Size != artifact.size {
+			forgetSelfHostedAgentBinaryArtifact(artifact.path)
+			return unavailable("manifest_artifact_mismatch", fmt.Errorf("manifest %s, file %s", entry.SHA256, artifact.sha256))
+		}
 	} else {
 		index, _, err := loadArtifactDeliveryIndex()
 		if err != nil {
@@ -158,15 +203,12 @@ func (h workerRouteHandlers) agentReleaseEvidence(e *httpx.Event) error {
 		if !indexed {
 			return unavailable("manifest_artifact_mismatch", fmt.Errorf("the artifact index has no %s/%s Guard binary", requestedOS, requestedArch))
 		}
-		servedSHA256, servedSize = artifact.SHA256, artifact.Size
-	}
-	if servedSHA256 != entry.SHA256 || servedSize != entry.Size {
-		// The manifest names other bytes than the ones this control plane serves.
-		// The Guard would refuse them; do not send evidence that cannot match.
-		return unavailable("manifest_artifact_mismatch", fmt.Errorf("manifest %s, file %s", entry.SHA256, servedSHA256))
-	}
-	if !json.Valid(manifestSig) || !json.Valid(artifactSig) {
-		return unavailable("bundle_invalid", fmt.Errorf("a signature bundle is not JSON"))
+		if _, verifyErr := verifySignedGuardArtifactDigest(verifier, manifest, dir, requestedOS, requestedArch, artifact.SHA256, artifact.Size, artifactSig); verifyErr != nil {
+			if isGuardReleasePolicyDenial(verifyErr) {
+				return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The signed artifact policy refuses this release", nil)
+			}
+			return unavailable("artifact_signature", verifyErr)
+		}
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	payload := map[string]any{
@@ -224,8 +266,66 @@ func (h workerRouteHandlers) agentReleaseEvidence(e *httpx.Event) error {
 
 // guardArtifactVersion is the release version of the binary being served.
 func guardArtifactVersion() string {
-	if dir := guardReleaseDir(); dir != "" {
+	dir, signedRequired := configuredGuardReleaseDir()
+	if signedRequired {
+		if dir == "" {
+			return ""
+		}
 		return signedGuardReleaseVersion(dir)
 	}
 	return announcedVersion()
+}
+
+// verifyServedGuardManifest cryptographically verifies the served manifest and
+// its Sigstore bundle against the locked trusted root and pinned signer
+// identity at now, enforcing freshness in the same guardrelease call.
+func verifyServedGuardManifest(served *guardManifestVersion, now time.Time) (guardManifestVerifier, *guardrelease.Manifest, error) {
+	if served == nil {
+		return nil, nil, errors.New("signed Guard release manifest is unavailable")
+	}
+	verifier, err := guardManifestVerifierFactory(func() time.Time { return now })
+	if err != nil {
+		return nil, nil, err
+	}
+	manifest, err := verifier.VerifyManifest(served.raw, served.sig)
+	if err != nil {
+		return nil, nil, err
+	}
+	return verifier, manifest, nil
+}
+
+// verifySignedGuardArtifactDigest verifies one platform artifact's Sigstore
+// bundle against an exact digest/size and verified manifest without reading or
+// fetching binary bytes locally.
+func verifySignedGuardArtifactDigest(verifier guardManifestVerifier, manifest *guardrelease.Manifest, dir, goos, goarch, sha256Hex string, size int64, artifactSig []byte) (guardrelease.Evidence, error) {
+	if artifactSig == nil {
+		var err error
+		artifactSig, err = readBoundedFile(filepath.Join(dir, signedGuardBinaryName(goos, goarch)+".sigstore.json"), guardrelease.MaxBundleBytes)
+		if err != nil {
+			return guardrelease.Evidence{}, err
+		}
+	}
+	return verifier.VerifyArtifactDigest(manifest, goos, goarch, sha256Hex, size, artifactSig, "")
+}
+
+// verifySignedGuardArtifactFile verifies one local self-hosted Guard binary
+// file and its Sigstore bundle against a verified manifest and the locked
+// trusted root.
+func verifySignedGuardArtifactFile(verifier guardManifestVerifier, manifest *guardrelease.Manifest, dir, goos, goarch, artifactPath string, artifactSig []byte) (guardrelease.Evidence, error) {
+	if artifactSig == nil {
+		var err error
+		artifactSig, err = readBoundedFile(filepath.Join(dir, signedGuardBinaryName(goos, goarch)+".sigstore.json"), guardrelease.MaxBundleBytes)
+		if err != nil {
+			return guardrelease.Evidence{}, err
+		}
+	}
+	return verifier.VerifyArtifact(manifest, goos, goarch, artifactPath, artifactSig, "")
+}
+
+func isGuardReleasePolicyDenial(err error) bool {
+	var denial *guardrelease.Denial
+	if !errors.As(err, &denial) {
+		return false
+	}
+	return denial.Code == guardrelease.CodeRevoked || denial.Code == guardrelease.CodeBelowMinimum
 }

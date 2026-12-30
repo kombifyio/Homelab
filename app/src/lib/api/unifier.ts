@@ -5,6 +5,7 @@
  * The Unifier validates kombination specs, resolves defaults, and analyzes requirements.
  */
 
+import type { AdoptionRoute } from "./services/stack-it";
 import { fetchApi } from "./client";
 
 // ============================================================================
@@ -388,6 +389,25 @@ export interface DetectedExistingAppLogo {
   source: string;
 }
 
+/** The installation an entry stands for; `binding` changes when its container is replaced. */
+export interface DetectedAppSource {
+  ref: string;
+  /** Observed container or unit, for people; `ref` is what selects. */
+  name?: string;
+  /** Observed runtime, for people: tells two of one name on one server apart. */
+  platform?: string;
+  server_id: string;
+  binding?: string;
+  profile: "container" | "haos" | "supervised" | "unknown";
+  profile_evidence?: "image" | "host_os";
+  version?: string;
+  version_evidence?: "image_label" | "image_tag";
+  provenance: "guard_inventory";
+  inventory_revision: number;
+  observed_at?: string;
+  state: "current" | "stale";
+}
+
 export interface DetectedExistingApp {
   service_id: string;
   app_id: string;
@@ -395,7 +415,9 @@ export interface DetectedExistingApp {
   spectrum_tier: AppSpectrumTier;
   use_case_slug?: string;
   first_class_package?: string;
-  adoption_mode: "adopt_in_place" | "stack_it" | "connect_existing" | string;
+  adoption_mode: AdoptionRoute["mode"];
+  adoption_reason_code?: AdoptionRoute["reason_code"];
+  adoption_profile_ref?: string;
   container_id?: string;
   compose_project?: string;
   icon_url?: string;
@@ -404,13 +426,33 @@ export interface DetectedExistingApp {
   docs_url?: string;
   homepage_url?: string;
   ports?: number[];
+  source: DetectedAppSource;
 }
 
+/** Release authoring input. Hardware, final placement and execution are separate. */
+export interface SetupPreview {
+  release: string;
+  catalog_sha256: string;
+  goals: Record<string, {
+    status: "planned" | "saved" | "pending" | "decision";
+    applications?: string[];
+  }>;
+}
+
+/**
+ * How far the search for applications on the named existing server reaches.
+ * Only a complete one makes a missing application mean it does not run there.
+ */
+export type ExistingAppSearch = "complete" | "incomplete" | "unavailable";
+
 export interface WizardRecommendationResult {
+  setup_preview?: SetupPreview;
   server_fit?: ServerFit;
   pro_starters?: Record<string, ProStarterEvaluation>;
   smart_home_recommendation?: SmartHomeRecommendation;
   detected_existing_apps?: DetectedExistingApp[];
+  /** Absent when no existing server is named. */
+  existing_app_search?: ExistingAppSearch;
   status: WizardRecommendationStatus;
   generated_at: string;
   decision_context?: DecisionContext;

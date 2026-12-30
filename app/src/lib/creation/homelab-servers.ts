@@ -57,7 +57,13 @@ export interface HomelabServerSelection {
   readonly failed: boolean;
   /** Why the server the person started from is not the one chosen. */
   readonly notice?: string;
-  /** The chosen server's id; empty while a new server is chosen. */
+  /**
+   * True when an explicit server target is unavailable, missing, or could not
+   * be verified, so the person must manually choose a ready server or a new
+   * server before continuing.
+   */
+  readonly selectionRequired?: boolean;
+  /** The chosen server's id; empty while a new server is chosen or selection is required. */
   readonly selected: string;
   select(id: string): void;
   retry(): void;

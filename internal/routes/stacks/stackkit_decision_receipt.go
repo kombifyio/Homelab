@@ -3,6 +3,7 @@ package stacks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -42,14 +43,41 @@ func stackKitDecisionLedgerOperation(operation string) (string, bool) {
 	}
 }
 
-// stackKitDecisionReceiptEnabled reads the flag for this Owner; any failure
-// to read it keeps the route on today's behaviour.
-func (h crudRouteHandlers) stackKitDecisionReceiptEnabled(ctx context.Context, ownerID string) bool {
+// ReasonDecisionFlagUnavailable refuses an operation while nobody can say whether
+// the Owner signs it.
+const ReasonDecisionFlagUnavailable = "stackkit_decision_flag_unavailable"
+
+// ErrDecisionFlagUnavailable: the flag could not be read. The operation is refused
+// then, because it would otherwise run without the signature the Owner asked for.
+var ErrDecisionFlagUnavailable = errors.New("whether this operation waits for the owner's signature cannot be read")
+
+// stackKitDecisionReceiptEnabled reads the flag for this Owner. An installation
+// without the flag service has the path off.
+func (h crudRouteHandlers) stackKitDecisionReceiptEnabled(ctx context.Context, ownerID string) (bool, error) {
 	if h.runtimeFeatures == nil {
-		return false
+		return false, nil
 	}
 	enabled, err := h.runtimeFeatures.IsEnabled(ctx, stackKitDecisionReceiptFeature, ownerID)
-	return err == nil && enabled
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrDecisionFlagUnavailable, err)
+	}
+	return enabled, nil
+}
+
+// DecisionReceiptFeatures reads the flag of the decision receipt path.
+type DecisionReceiptFeatures = managedRuntimeFeatureChecker
+
+// DecisionReceiptPrincipal is the acting principal of a restore activation that
+// Homelab prepares itself (restoring a server), when the flag puts the owner's
+// activations on the receipt path, and empty when it does not. The job files the
+// decision and refuses a server whose StackKits is too old for it. The error is
+// ErrDecisionFlagUnavailable when the flag cannot be read.
+func DecisionReceiptPrincipal(ctx context.Context, features DecisionReceiptFeatures, ownerID string) (string, error) {
+	enabled, err := (crudRouteHandlers{runtimeFeatures: features}).stackKitDecisionReceiptEnabled(ctx, ownerID)
+	if err != nil || !enabled {
+		return "", err
+	}
+	return ActingPrincipal(ctx, ownerID)
 }
 
 // ActingPrincipal is the acting principal a decision is filed
@@ -80,12 +108,20 @@ func ActingPrincipal(ctx context.Context, ownerID string) (string, error) {
 // path. The body's owner_approved no longer admits it: the job files the
 // decision, waits for the person's answer and refuses to dispatch without a
 // checked allowed receipt. An older node is refused here (409) instead of
-// being sent a flag its CLI does not know.
+// being sent a flag its CLI does not know. Every refusal is returned as an error,
+// so that the caller starts nothing after it.
 func (h crudRouteHandlers) admitStackKitDecisionReceipt(e *httpx.Event, input *jobs.StackKitLifecycleRequest) error {
 	if _, first := stackKitDecisionLedgerOperation(strings.ToLower(strings.TrimSpace(input.Operation))); !first {
 		return nil
 	}
-	if !h.stackKitDecisionReceiptEnabled(e.Request.Context(), input.OwnerID) {
+	enabled, err := h.stackKitDecisionReceiptEnabled(e.Request.Context(), input.OwnerID)
+	if err != nil {
+		httpx.RecordDependencyFailure(e, "stacks.stackkit_decision.flag", err)
+		return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Whether this operation needs the Owner's signed confirmation cannot be read right now, so nothing was started", map[string]interface{}{
+			detailsKeyReasonCode: ReasonDecisionFlagUnavailable, detailsKeyRetryable: true,
+		})
+	}
+	if !enabled {
 		return nil
 	}
 	// A dry run applies nothing, so it is outside the receipt gate: it would
@@ -93,23 +129,23 @@ func (h crudRouteHandlers) admitStackKitDecisionReceipt(e *httpx.Event, input *j
 	// refuses a receipt on a dry run. Restore activation already refuses a dry
 	// run in its own validation; a dry-run change set is refused here.
 	if input.DryRun {
-		return httpx.BadRequest(e, "dry_run is not available for an operation that needs the Owner's signed confirmation")
+		return httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "dry_run is not available for an operation that needs the Owner's signed confirmation", nil)
 	}
 	principal, err := ActingPrincipal(e.Request.Context(), input.OwnerID)
 	if err != nil {
-		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The acting principal of this confirmation is unknown", map[string]interface{}{
+		return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The acting principal of this confirmation is unknown", map[string]interface{}{
 			"reason_code": "stackkit_decision_principal_unknown", "retryable": false,
 		})
 	}
 	if strings.TrimSpace(input.AgentID) != "" {
 		version, releaseErr := jobs.DecisionReceiptNodeRelease(e.Request.Context(), input.TenantID, input.StackID, input.AgentID, nil)
 		if releaseErr != nil {
-			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "This server's StackKits release is unavailable", map[string]interface{}{
+			return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "This server's StackKits release is unavailable", map[string]interface{}{
 				"reason_code": "stackkit_decision_node_release_unavailable", "retryable": true,
 			})
 		}
 		if !jobs.DecisionReceiptSupported(version) {
-			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server's StackKits release does not take a signed confirmation yet", map[string]interface{}{
+			return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server's StackKits release does not take a signed confirmation yet", map[string]interface{}{
 				"reason_code": "stackkit_decision_node_unsupported", "retryable": false,
 				"stackkits_release": version, "minimum_release": jobs.DecisionReceiptMinimumStackKitsRelease,
 				"user_guidance": map[string]interface{}{

@@ -47,7 +47,8 @@ const (
 	// monitoringLifecycleResultSchema is the lifecycle result document.
 	monitoringLifecycleResultSchema = "homelab.stackkit-lifecycle-result/v1"
 	// MonitoringReleaseUnavailable: the pinned StackKits release has no
-	// monitoring.reconcile; nothing was registered.
+	// monitoring.reconcile, or none that covers a created application;
+	// nothing was registered.
 	MonitoringReleaseUnavailable = "monitoring_release_unavailable"
 	// MonitoringNotReported: the node did not name an application Homelab
 	// holds as opted in; it is not registered.
@@ -133,6 +134,11 @@ func MonitoringRegistrations(rows []controlplane.ServiceRuntime, serverID, nodeR
 			registration.Registered, registration.ReasonCode = reported.Registered, reported.ReasonCode
 		} else if answer.Status == monitoringReconciled {
 			registration.ReasonCode = MonitoringNotReported
+			if app.Created {
+				// The reconcile of the pinned release reads adopted
+				// applications only and leaves a created one out.
+				registration.ReasonCode = MonitoringReleaseUnavailable
+			}
 		}
 		if registration.Registered {
 			registration.ReasonCode = ""
@@ -151,24 +157,18 @@ func projectMonitoringRegistration(ctx context.Context, cfg StackKitLifecycleCon
 	for serviceID, registration := range MonitoringRegistrations(rows, req.MonitoringServerID, req.MonitoringNodeRef, answer, jobID, time.Now().UTC()) {
 		var value any
 		if registration != nil {
-			encoded, _ := json.Marshal(registration)
-			var stored map[string]any
-			_ = json.Unmarshal(encoded, &stored)
-			value = stored
+			value = storedProjection(registration)
 		}
-		if err := writeServiceProjection(ctx, cfg.Services, req.TenantID, serviceID, controlplane.ServiceMonitoringRegistrationKey, value, "monitoring_registration", jobID); err != nil && firstErr == nil {
+		if err := writeServiceProjections(ctx, cfg.Services, req.TenantID, serviceID, map[string]any{controlplane.ServiceMonitoringRegistrationKey: value}, "monitoring_registration", jobID); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	return firstErr
 }
 
-// writeServiceProjection sets (or, with a nil value, removes) one control-plane
-// projection key on a row under its current revision.
-func writeServiceProjection(ctx context.Context, services interface {
-	controlplane.ServiceEventWriter
-	controlplane.ServiceEventReader
-}, tenantID, serviceID, key string, value any, reason, jobID string) error {
+// writeServiceProjections sets (or, with a nil value, removes) control-plane
+// projection keys on a row under its current revision, in one event.
+func writeServiceProjections(ctx context.Context, services ownApplicationProjectionStore, tenantID, serviceID string, values map[string]any, reason, jobID string) error {
 	head, err := services.ReadServiceEventHead(ctx, tenantID, serviceID)
 	if err != nil {
 		return err
@@ -177,10 +177,12 @@ func writeServiceProjection(ctx context.Context, services interface {
 	for k, v := range head.Service.Metadata {
 		metadata[k] = v
 	}
-	if value == nil {
-		delete(metadata, key)
-	} else {
-		metadata[key] = value
+	for key, value := range values {
+		if value == nil {
+			delete(metadata, key)
+		} else {
+			metadata[key] = value
+		}
 	}
 	patch := controlplane.ServiceRuntime{ManagementState: head.Service.ManagementState, Metadata: metadata}
 	_, err = services.ApplyServiceEvent(ctx, controlplane.ServiceEvent{
@@ -189,4 +191,12 @@ func writeServiceProjection(ctx context.Context, services interface {
 		Runtime: patch, Evidence: map[string]any{monitoringJobField: jobID},
 	})
 	return err
+}
+
+// storedProjection is a projection in the shape row metadata holds.
+func storedProjection(value any) map[string]any {
+	encoded, _ := json.Marshal(value)
+	var stored map[string]any
+	_ = json.Unmarshal(encoded, &stored)
+	return stored
 }

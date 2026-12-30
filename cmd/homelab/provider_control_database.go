@@ -177,6 +177,7 @@ security_definer_boundary(function_name, runtime_executable) AS (
 		('provider_control_list_managed_lease_renewal_candidates', true),
         ('provider_incident_refresh_pending_dispatch_tenant', false),
         ('provider_incident_list_tenant_ids', false),
+        ('managed_runtime_support_replacement_fleet', true),
         ('provider_control_runtime_authority', true)
 )
 SELECT
@@ -362,6 +363,13 @@ SELECT
         OR NOT pg_catalog.has_function_privilege(
             runtime_role.oid,
             pg_catalog.to_regprocedure(
+                pg_catalog.format('%I.managed_runtime_support_replacement_fleet()', active_schema.nspname)
+            ),
+            'EXECUTE'
+        )
+        OR NOT pg_catalog.has_function_privilege(
+            runtime_role.oid,
+            pg_catalog.to_regprocedure(
                 pg_catalog.format('%I.provider_control_runtime_authority()', active_schema.nspname)
             ),
             'EXECUTE'
@@ -496,6 +504,9 @@ SELECT
                        )
                    ),
                    pg_catalog.to_regprocedure(
+                       pg_catalog.format('%I.managed_runtime_support_replacement_fleet()', active_schema.nspname)
+                   ),
+                   pg_catalog.to_regprocedure(
                        pg_catalog.format('%I.provider_control_runtime_authority()', active_schema.nspname)
                    )
               )
@@ -573,6 +584,7 @@ SELECT
                    'provider_control_list_stale_capacity_recovery_candidates',
                    'provider_control_list_never_enrolled_runtime_candidates',
                    'provider_control_list_managed_lease_renewal_candidates',
+                  'managed_runtime_support_replacement_fleet',
                   'provider_control_runtime_authority'
               )
         )

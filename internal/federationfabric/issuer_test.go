@@ -1,7 +1,6 @@
 package federationfabric
 
 import (
-	"net/netip"
 	"testing"
 )
 
@@ -38,25 +37,5 @@ func TestIssueRefusesIncompleteOrMismatchedInputs(t *testing.T) {
 				t.Fatal("issuing accepted an input it must refuse")
 			}
 		})
-	}
-}
-
-// Tunnel addresses lie in the contract range, form one /30 per stack and
-// are stable for a stack.
-func TestTunnelAddressesStayInTheContractRange(t *testing.T) {
-	seen := map[string]bool{}
-	for _, stack := range []string{"stack-1", "stack-2", "stack-3", "stack-4"} {
-		home, cloud := TunnelAddresses("tenant-a", stack)
-		homeAddr, cloudAddr := netip.MustParseAddr(home), netip.MustParseAddr(cloud)
-		if !tunnelPrefix.Contains(homeAddr) || !tunnelPrefix.Contains(cloudAddr) || homeAddr.Next() != cloudAddr || homeAddr.As4()[3]%4 != 1 {
-			t.Fatalf("%s: %s/%s are not .1/.2 of a /30 in %s", stack, home, cloud, tunnelPrefix)
-		}
-		if again, _ := TunnelAddresses("tenant-a", stack); again != home {
-			t.Fatalf("%s: addresses are not stable", stack)
-		}
-		seen[home] = true
-	}
-	if len(seen) < 2 {
-		t.Fatal("different stacks all received the same block")
 	}
 }

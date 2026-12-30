@@ -18,7 +18,9 @@ import (
 // one node from its verified applied workloads. relayReady is the caller's
 // proof that the Guard relay serving the node is live; the plan never invents
 // it. A workload the catalog cannot resolve is left out, and two primary
-// alternatives of one use case fail closed instead of being guessed.
+// alternatives of one use case fail closed instead of being guessed. Every
+// applied add-on application (Paperless-ngx beside Nextcloud, n8n without a
+// main application) is named in AddOnEntries as well.
 func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, serverID string, applyGeneration int64, workloads []controlplane.AppliedWorkload, relayReady bool) (stackkitrelease.AutoWiringPlan, error) {
 	if catalog == nil {
 		return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: use-case catalog is required to project the auto-wiring plan")
@@ -26,8 +28,20 @@ func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, 
 	if applyGeneration < 0 {
 		return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: negative apply generation %d", applyGeneration)
 	}
+	applied := func(workload controlplane.AppliedWorkload) stackkitrelease.AppliedUseCaseState {
+		return stackkitrelease.AppliedUseCaseState{
+			Slug: workload.UseCase, Alternative: workload.Alternative,
+			// The record exists only for a verified Apply, which
+			// materializes every declared secret reference; a later
+			// lifecycle change invalidates the record instead.
+			CustodyBootstrapped: true,
+			RelayReady:          relayReady,
+			ApplyGeneration:     applyGeneration,
+		}
+	}
 	primary := map[string]stackkitrelease.AppliedUseCaseState{}
 	addOns := map[string][]string{}
+	addOnApps := map[string]stackkitrelease.AppliedUseCaseState{}
 	for _, workload := range workloads {
 		if workload.State != "applied" || workload.Resolution != AppliedWorkloadResolved ||
 			workload.UseCase == "" || workload.Alternative == "" || workload.WorkloadRef == "" {
@@ -43,21 +57,16 @@ func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, 
 				return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: applied use-case %q names two alternatives", workload.UseCase)
 			}
 			if !seen {
-				primary[workload.UseCase] = stackkitrelease.AppliedUseCaseState{
-					Slug: workload.UseCase, Alternative: workload.Alternative,
-					// The record exists only for a verified Apply, which
-					// materializes every declared secret reference; a later
-					// lifecycle change invalidates the record instead.
-					CustodyBootstrapped: true,
-					RelayReady:          relayReady,
-					ApplyGeneration:     applyGeneration,
-				}
+				primary[workload.UseCase] = applied(workload)
 			}
 			continue
 		}
 		for _, addOn := range useCase.AddOns {
 			if addOn.ID == workload.WorkloadRef {
 				addOns[workload.UseCase] = append(addOns[workload.UseCase], addOn.ID)
+				app := applied(workload)
+				app.AddOn = true
+				addOnApps[workload.UseCase+"/"+workload.Alternative] = app
 				break
 			}
 		}
@@ -67,11 +76,14 @@ func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, 
 		slugs = append(slugs, slug)
 	}
 	sort.Strings(slugs)
-	states := make([]stackkitrelease.AppliedUseCaseState, 0, len(slugs))
+	states := make([]stackkitrelease.AppliedUseCaseState, 0, len(slugs)+len(addOnApps))
 	for _, slug := range slugs {
 		state := primary[slug]
 		state.EnabledAddOns = sortedUnique(addOns[slug])
 		states = append(states, state)
+	}
+	for _, app := range addOnApps {
+		states = append(states, app)
 	}
 	plan, err := stackkitrelease.BuildAutoWiringPlan(catalog, serverID, states)
 	if err != nil {

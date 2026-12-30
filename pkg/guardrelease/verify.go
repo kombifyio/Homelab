@@ -161,7 +161,46 @@ func (v *Verifier) VerifyArtifact(manifest *Manifest, goos, goarch, path string,
 	return v.verifyArtifactEntity(manifest, goos, goarch, path, entity, installedVersion)
 }
 
+// VerifyArtifactDigest authenticates an artifact digest and size against a
+// verified manifest and its Sigstore bundle without reading or fetching the
+// binary bytes locally (for example when a hosted control plane admits an
+// R2-delivered Guard binary from its immutable artifact delivery index).
+func (v *Verifier) VerifyArtifactDigest(manifest *Manifest, goos, goarch, digestHex string, size int64, bundleJSON []byte, installedVersion string) (Evidence, error) {
+	if len(bundleJSON) == 0 {
+		return Evidence{}, &Denial{CodeEvidenceMissing, "the artifact has no signature bundle"}
+	}
+	entity, err := decodeBundle(bundleJSON)
+	if err != nil {
+		return Evidence{}, err
+	}
+	if !digestPattern.MatchString(digestHex) || size <= 0 {
+		return Evidence{}, &Denial{CodeDigestMismatch, "the artifact does not match the digest the signed manifest names"}
+	}
+	sum, err := hex.DecodeString(digestHex)
+	if err != nil {
+		return Evidence{}, &Denial{CodeDigestMismatch, "the artifact does not match the digest the signed manifest names"}
+	}
+	return v.verifyArtifactDigestEntity(manifest, goos, goarch, sum, size, entity, installedVersion)
+}
+
 func (v *Verifier) verifyArtifactEntity(manifest *Manifest, goos, goarch, path string, entity verify.SignedEntity, installedVersion string) (Evidence, error) {
+	if manifest == nil {
+		return Evidence{}, &Denial{CodeEvidenceMissing, "no verified release manifest"}
+	}
+	if err := manifest.Fresh(v.now()); err != nil {
+		return Evidence{}, &Denial{CodeManifestStale, err.Error()}
+	}
+	if _, ok := manifest.Artifact(goos, goarch); !ok {
+		return Evidence{}, &Denial{CodeNotInManifest, fmt.Sprintf("the release has no %s/%s artifact", goos, goarch)}
+	}
+	sum, size, err := digestFile(path)
+	if err != nil {
+		return Evidence{}, err
+	}
+	return v.verifyArtifactDigestEntity(manifest, goos, goarch, sum, size, entity, installedVersion)
+}
+
+func (v *Verifier) verifyArtifactDigestEntity(manifest *Manifest, goos, goarch string, sum []byte, size int64, entity verify.SignedEntity, installedVersion string) (Evidence, error) {
 	if manifest == nil {
 		return Evidence{}, &Denial{CodeEvidenceMissing, "no verified release manifest"}
 	}
@@ -171,10 +210,6 @@ func (v *Verifier) verifyArtifactEntity(manifest *Manifest, goos, goarch, path s
 	entry, ok := manifest.Artifact(goos, goarch)
 	if !ok {
 		return Evidence{}, &Denial{CodeNotInManifest, fmt.Sprintf("the release has no %s/%s artifact", goos, goarch)}
-	}
-	sum, size, err := digestFile(path)
-	if err != nil {
-		return Evidence{}, err
 	}
 	digest := hex.EncodeToString(sum)
 	if digest != entry.SHA256 || size != entry.Size {

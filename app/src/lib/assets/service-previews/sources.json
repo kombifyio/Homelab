@@ -1,0 +1,140 @@
+{
+  "ai-anythingllm": {
+    "url": "https://github.com/Mintplex-Labs/anything-llm#readme",
+    "by": "Mintplex Labs",
+    "terms": "",
+    "license": ""
+  },
+  "ai-ollama": {
+    "url": "https://ollama.com/blog/new-app",
+    "by": "Ollama Desktop",
+    "terms": "",
+    "license": ""
+  },
+  "dev-forgejo": {
+    "url": "https://forgejo.org/docs/latest/user/getting-started/first-repository/",
+    "by": "Forgejo Authors",
+    "terms": "CC BY-SA 4.0",
+    "license": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  "dev-gitea": {
+    "url": "https://about.gitea.com/img/home-screenshot.png",
+    "by": "Gitea",
+    "terms": "",
+    "license": ""
+  },
+  "files-cloudreve": {
+    "url": "https://raw.githubusercontent.com/cloudreve/docs/master/images/homepage.png",
+    "by": "Cloudreve",
+    "terms": "",
+    "license": ""
+  },
+  "files-nextcloud": {
+    "url": "https://raw.githubusercontent.com/nextcloud/screenshots/master/nextcloud-hub-25-files.png",
+    "by": "Nextcloud",
+    "terms": "CC BY-SA 4.0",
+    "license": "https://creativecommons.org/licenses/by-sa/4.0/"
+  },
+  "files-opencloud": {
+    "url": "https://raw.githubusercontent.com/opencloud-eu/docs/main/docs/user/files-and-folders/basics/img/move/mark-folder.png",
+    "by": "OpenCloud",
+    "terms": "AGPL-3.0",
+    "license": "https://www.gnu.org/licenses/agpl-3.0.html"
+  },
+  "files-paperwork": {
+    "url": "https://paperwork.kombify.io/",
+    "by": "kombify Paperwork",
+    "terms": "",
+    "license": ""
+  },
+  "game-calagopus": {
+    "url": "https://raw.githubusercontent.com/calagopus/website/84e061499e456df09f6e9f8af617483691cfbd05/web/public/home/console.webp",
+    "by": "Calagopus",
+    "terms": "MIT",
+    "license": "https://opensource.org/license/mit"
+  },
+  "game-pterodactyl": {
+    "url": "https://pterodactyl.io/",
+    "by": "Pterodactyl®",
+    "terms": "",
+    "license": ""
+  },
+  "mail-paperwork": {
+    "url": "https://paperwork.kombify.io/",
+    "by": "kombify Paperwork",
+    "terms": "",
+    "license": ""
+  },
+  "mail-roundcube": {
+    "url": "https://roundcube.net/screens/",
+    "by": "Roundcube",
+    "terms": "",
+    "license": ""
+  },
+  "mail-snappymail": {
+    "url": "https://raw.githubusercontent.com/the-djmaze/snappymail/master/integrations/nextcloud/screenshots/inbox.jpg",
+    "by": "SnappyMail",
+    "terms": "AGPL-3.0",
+    "license": "https://www.gnu.org/licenses/agpl-3.0.html"
+  },
+  "marketplace-coolify": {
+    "url": "https://raw.githubusercontent.com/coollabsio/coolify-docs/7494fb3b484a00f17d3f99e27d239e3328265e94/public/images/resources/product-ui/services.webp",
+    "by": "Coolify Docs",
+    "terms": "Apache-2.0",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "media-emby": {
+    "url": "https://raw.githubusercontent.com/EmbySupport/Emby.Docs/64342ac45f47827d8ff632979b079b203046196b/images/apps/downloadto1.png",
+    "by": "Emby Docs",
+    "terms": "MIT",
+    "license": "https://opensource.org/license/mit"
+  },
+  "media-jellyfin": {
+    "url": "https://jellyfin.org/",
+    "by": "Jellyfin",
+    "terms": "",
+    "license": ""
+  },
+  "photos-ente-photos": {
+    "url": "https://raw.githubusercontent.com/ente-io/ente/main/.github/assets/photos.png",
+    "by": "Ente Photos",
+    "terms": "",
+    "license": ""
+  },
+  "photos-immich": {
+    "url": "https://immich.app/",
+    "by": "kombify · Immich",
+    "terms": "",
+    "license": ""
+  },
+  "photos-immich-lite": {
+    "url": "https://immich.app/",
+    "by": "kombify · Immich",
+    "terms": "",
+    "license": ""
+  },
+  "smart-home-home-assistant": {
+    "url": "https://commons.wikimedia.org/wiki/File:Home_Assistant_Dashboard.png",
+    "by": "Home Assistant Demo",
+    "terms": "Apache-2.0",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "smart-home-openhab": {
+    "url": "https://raw.githubusercontent.com/openhab/openhab-docs/main/src/ui/images/homepage_example.png",
+    "by": "openHAB",
+    "terms": "EPL-2.0",
+    "license": "https://www.eclipse.org/legal/epl-2.0/"
+  },
+  "vault-passbolt": {
+    "url": "https://www.passbolt.com/credits/press-kit",
+    "by": "Passbolt",
+    "terms": "",
+    "license": ""
+  },
+  "vault-vaultwarden": {
+    "url": "https://github.com/dani-garcia/vaultwarden",
+    "by": "kombify · Vaultwarden",
+    "terms": "",
+    "license": ""
+  }
+}

@@ -40,18 +40,17 @@ func Profiles() []Profile {
 	}
 }
 
-// DefaultImage pins the vendor artifacts (Ubuntu 26.04 verified 2026-10-01).
-// Ubuntu's pin
-// comes from release-20260826/SHA256SUMS; HAOS's from the 18.2 release asset
-// digest. Updating these defaults never updates an existing customer's VM.
+// DefaultImage pins new guests to the vendor's Ubuntu checksums and HAOS
+// stable OVA release digest. Board-specific HAOS releases may skip OVA.
+// Updating these defaults never updates an existing customer's VM.
 func DefaultImage(profileID string) (Image, error) {
 	switch profileID {
 	case guardcompat.ProfileReleaseID:
-		return Image{ProfileID: profileID, Version: "20260823", URL: "https://cloud-images.ubuntu.com/releases/resolute/release-20260823/ubuntu-26.04-server-cloudimg-amd64.img", SHA256: "8196be9d7958059cb56c6c75c80fdf6cee8a8885bc149ea791d7db1c7ef93035"}, nil
+		return Image{ProfileID: profileID, Version: "20261212", URL: "https://cloud-images.ubuntu.com/releases/resolute/release-20261212/ubuntu-26.04-server-cloudimg-amd64.img", SHA256: "3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0"}, nil
 	case guardcompat.ProfileCompatibilityReleaseID:
-		return Image{ProfileID: profileID, Version: "20260826", URL: "https://cloud-images.ubuntu.com/releases/noble/release-20260826/ubuntu-24.04-server-cloudimg-amd64.img", SHA256: "d0fe84bb5f80853425fa6be28e2c106f30104c3cfe8611933f2e65c9b63f0e30"}, nil
+		return Image{ProfileID: profileID, Version: "20261213", URL: "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img", SHA256: "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"}, nil
 	case "haos":
-		return Image{ProfileID: profileID, Version: "18.2", URL: "https://github.com/home-assistant/operating-system/releases/download/18.2/haos_ova-18.2.qcow2.xz", SHA256: "254e53f354df0739e3afc09be5431a07df53f0df6b703885404f665c454f254e", Compression: "xz"}, nil
+		return Image{ProfileID: profileID, Version: "18.4", URL: "https://github.com/home-assistant/operating-system/releases/download/18.4/haos_ova-18.4.qcow2.xz", SHA256: "756ec485b1b153099ca53e88a5eebd63a801d56b791afe5c6d63ef94a35dc02d", Compression: "xz"}, nil
 	default:
 		return Image{}, ErrCapability
 	}

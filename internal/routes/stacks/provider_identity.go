@@ -255,3 +255,114 @@ func applyCanonicalProviderID(config map[string]interface{}, providerID string) 
 		config[providercatalog.ProviderIDField] = providerID
 	}
 }
+
+// createRequestTargetsManagedRuntime reports whether a raw decoded create or
+// import request asks for a kombify-managed monthly runtime server, before
+// strict input/provider_id validation runs. This lets write handlers fail
+// closed with 403 entitlement denials for unentitled callers even when
+// provider_id or other body fields are omitted or malformed.
+func createRequestTargetsManagedRuntime(req createStackRequest) bool {
+	if strings.TrimSpace(req.ProviderID) != "" ||
+		strings.TrimSpace(req.LeaseProvider) != "" ||
+		strings.TrimSpace(req.SimulateProviderID) != "" {
+		return true
+	}
+	if providerStringTargetsManagedRuntime(req.Provider) {
+		return true
+	}
+	for _, candidate := range []map[string]interface{}{req.Options, req.UserConfig, req.StackSpec} {
+		if configTargetsManagedRuntime(candidate) {
+			return true
+		}
+	}
+	if parsed, ok := parseRawUserConfigMap(req.UserConfigRaw); ok && configTargetsManagedRuntime(parsed) {
+		return true
+	}
+	return false
+}
+
+func providerStringTargetsManagedRuntime(value string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	if normalized == "" {
+		return false
+	}
+	if providercatalog.IsCanonicalProviderID(normalized) || providercatalog.IsCompositeProviderAlias(normalized) {
+		return true
+	}
+	return providerIndicatesManagedRuntime(normalized)
+}
+
+func configTargetsManagedRuntime(config map[string]interface{}) bool {
+	if config == nil {
+		return false
+	}
+	if hasManagedRuntimeFields(config, runtimeFieldsFromConfig(config)) {
+		return true
+	}
+	if fieldsTargetManagedRuntime(config, true) {
+		return true
+	}
+	for _, key := range []string{"metadata", "options"} {
+		if nested, ok := mapFromAny(config[key]); ok && fieldsTargetManagedRuntime(nested, true) {
+			return true
+		}
+	}
+	for _, key := range []string{"user_config", "stack_spec"} {
+		if nested, ok := mapFromAny(config[key]); ok && configTargetsManagedRuntime(nested) {
+			return true
+		}
+	}
+	if raw, ok := config["user_config_raw"].(string); ok {
+		if parsed, parsedOK := parseRawUserConfigMap(raw); parsedOK && configTargetsManagedRuntime(parsed) {
+			return true
+		}
+	}
+	for _, node := range sliceFromAny(config["nodes"]) {
+		nodeMap, ok := mapFromAny(node)
+		if !ok {
+			continue
+		}
+		if fieldsTargetManagedRuntime(nodeMap, false) {
+			return true
+		}
+		for _, key := range []string{"metadata", "options"} {
+			if nested, ok := mapFromAny(nodeMap[key]); ok && fieldsTargetManagedRuntime(nested, false) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func fieldsTargetManagedRuntime(fields map[string]interface{}, observeProviderMode bool) bool {
+	if fields == nil {
+		return false
+	}
+	for _, key := range []string{
+		providercatalog.ProviderIDField,
+		providercatalog.LegacyLeaseProviderField,
+		providercatalog.LegacySimulateProviderIDField,
+		"runtime_offering_id",
+		"lease_id",
+		"simulate_node_lifecycle",
+	} {
+		if val, present := fields[key]; present && val != nil && strings.TrimSpace(fmt.Sprint(val)) != "" {
+			return true
+		}
+	}
+	if observeProviderMode && providerStringTargetsManagedRuntime(stringFromAny(fields["provider"])) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(stringFromAny(fields["server_provisioning_mode"]))) {
+	case runtimeModeKombifyCloud:
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(stringFromAny(fields["server_mode"]))) {
+	case runtimeModeMonthlyRuntime, runtimeModeManagedCloud:
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(stringFromAny(fields["runtime_lane"])), runtimeModeMonthlyRuntime) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(stringFromAny(fields["billing_mode"])), "subscription")
+}

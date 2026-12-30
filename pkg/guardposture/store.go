@@ -68,6 +68,7 @@ type ReportWrite struct {
 	// Security and Backup are the new observations; nil leaves the stored one.
 	Security        *SecurityRecord
 	Backup          *BackupRecord
+	Connector       *ConnectorRecord
 	Power           *guardpower.PowerReport
 	Abuse           *AbuseReport
 	Reconciliations []Reconciliation

@@ -86,6 +86,7 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   monthly_runtime_cloudkit: false,
   use_case_access: true,
   stackkit_decision_receipt: false,
+  own_application_creation: false,
   server_hardware_fit: false,
   local_ai_providers: false,
   [PLACEMENT_BOARD_CLASSES_FLAG]: false,

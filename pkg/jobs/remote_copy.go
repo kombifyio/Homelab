@@ -271,6 +271,12 @@ func copyRemotely(ctx context.Context, cfg *ProvisionConfig, job *Job, payload B
 	runs := run.RunningSince.IsZero()
 	base.Operation = StackKitLifecycleBackupStatus
 	if runs {
+		// A run that an earlier process sent holds its server until it ends, so
+		// nothing is delivered before its answer.
+		sent, _, sentErr := commandSentBefore(ctx, cfg.StackKitCommander, base.TenantID, strings.TrimSpace(job.ID), agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN)
+		if sentErr != nil {
+			return nil, "", notTheServer{sentErr}
+		}
 		// The delivery is sealed to this server and changes nothing when the
 		// store and its terms are the ones it holds already. Sending it every
 		// time covers a changed plan, a replaced credential and a new server.
@@ -278,8 +284,10 @@ func copyRemotely(ctx context.Context, cfg *ProvisionConfig, job *Job, payload B
 		// need names of their own.
 		base.remoteCopy = &run.Policy
 		deliveryID := fmt.Sprintf("%s-%d", job.ID, time.Now().Unix())
-		_, err = deliverManagedBackupTarget(ctx, cfg.StackKitCommander, deliveryID, base, *release,
-			managedBackupDeliveryOf(cfg.ManagedStackKitInventory), StackKitLifecycleBackupTargetImport)
+		if sent == nil {
+			_, err = deliverManagedBackupTarget(ctx, cfg.StackKitCommander, deliveryID, base, *release,
+				managedBackupDeliveryOf(cfg.ManagedStackKitInventory), StackKitLifecycleBackupTargetImport)
+		}
 		if err != nil {
 			return nil, "", fmt.Errorf("attach the store of the remote copy (agent %s): %w", base.AgentID, err)
 		}

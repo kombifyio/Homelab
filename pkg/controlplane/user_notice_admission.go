@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -73,44 +72,6 @@ func (s *PostgresStore) AdmitUserNotice(ctx context.Context, tenantID, stackID s
 	return admitted, retryAfter, nil
 }
 
-// MemoryUserNoticeAdmissionStore is the in-memory limiter of tests and the
-// embedded development loop without a database.
-type MemoryUserNoticeAdmissionStore struct {
-	mu       sync.Mutex
-	admitted map[string][]time.Time
-}
-
-func NewMemoryUserNoticeAdmissionStore() *MemoryUserNoticeAdmissionStore {
-	return &MemoryUserNoticeAdmissionStore{admitted: map[string][]time.Time{}}
-}
-
-func (s *MemoryUserNoticeAdmissionStore) AdmitUserNotice(_ context.Context, tenantID, stackID string, now time.Time, limit int, window time.Duration) (bool, time.Duration, error) {
-	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
-	if tenantID == "" || stackID == "" || limit < 1 || window <= 0 {
-		return false, 0, fmt.Errorf("controlplane: user notice admission requires a node, a limit and a window")
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := tenantID + "\x00" + stackID
-	var live []time.Time
-	for _, at := range s.admitted[key] {
-		if at.After(now.Add(-window)) {
-			live = append(live, at)
-		}
-	}
-	if len(live) >= limit {
-		s.admitted[key] = live
-		retry := live[0].Add(window).Sub(now)
-		if retry < time.Second {
-			retry = time.Second
-		}
-		return false, retry, nil
-	}
-	s.admitted[key] = append(live, now)
-	return true, 0, nil
-}
-
 var (
 	_ UserNoticeAdmissionStore = (*PostgresStore)(nil)
-	_ UserNoticeAdmissionStore = (*MemoryUserNoticeAdmissionStore)(nil)
 )

@@ -57,6 +57,8 @@ type Posture struct {
 
 	Security SecurityRecord
 	Backup   BackupRecord
+	// Connector is nil until a Guard that reads the connector reported.
+	Connector *ConnectorRecord
 
 	// Power is the latest UPS-aware power protection report of the Guard. It is
 	// kept apart from the security observation: a host can be secure and still

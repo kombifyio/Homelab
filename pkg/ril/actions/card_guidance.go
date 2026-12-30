@@ -44,8 +44,20 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 			NextSteps: []string{"Repeat the change that did not finish, then check the backup again."},
 		}
 	}
+	if has["backup-own-application-unsettled"] {
+		const warning = "The last change of one of your own apps did not finish, so its current data is not in the backup. Everything else is."
+		if guidance := backupCheckGuidance(has); guidance != nil && card.Evidence.Status != "succeeded" {
+			guidance.Body += " " + warning
+			return guidance
+		}
+		return &UserGuidance{
+			Title:     "One of your own apps is not in this backup",
+			Body:      warning,
+			NextSteps: []string{"Open the app and restart, update or remove it, then run the backup again."},
+		}
+	}
 	if card.Evidence.Status == "succeeded" {
-		return nil
+		return adoptedFunctionalCheckGuidance(has)
 	}
 	if has["stackkit-privileged-route-owner-decision-required"] {
 		return &UserGuidance{
@@ -67,6 +79,16 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 			},
 		}
 	}
+	if has["stackkit-adoption-consent-missing"] || has["stackkit-adoption-consent-superseded"] {
+		return &UserGuidance{
+			Title: "The approval for this application changed in the meantime",
+			Body:  "This action was prepared under an approval of the household owner that is no longer in force, so nothing was sent to the server. The application keeps running unchanged.",
+			NextSteps: []string{
+				"Open the application's settings in Homelab. If an approval is missing, the owner gives it there with their own sign-in.",
+				"Then ask for the action again.",
+			},
+		}
+	}
 	if has["stackkit-stale-operations-digest"] {
 		return &UserGuidance{
 			Title: "The server needs a newer StackKits release before this update",
@@ -80,6 +102,55 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 		return nil
 	}
 	return backupCheckGuidance(has)
+}
+
+func adoptedFunctionalCheckGuidance(has map[string]bool) *UserGuidance {
+	switch {
+	case has["ha-functional-auth-refused"]:
+		return &UserGuidance{
+			Title: "Restart completed, but Home Assistant read-only verification was refused",
+			Body:  "The container restart succeeded, but the read-only Home Assistant functional check returned an authorization refusal. The incident remains open and permissions were not elevated.",
+			NextSteps: []string{
+				"Check or reconnect the read-only Home Assistant connection in Homelab.",
+				"Keep the incident open until a fresh read-only functional check passes.",
+			},
+		}
+	case has["ha-functional-unproven"]:
+		return &UserGuidance{
+			Title: "Restart completed; not yet confirmed that everything works",
+			Body:  "The container restart succeeded and Home Assistant answers. That alone does not show that your devices and automations do what they should, so the incident stays open.",
+			NextSteps: []string{
+				"Check in Home Assistant that your devices and automations work as usual.",
+				"Do not repeat the restart. Homelab does not close the incident on its own without proof.",
+			},
+		}
+	case has["ha-functional-starting"], has["ha-functional-unreachable"], has["functional-check-pending"]:
+		return &UserGuidance{
+			Title: "Restart completed; awaiting Home Assistant functional check",
+			Body:  "The container restart succeeded, but Home Assistant is still starting or not yet answering read-only checks. The incident stays open until functional verification passes.",
+			NextSteps: []string{
+				"Wait for Home Assistant Core to finish starting and re-run the read-only functional check.",
+				"Do not repeat the restart while verification is pending.",
+			},
+		}
+	case has["ha-functional-unhealthy"], has["functional-check-failed"]:
+		return &UserGuidance{
+			Title: "Restart completed, but Home Assistant functional check failed",
+			Body:  "The container restarted, but the read-only Home Assistant Core or entity check reported an unhealthy state. The incident remains open.",
+			NextSteps: []string{
+				"Inspect Home Assistant logs and configuration before taking any further action.",
+			},
+		}
+	case has["ha-functional-not-configured"], has["functional-check-not-run"]:
+		return &UserGuidance{
+			Title: "Restart completed; Home Assistant functional check not run",
+			Body:  "The container restart succeeded, but no active read-only Home Assistant connection was available to verify Core health. The incident stays open.",
+			NextSteps: []string{
+				"Confirm Home Assistant login and controlled automation health, or attach a read-only Home Assistant connection.",
+			},
+		}
+	}
+	return nil
 }
 
 func backupCheckGuidance(has map[string]bool) *UserGuidance {

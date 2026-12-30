@@ -154,6 +154,16 @@ func provisionFailureOutcome(job *Job, provisionErr *ProvisionError) outcome.Dec
 		}
 		return decision
 	}
+	var firstSetup *FirstSetupRefusal
+	if errors.As(provisionErr, &firstSetup) {
+		// Nothing reached the server. The next start asks the owner.
+		decision := jobFailedOutcome(job, firstSetup.Reason, true, extra)
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The setup has not started", Body: firstSetup.text() + " " + firstSetup.Guidance(),
+			NextSteps: []outcome.Step{{ID: "retry-operation", Label: "Start the setup again", Kind: "retry"}},
+		}
+		return decision
+	}
 	if refusal, refused := destroyAdmissionRefusalOf(provisionErr); refused {
 		// The deletion's admission at this attempt refused it; its reason
 		// says why and what the person can do.
@@ -244,6 +254,26 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 			},
 		}
 	}
+	if failed.Failure.ReasonCode == StackKitReasonChangeNotUndoable {
+		extra[ChangeUndoResultField] = failed.Failure.Message
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The last change was not undone",
+			Body:  "The server or its setup changed after this was asked for, so undoing the change no longer applies. Nothing was changed.",
+			NextSteps: []outcome.Step{
+				{ID: "read-last-change", Label: "Look at the last change of the server again", Kind: "note"},
+			},
+		}
+	}
+	if failed.Failure.ReasonCode == StackKitReasonServerNotRestored {
+		extra[ServerRestoreResultField] = failed.Failure.Message
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The server was not restored",
+			Body:  "Homelab stopped before it touched the data your applications use, so nothing was changed.",
+			NextSteps: []outcome.Step{
+				{ID: "read-server-restore", Label: "Look at the newest backup of the server again", Kind: "note"},
+			},
+		}
+	}
 	if failed.Failure.ReasonCode == StackKitReasonUpgradeServiceStopped {
 		_, services, _ := strings.Cut(failed.Failure.Message, "start it first: ")
 		decision.UserGuidance = &outcome.Guidance{
@@ -327,6 +357,13 @@ func jobAvailableOutcome(job *Job) outcome.Decision {
 			Title:     "Backup of the last finished change",
 			Body:      "A later change to this homelab did not finish. The backup covers the state before it.",
 			NextSteps: []outcome.Step{{ID: "finish-change", Label: "Finish the change or run the repair, then check the backup again", Kind: "note"}},
+		}
+	}
+	if (operation == StackKitLifecycleBackupStatus || operation == StackKitLifecycleBackupRun) && warning == stackkitcommand.BackupOwnApplicationUnsettled {
+		decision.UserGuidance = &outcome.Guidance{
+			Title:     "One of your own apps is not in this backup",
+			Body:      "Its last change did not finish, so its current data is not backed up. Everything else is.",
+			NextSteps: []outcome.Step{{ID: "settle-own-application", Label: "Open the app, restart, update or remove it, then run the backup again", Kind: "note"}},
 		}
 	}
 	return decision

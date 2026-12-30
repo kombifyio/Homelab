@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // NewActivationDelivery uses the existing Notifications owner. The private
@@ -38,18 +39,29 @@ func NewActivationDelivery(origin, privateKey string) (ActivationDelivery, error
 		}
 		sum := sha256.Sum256([]byte(result.ActivationURL))
 		digest := hex.EncodeToString(sum[:16])
-		// The link holder reads it in their Feed: the member, or for a homelab
-		// member the owner who passes it on. Its e-mail is reported, not required.
+		// The link holder reads it in their Feed: the member, or for a member
+		// without account the owner who passes it on. Its e-mail is reported, not required.
 		feedKey, mailKey := "in_app", "email"
-		if p.Homelab {
+		if p.account() == "" {
 			feedKey, mailKey = "owner:in_app", "owner:email"
 		}
 		feedConfirmed, mailSent := false, false
 		for _, target := range activationTargets(p, result) {
 			channel := target.channel
+			// Cloud finds the link it shows the owner (as a QR code) by member,
+			// and the one it shows a kombify member by their household.
+			subject := "household-activation:" + digest
+			if p.account() != "" {
+				subject = "household-home:" + p.SpaceID
+			} else if p.MemberID != "" && strings.HasPrefix(target.key, "owner:") {
+				subject = "household-member:" + p.MemberID
+			}
 			payload := map[string]any{"topic_slug": "household.invite", "channel": channel, "recipient": target.recipient, "payload": map[string]any{},
-				"source_app": "cloud", "event_key": "household.homelab_activation", "subject_ref": "household-activation:" + digest, "deep_link": result.ActivationURL, "priority": "normal",
+				"source_app": "cloud", "event_key": "household.homelab_activation", "subject_ref": subject, "deep_link": result.ActivationURL, "priority": "normal",
 				"idempotency_key": "hh-activation:" + digest + ":" + target.key, "message": target.message}
+			if target.message["id"] == memberActivationMessage {
+				payload["guide"] = activationGuide(p)
+			}
 			body, err := json.Marshal(payload)
 			if err != nil {
 				return ActivationOutcome{}, errors.New("household notification encoding failed")
@@ -122,6 +134,27 @@ func boundedCode(value string) string {
 	return value
 }
 
+const memberActivationMessage = "cloud.household.homelab_activation"
+
+// activationGuide names what the e-mail with the passkey link lists: the apps
+// the member may open and, for a person without kombify account, the reference
+// with which they can add one.
+func activationGuide(p PendingProjection) map[string]any {
+	apps := p.Apps.Apps
+	if !p.Apps.Set {
+		apps = stackkitcommand.HouseholdGrantableApps
+	}
+	canUse := make([]string, 0, len(apps))
+	for _, app := range apps {
+		canUse = append(canUse, NodeAppCatalogPrefix+app)
+	}
+	guide := map[string]any{"can_use": canUse}
+	if p.account() == "" {
+		guide["homelab_member"] = p.SpaceID + "/" + p.Member.Subject
+	}
+	return guide
+}
+
 type activationTarget struct {
 	channel, key string
 	recipient    map[string]string
@@ -129,7 +162,7 @@ type activationTarget struct {
 }
 
 // activationTargets names who receives the one-time activation link. A kombify
-// member receives it in the Feed and by mail. A homelab member has no account:
+// member receives it in the Feed and by mail. A member without account:
 // the owner receives it to pass on, in the Feed and by mail, and the address
 // the owner entered for the member receives it by mail (D-2026-11-01-05).
 func activationTargets(p PendingProjection, result ProjectionResult) []activationTarget {
@@ -137,11 +170,11 @@ func activationTargets(p PendingProjection, result ProjectionResult) []activatio
 	// is one form every published locale reads (the form of Cloud's
 	// noticeInstant): ISO date, 24-hour time, UTC.
 	expires := result.ExpiresAt.UTC().Format("2006-01-02 15:04") + " UTC"
-	member := map[string]any{"id": "cloud.household.homelab_activation",
+	member := map[string]any{"id": memberActivationMessage,
 		"params":          map[string]string{"household": p.HouseholdName, "link": result.ActivationURL, "expires": expires},
 		"fallback_locale": "en", "fallback_subject": "Activate your homelab access", "fallback_body": "Activate your access to the homelab of " + p.HouseholdName + ": " + result.ActivationURL}
-	if !p.Homelab {
-		recipient := map[string]string{"auth0_user_id": p.Member.Subject}
+	if account := p.account(); account != "" {
+		recipient := map[string]string{"auth0_user_id": account}
 		return []activationTarget{{"in_app", "in_app", recipient, member}, {"email", "email", recipient, member}}
 	}
 	owner := map[string]string{"auth0_user_id": p.OwnerSubject}

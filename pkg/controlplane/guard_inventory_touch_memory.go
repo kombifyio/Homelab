@@ -66,7 +66,10 @@ func (s *MemoryStore) evaluateGuardTouchHeadLocked(
 		}, false, nil
 	}
 	storedDigest, _ := head.Metadata[guardInventoryMaterialDigestKey].(string)
-	if head.InventoryRevision <= 0 || strings.ToLower(strings.TrimSpace(storedDigest)) != prepared.MaterialDigest {
+	// Before a binding change cleared both fields, the old digest could
+	// survive without any host facts. Only a full report can restore them.
+	host, _ := head.Metadata[serverEventHostKey].(map[string]any)
+	if len(host) == 0 || head.InventoryRevision <= 0 || strings.ToLower(strings.TrimSpace(storedDigest)) != prepared.MaterialDigest {
 		return &GuardInventoryFreshnessResult{FullRefreshRequired: true}, false, nil
 	}
 	return nil, true, nil

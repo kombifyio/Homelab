@@ -12,17 +12,16 @@ import (
 
 	commonobservability "github.com/kombifyio/homelab/internal/gocommon/observability"
 
-	"github.com/kombifyio/homelab/internal/routes/stacks"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
-	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
-	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/incidents"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
@@ -50,6 +49,10 @@ type ServiceActionCards struct {
 	// kombify Gateway: there the Owner's own click approves the one card it
 	// creates (actions.ConfigureOwnerDecision).
 	OwnerDecides bool
+	// ChannelUnsupported is true on an installation whose command channel
+	// carries no governed action (rilactionexecution.GovernedCommandsSupported).
+	// Nothing that needs a card is offered there, and none is created.
+	ChannelUnsupported bool
 }
 
 type ServiceActionCardLauncher interface {
@@ -79,11 +82,26 @@ var serviceActionPrimitives = map[string]string{
 	serviceActionUpdate: "update-service", serviceActionBackup: "run-backup",
 }
 
+// reasonCommandChannelUnsupported names a governed action that this
+// installation cannot send to its servers.
+const reasonCommandChannelUnsupported = "command_channel_unsupported"
+
+// refuseCommandChannel answers before any card, Decision or lease exists.
+func refuseCommandChannel(e *httpx.Event) error {
+	return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "This Homelab reaches its servers over gRPC, which carries no governed action. Connect the servers over HTTPS.",
+		map[string]any{inventoryReasonCodeField: reasonCommandChannelUnsupported})
+}
+
+func (h *serviceRuntimeHandlers) channelUnsupported() bool {
+	return h.commandChannelUnsupported || (h.actionCards != nil && h.actionCards.ChannelUnsupported)
+}
+
 // Why a managed action did not start, for the sentence a client shows.
 const (
 	serviceActionReasonActive        = "service_action_active"
+	serviceActionReasonUnresolved    = "service_action_unresolved"
 	serviceActionReasonServerOffline = "service_server_offline"
-	serviceActionReasonChanged       = "inventory_revision_stale"
+	serviceActionReasonChanged       = actions.InventoryRevisionStaleCode
 )
 
 // serviceActionUsesCard reports the managed actions that run as a governed
@@ -109,7 +127,7 @@ type serviceActionCardIdentity struct {
 
 func serviceActionCardIdentityFor(tenantID, ownerID, idempotencyKey string) serviceActionCardIdentity {
 	card := jobs.StackKitServiceActionJobID(tenantID, ownerID, idempotencyKey)
-	suffix := strings.TrimPrefix(card, "job-stackkit-service-")
+	suffix := strings.TrimPrefix(card, controlplane.ServiceActionReservationIDPrefix)
 	return serviceActionCardIdentity{
 		card: card, execution: "exec-stackkit-service-" + suffix,
 		trace: "trace-stackkit-service-" + suffix, idempotency: "idem-stackkit-service-" + suffix,
@@ -157,6 +175,9 @@ func (h *serviceRuntimeHandlers) replayServiceActionCard(e *httpx.Event, tenantI
 	}
 	if card.Template.EvidenceSinkRef != serviceActionEvidenceSink(digest) || card.Template.Primitive.ID != serviceActionPrimitive(action).ID {
 		return true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different request", nil)
+	}
+	if card.Status == "denied" && card.ErrorCode == serviceActionReasonChanged {
+		return true, writeGovernedActionError(e, actions.ErrInventoryRevisionStale)
 	}
 	if card.Status == "awaiting_approval" {
 		return false, nil
@@ -210,37 +231,48 @@ func reportServiceActionFailure(cardID string, err error) {
 }
 
 // refuseServiceAction answers an action that did not start. Whatever kept it
-// from starting is ours, except another change that reached the service first.
+// from starting is ours, except another change that reached the service first
+// and an approval the household has not given.
 func refuseServiceAction(e *httpx.Event, cardID string, err error) error {
-	if !errors.Is(err, actions.ErrCardConflict) && !errors.Is(err, actions.ErrExecutionInProgress) {
+	if !errors.Is(err, actions.ErrCardConflict) && !errors.Is(err, actions.ErrExecutionInProgress) && !errors.Is(err, actions.ErrOutcomeUnresolved) && !errors.Is(err, actions.ErrRetryInterlocked) && !errors.Is(err, actions.ErrRestartNotEligible) && !errors.Is(err, actions.ErrCommandChannelUnsupported) && !errors.Is(err, actions.ErrInventoryRevisionStale) && adoptionConsentReason(err) == "" {
 		reportServiceActionFailure(cardID, err)
 		httpx.MarkSentryCaptured(e)
 	}
 	return writeGovernedActionError(e, err)
 }
 
-// activeServiceMutationCard is the action-card half of the managed service
+// serviceMutationConflict is the action-card half of the managed service
 // concurrency guard: an executing or verifying start, stop or restart card of
-// this service key, or an update or backup card anywhere on the stack. An
-// empty serviceKey (an update or backup) matches every mutating card of the
-// stack.
-func (h *serviceRuntimeHandlers) activeServiceMutationCard(ctx context.Context, tenantID, stackID, serviceKey, excludeCardID string) (string, error) {
-	return h.actionCards.activeMutationCard(ctx, tenantID, stackID, serviceKey, excludeCardID)
+// this service key, an update or backup card anywhere on the stack, or a card
+// whose outcome on this server is not known yet. An empty serviceKey (an update
+// or backup) matches every mutating card of the stack.
+func (h *serviceRuntimeHandlers) serviceMutationConflict(ctx context.Context, tenantID, stackID, serverID, serviceKey, excludeCardID string) (actions.MutationConflict, error) {
+	return h.actionCards.mutationConflict(ctx, tenantID, stackID, serverID, serviceKey, excludeCardID)
 }
 
-// activeMutationCard asks the card authority for the executing or verifying
-// card that changes this service key or, with an empty key, this stack.
-func (c *ServiceActionCards) activeMutationCard(ctx context.Context, tenantID, stackID, serviceKey, excludeCardID string) (string, error) {
+// mutationConflict asks the card authority for the card that holds this service
+// key or, with an empty key, this stack, or this server.
+func (c *ServiceActionCards) mutationConflict(ctx context.Context, tenantID, stackID, serverID, serviceKey, excludeCardID string) (actions.MutationConflict, error) {
 	if c == nil || c.Authority == nil {
-		return "", errors.New("governed action cards are unavailable")
+		return actions.MutationConflict{}, errors.New("governed action cards are unavailable")
 	}
 	finder, ok := c.Authority.(interface {
-		ActiveServiceMutationCard(context.Context, string, string, string, string) (string, error)
+		ServiceMutationConflict(context.Context, string, string, string, string, string) (actions.MutationConflict, error)
 	})
 	if !ok {
-		return "", errors.New("governed action-card concurrency authority is unavailable")
+		return actions.MutationConflict{}, errors.New("governed action-card concurrency authority is unavailable")
 	}
-	return finder.ActiveServiceMutationCard(ctx, tenantID, stackID, serviceKey, excludeCardID)
+	return finder.ServiceMutationConflict(ctx, tenantID, stackID, serverID, serviceKey, excludeCardID)
+}
+
+// mutationConflictError answers a change that another card keeps from starting
+// and names that card. busy is the sentence for a card that still runs.
+func mutationConflictError(e *httpx.Event, conflict actions.MutationConflict, busy string) error {
+	reason := serviceActionReasonActive
+	if conflict.Unresolved {
+		reason, busy = serviceActionReasonUnresolved, "This server has not reported yet whether an earlier change took effect"
+	}
+	return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, busy, map[string]any{inventoryReasonCodeField: reason, actionCardIDField: conflict.CardID})
 }
 
 func serviceActionCardAccepted(e *httpx.Event, service *controlplane.ServiceRuntime, action string, identity serviceActionCardIdentity, card *actions.GovernedCard) error {
@@ -256,7 +288,7 @@ func serviceActionCardAccepted(e *httpx.Event, service *controlplane.ServiceRunt
 // through the same launcher as /v1/ril/action-cards in the background. The
 // managed route's checks (lock, maintenance, freshness, allowed actions) ran
 // before; the card's own admission repeats the protected-target refusals.
-func (h *serviceRuntimeHandlers) executeServiceActionCard(e *httpx.Event, tenantID, ownerID, idempotencyKey, digest string, service *controlplane.ServiceRuntime, stack *controlplane.Stack, server *controlplane.ServerRuntime, action string) error {
+func (h *serviceRuntimeHandlers) executeServiceActionCard(e *httpx.Event, tenantID, ownerID, idempotencyKey, digest string, service *controlplane.ServiceRuntime, stack *controlplane.Stack, server *controlplane.ServerRuntime, action string, expectedInventoryRevision int64) error {
 	ctx := e.Request.Context()
 	identity := serviceActionCardIdentityFor(tenantID, ownerID, idempotencyKey)
 	if conflictID, err := h.activeServiceActionJob(ctx, tenantID, stack.ID, service.ID, ""); err != nil {
@@ -264,10 +296,50 @@ func (h *serviceRuntimeHandlers) executeServiceActionCard(e *httpx.Event, tenant
 	} else if conflictID != "" {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{inventoryReasonCodeField: serviceActionReasonActive, "job_id": conflictID})
 	}
-	if conflictID, err := h.activeServiceMutationCard(ctx, tenantID, stack.ID, serviceActionCardGuardKey(service, action), identity.card); err != nil {
+	if conflict, err := h.serviceMutationConflict(ctx, tenantID, stack.ID, server.ID, serviceActionCardGuardKey(service, action), identity.card); err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
-	} else if conflictID != "" {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{inventoryReasonCodeField: serviceActionReasonActive, "action_card_id": conflictID})
+	} else if conflict.CardID != "" {
+		return mutationConflictError(e, conflict, "A service action is already active")
+	}
+	if adoptedApplication(service) && action == serviceActionRestart {
+		containerID := strings.TrimSpace(jobs.ApplicationContainerIdentity(service))
+		controlKey := serviceActionControlKey(service)
+		incKey := incidents.AdoptedHAIncidentKey(server.ID, service.ID, containerID)
+		evidenceSink := ""
+		if incKey != "" {
+			evidenceSink = adoptedHAEvidenceSinkRef(incKey)
+		}
+		if h.incidents != nil {
+			inc, incErr := h.lookupServiceAdoptedIncident(ctx, tenantID, ownerID, server.ID, identity.card, service.ID, controlKey, containerID)
+			if incErr != nil {
+				return refuseServiceAction(e, identity.card, fmt.Errorf("%w: read adopted incident: %w", actions.ErrAdmissionUnavailable, incErr))
+			}
+			if inc != nil && inc.Active() {
+				if err := ensurePendingEscalationRecovered(
+					ctx, h.incidents, h.adoptedEscalator, h.requireGatewayAdoptedEligibility,
+					ownerID, tenantID, inc, controlKey, containerID, h.now().UTC(),
+				); err != nil {
+					return refuseServiceAction(e, identity.card, err)
+				}
+			}
+		}
+		if err := checkAdoptedRestartEligibility(
+			ctx,
+			h.adoptedEligibility,
+			h.requireGatewayAdoptedEligibility,
+			ownerID,
+			tenantID,
+			guardreach.AdoptedRestartEligibilityTarget{
+				ServerID:          server.ID,
+				ServiceID:         service.ID,
+				ServiceControlKey: controlKey,
+				ContainerID:       containerID,
+				EvidenceSinkRef:   evidenceSink,
+				IncidentKey:       incKey,
+			},
+		); err != nil {
+			return refuseServiceAction(e, identity.card, err)
+		}
 	}
 	card, err := h.actionCards.Authority.Get(ctx, tenantID, ownerID, identity.card)
 	if errors.Is(err, actions.ErrCardNotFound) {
@@ -293,6 +365,7 @@ func (h *serviceRuntimeHandlers) executeServiceActionCard(e *httpx.Event, tenant
 		card, err = h.actionCards.Authority.Create(ctx, actions.CreateGovernedCard{
 			ID: identity.card, TenantID: tenantID, OwnerSubjectID: ownerID, ServerID: server.ID,
 			Title: fmt.Sprintf("%s %s", action, firstNonEmptyString(service.Name, serviceActionControlKey(service))), Severity: "info", Template: template,
+			ExpectedInventoryRevision: expectedInventoryRevision,
 		})
 		if err != nil {
 			// A concurrent exact retry may have created the same card.
@@ -327,12 +400,12 @@ func (h *serviceRuntimeHandlers) executeServiceActionCard(e *httpx.Event, tenant
 // assistant or a tool call, a bearer token, a session token without its sign-in
 // and a request that came through the Gateway.
 func (h *serviceRuntimeHandlers) approvedByOwner(e *httpx.Event, ownerID string, stack *controlplane.Stack) bool {
-	if !h.actionCards.OwnerDecides || middleware.IsEdgeAuthenticated(e.Request.Context()) {
+	if !h.actionCards.OwnerDecides || stack == nil || middleware.IsEdgeAuthenticated(e.Request.Context()) {
 		return false
 	}
 	subject, instanceOwner, ok := authenticatedUser(e)
 	return ok && instanceOwner && subject == ownerID && stack.OwnerSubjectID == ownerID &&
-		sessionpolicy.FromSignIn(e.Request.Context()) && stacks.OwnerInPerson(e, config.ModeSelfHosted)
+		inventoryOwnerInPersonFor(e, stack.TenantID, ownerID)
 }
 
 // serviceActionCardGuardKey is the service key a managed action's card
@@ -407,25 +480,39 @@ func (h *serviceRuntimeHandlers) serviceActionNodeRef(ctx context.Context, tenan
 }
 
 // NewRILExecutorBoundInventory returns the fresh-inventory derivation and
-// admission of an executor-bound card (actions.ExecutorBoundAdmission.Derive
-// and .Target): derive fills a new card's target refs and derived inputs
+// admission of an executor-bound card (actions.ExecutorBoundAdmission.Derive,
+// .Target and .Consent): derive fills a new card's target refs and derived inputs
 // through either entry; admit validates them when the card is created and
 // again when it begins.
 func NewRILExecutorBoundInventory(cfg ServiceRuntimeRouteConfig) (
 	derive func(context.Context, actions.ExecutorBoundTarget) (rilaction.TargetBinding, []rilaction.Input, error),
 	admit func(context.Context, actions.ExecutorBoundTarget) error,
+	consent func(context.Context, actions.ExecutorBoundTarget) (string, error),
 ) {
 	if cfg.Store == nil || cfg.Stacks == nil || cfg.Servers == nil || cfg.ActionCards == nil || cfg.HostEligibility == nil {
 		panic("NewRILExecutorBoundInventory: service, stack and server stores, the action-card path and the host eligibility required")
 	}
-	h := &serviceRuntimeHandlers{store: cfg.Store, stacks: cfg.Stacks, servers: cfg.Servers, jobs: cfg.Jobs, now: cfg.Now, actionCards: cfg.ActionCards, stackKitRelease: cfg.StackKitReleaseVersion, hostEligibility: cfg.HostEligibility}
+	h := &serviceRuntimeHandlers{
+		store:                            cfg.Store,
+		stacks:                           cfg.Stacks,
+		servers:                          cfg.Servers,
+		jobs:                             cfg.Jobs,
+		now:                              cfg.Now,
+		actionCards:                      cfg.ActionCards,
+		stackKitRelease:                  cfg.StackKitReleaseVersion,
+		hostEligibility:                  cfg.HostEligibility,
+		incidents:                        cfg.Incidents,
+		adoptedEligibility:               cfg.AdoptedRestartEligibility,
+		requireGatewayAdoptedEligibility: cfg.RequireGatewayAdoptedEligibility,
+		adoptedEscalator:                 cfg.AdoptedEscalator,
+	}
 	if h.now == nil {
 		h.now = func() time.Time { return time.Now().UTC() }
 	}
 	if h.stackKitRelease == nil {
 		h.stackKitRelease = pinnedStackKitRelease()
 	}
-	return h.deriveExecutorBoundTarget, h.admitExecutorBoundTarget
+	return h.deriveExecutorBoundTarget, h.admitExecutorBoundTarget, h.executorBoundConsent
 }
 
 // executorBoundServer is the owner's connected server of the card's stack.
@@ -549,8 +636,8 @@ func (h *serviceRuntimeHandlers) admitExecutorBoundTarget(ctx context.Context, c
 		}
 		// One stack mutation at a time: a running update or service card of
 		// this stack refuses the backup run, as does server maintenance.
-		if conflictID, err := h.activeServiceMutationCard(ctx, card.TenantID, card.Template.StackID, "", card.CardID); err != nil || conflictID != "" {
-			return refuseActiveServiceAction(err)
+		if conflict, err := h.serviceMutationConflict(ctx, card.TenantID, card.Template.StackID, server.ID, "", card.CardID); err != nil || conflict.CardID != "" {
+			return refuseMutationConflict(conflict, err)
 		}
 		return h.refuseExecutorBoundMaintenance(ctx, card.TenantID, server)
 	case rilaction.TargetScopeRuntimeInstance:
@@ -578,6 +665,66 @@ func (h *serviceRuntimeHandlers) admitExecutorBoundTarget(ctx context.Context, c
 	if adopted != (container != "") || (adopted && (card.Profile.ApplicationAction == "" || container != jobs.ApplicationContainerIdentity(service))) {
 		return fmt.Errorf("adopted application identity differs from the card")
 	}
+	if adopted && card.Profile.ID == adoptedHARestartPrimitiveID {
+		controlKey := serviceActionControlKey(service)
+		var inc *incidents.Incident
+		if h.incidents != nil {
+			var incErr error
+			inc, incErr = h.lookupServiceAdoptedIncident(ctx, card.TenantID, card.OwnerSubjectID, server.ID, card.CardID, service.ID, controlKey, container)
+			if incErr != nil {
+				return fmt.Errorf("%w: read adopted incident: %w", actions.ErrAdmissionUnavailable, incErr)
+			}
+			// 1. Recover pending escalation BEFORE local execution_in_progress
+			// so a bound card after a failed functional check never shadows
+			// Gateway escalation recovery (503 / 409 retry_interlocked).
+			if err := ensurePendingEscalationRecovered(
+				ctx, h.incidents, h.adoptedEscalator, h.requireGatewayAdoptedEligibility,
+				card.OwnerSubjectID, card.TenantID, inc, controlKey, container, h.now().UTC(),
+			); err != nil {
+				return err
+			}
+			// 2. Local K39 readback lock and K37 duplicate card dedup run
+			// immediately after pending-escalation recovery and BEFORE generic
+			// Gateway eligibility.
+			if incidents.RestartObsolete(inc, card.CardID, card.PreparedAt) {
+				return fmt.Errorf("%w: the case was resolved before this restart began", actions.ErrCardConflict)
+			}
+			if inc != nil && inc.Active() {
+				checkErr := incidents.CheckInterventionAllowed(inc, card.CardID)
+				switch {
+				case checkErr == nil, errors.Is(checkErr, incidents.ErrIncidentClosed):
+				case errors.Is(checkErr, incidents.ErrReadbackRequired):
+					return actions.ErrOutcomeUnresolved
+				case errors.Is(checkErr, incidents.ErrActionCardAlreadyBound):
+					return actions.ErrExecutionInProgress
+				default:
+					return fmt.Errorf("%w: %w", actions.ErrExecutionAdmission, checkErr)
+				}
+			}
+		}
+		// 3. Enforce generic Gateway K40 restart eligibility.
+		target := buildAdoptedEligibilityTarget(server.ID, card.Template, inc)
+		if target.ServiceID == "" {
+			target.ServiceID = service.ID
+		}
+		if controlKey != "" {
+			target.ServiceControlKey = controlKey
+		}
+		if target.ContainerID == "" {
+			target.ContainerID = container
+		}
+		if target.IncidentKey == "" {
+			if derivedKey := incidents.AdoptedHAIncidentKey(server.ID, service.ID, container); derivedKey != "" {
+				target.IncidentKey = derivedKey
+				if target.EvidenceSinkRef == "" {
+					target.EvidenceSinkRef = adoptedHAEvidenceSinkRef(derivedKey)
+				}
+			}
+		}
+		if err := checkAdoptedRestartEligibility(ctx, h.adoptedEligibility, h.requireGatewayAdoptedEligibility, card.OwnerSubjectID, card.TenantID, target); err != nil {
+			return err
+		}
+	}
 	if service.MutationLock.Locked() || len(serviceGroupLockSources(*service)) != 0 {
 		return fmt.Errorf("service is locked")
 	}
@@ -594,8 +741,8 @@ func (h *serviceRuntimeHandlers) admitExecutorBoundTarget(ctx context.Context, c
 	if card.Profile.ID == "update-service" {
 		guardKey = ""
 	}
-	if conflictID, err := h.activeServiceMutationCard(ctx, card.TenantID, card.Template.StackID, guardKey, card.CardID); err != nil || conflictID != "" {
-		return refuseActiveServiceAction(err)
+	if conflict, err := h.serviceMutationConflict(ctx, card.TenantID, card.Template.StackID, server.ID, guardKey, card.CardID); err != nil || conflict.CardID != "" {
+		return refuseMutationConflict(conflict, err)
 	}
 	switch card.Profile.ID {
 	case "start-service", "stop-service", "restart-service":
@@ -630,6 +777,14 @@ func refuseActiveServiceAction(lookup error) error {
 		return fmt.Errorf("%w: read active service actions: %w", actions.ErrAdmissionUnavailable, lookup)
 	}
 	return fmt.Errorf("a service action is already active")
+}
+
+// refuseMutationConflict is refuseActiveServiceAction for a conflicting card.
+func refuseMutationConflict(conflict actions.MutationConflict, lookup error) error {
+	if lookup == nil && conflict.Unresolved {
+		return actions.ErrOutcomeUnresolved
+	}
+	return refuseActiveServiceAction(lookup)
 }
 
 // refuseExecutorBoundMaintenance refuses a mutating card while the server is

@@ -310,6 +310,8 @@ func (c *Client) Wipe(ctx context.Context, storeRef, nodeRef, tokenID string, pu
 // ObjectPurger empties a bucket before deletion (R2 refuses to delete
 // non-empty buckets). Implemented by the S3 purger; faked in tests.
 type ObjectPurger interface {
+	// CheckRetained reads whether the bucket may be emptied (ErrRetainedCopy).
+	CheckRetained(ctx context.Context, bucket string) error
 	PurgeBucket(ctx context.Context, bucket string) error
 }
 
@@ -385,18 +387,24 @@ func (c *Client) ensureBucket(ctx context.Context, bucket string) error {
 	return fmt.Errorf("create bucket %s: HTTP %d: %s", bucket, status, envelope.errorText())
 }
 
+// noSuchBucketCode is R2's NoSuchBucket.
+const noSuchBucketCode = 10006
+
 func (c *Client) deleteBucket(ctx context.Context, bucket string) error {
 	envelope, status, err := c.do(ctx, http.MethodDelete,
 		fmt.Sprintf("/accounts/%s/r2/buckets/%s", c.cfg.AccountID, bucket), nil)
 	if err != nil {
 		return fmt.Errorf("delete bucket %s: %w", bucket, err)
 	}
-	if envelope.Success || status == http.StatusNotFound {
+	if envelope.Success {
 		return nil
 	}
-	if strings.Contains(strings.ToLower(envelope.errorText()), "not exist") ||
-		strings.Contains(strings.ToLower(envelope.errorText()), "not found") {
-		return nil
+	// Only this answer says that the bucket itself is gone. Another 404 may mean
+	// the account or the address, and the store would count as emptied.
+	for _, answer := range envelope.Errors {
+		if answer.Code == noSuchBucketCode {
+			return nil
+		}
 	}
 	return fmt.Errorf("delete bucket %s: HTTP %d: %s", bucket, status, envelope.errorText())
 }

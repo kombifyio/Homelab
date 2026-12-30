@@ -14,9 +14,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/grpcserver"
-	"github.com/kombifyio/homelab/pkg/guardbinding"
-	"github.com/kombifyio/homelab/pkg/runtimehealth"
-	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"google.golang.org/protobuf/proto"
@@ -33,16 +30,10 @@ const ConnectorMaintenanceInterval = 15 * time.Minute
 // graph onto the node's Home Assistant through the original connector binding.
 const StackKitLifecycleApplicationHomeGraphSync = "application_home_graph_sync"
 
-// StackKitLifecycleApplicationHomeGraphLoxoneImport reads the Loxone
-// Miniserver structure file read-only on the node of the home graph sync and
-// merges its rooms and controls into the owner's stored home graph as a
-// proposal (application.home-graph.loxone-import).
-const StackKitLifecycleApplicationHomeGraphLoxoneImport = "application_home_graph_loxone_import"
-
 const StackKitLifecycleApplicationHomeGraphAdopt = "application_home_graph_adopt"
 
 func isHomeGraphLifecycleOperation(op string) bool {
-	return op == StackKitLifecycleApplicationHomeGraphAdopt || op == StackKitLifecycleApplicationHomeGraphSync || op == StackKitLifecycleApplicationHomeGraphLoxoneImport
+	return op == StackKitLifecycleApplicationHomeGraphAdopt || op == StackKitLifecycleApplicationHomeGraphSync
 }
 
 // This is correlation metadata, not local signedApply or credential authority.
@@ -72,15 +63,47 @@ func IsApplicationConnectorLifecycleOperation(op string) bool {
 }
 
 func validateApplicationConnectorLifecycleRequest(req *StackKitLifecycleRequest) error {
-	if req.Connector == nil || req.Application != nil || req.Connector.ServerID == "" || req.Connector.ServerGeneration <= 0 || req.ServiceID == "" || req.ServiceKey != "smart-home" || req.StackKitInstanceID == "" || req.DurableJobID == "" || req.DryRun || req.Offline {
+	if req.Connector == nil ||
+		req.Application != nil ||
+		req.Connector.ServerID == "" ||
+		req.Connector.ServerGeneration <= 0 ||
+		req.ServiceID == "" ||
+		req.ServiceKey != "smart-home" ||
+		req.StackKitInstanceID == "" ||
+		req.DurableJobID == "" ||
+		req.DryRun ||
+		req.Offline {
 		return fmt.Errorf("connector requires exact retained service and node authority")
 	}
-	if b := req.Connector; (b.OriginalOperationID != "" || b.OriginalReceiptBase64 != "" || b.OriginalPlanHash != "") && (b.OriginalOperationID == "" || len(b.OriginalReceiptBase64) > 87384 || (req.Operation != StackKitLifecycleApplicationConnectorVerify && !isHomeGraphLifecycleOperation(req.Operation)) || b.OriginalOperationID == req.DurableJobID || b.OriginalReceiptBase64 == "" || b.OriginalPlanHash == "") {
+	if err := validateConnectorProof(req); err != nil {
+		return err
+	}
+	if err := validateConnectorHomeGraph(req); err != nil {
+		return err
+	}
+	return validateConnectorBinding(req)
+}
+
+func validateConnectorProof(req *StackKitLifecycleRequest) error {
+	if b := req.Connector; (b.OriginalOperationID != "" ||
+		b.OriginalReceiptBase64 != "" ||
+		b.OriginalPlanHash != "") &&
+		(b.OriginalOperationID == "" ||
+			len(b.OriginalReceiptBase64) > 87384 ||
+			(req.Operation != StackKitLifecycleApplicationConnectorVerify &&
+				!isHomeGraphLifecycleOperation(req.Operation)) ||
+			b.OriginalOperationID == req.DurableJobID ||
+			b.OriginalReceiptBase64 == "" ||
+			b.OriginalPlanHash == "") {
 		return fmt.Errorf("connector refresh requires retained original proof and distinct read identity")
 	}
 	if req.Connector.ObserveOnly && (req.Operation != StackKitLifecycleApplicationConnectorVerify || req.Connector.OriginalOperationID == "") {
 		return fmt.Errorf("connector observation requires an enrolled verification target")
 	}
+	return nil
+}
+
+func validateConnectorHomeGraph(req *StackKitLifecycleRequest) error {
 	if homeGraph := isHomeGraphLifecycleOperation(req.Operation); homeGraph != (req.Connector.HomeGraphSpaceID != "") ||
 		(homeGraph && (req.Connector.OriginalOperationID == "" || req.OwnerApproved || !homeGraphSpacePattern.MatchString(req.Connector.HomeGraphSpaceID))) {
 		return fmt.Errorf("home graph sync requires the original connector proof, a graph space and no mutation approval")
@@ -94,6 +117,10 @@ func validateApplicationConnectorLifecycleRequest(req *StackKitLifecycleRequest)
 			return fmt.Errorf("adoption document differs from space")
 		}
 	}
+	return nil
+}
+
+func validateConnectorBinding(req *StackKitLifecycleRequest) error {
 	candidate := req.Connector.Request
 	if candidate.Connector.Binding.Node == (stackkitcommand.ConnectorNode{}) {
 		candidate.Connector.Binding.Node = stackkitcommand.ConnectorNode{SiteRef: "pending", NodeRef: "pending", ExecutionChannelRef: "pending"}
@@ -193,30 +220,51 @@ func connectorHead(ctx context.Context, cfg StackKitLifecycleConfig, req StackKi
 	if err != nil {
 		return nil, err
 	}
+	if err := validateConnectorSource(head.Service, req); err != nil {
+		return nil, err
+	}
+	if err := validateConnectorIntent(head.Service, req); err != nil {
+		return nil, err
+	}
+	return head, nil
+}
+
+func validateConnectorIntent(service *controlplane.ServiceRuntime, req StackKitLifecycleRequest) error {
 	b := req.Connector
-	source := b.Request.Connector.Binding
-	if head.Service.TenantID != req.TenantID || head.Service.StackID != req.StackID || head.Service.ServerID != b.ServerID || !HomeAssistantComponent(head.Service) || ApplicationContainerIdentity(head.Service) != source.ContainerID || ApplicationConnectorImageDigest(head.Service) != source.ImageDigest || head.Service.MutationLock.Locked() {
-		return nil, fmt.Errorf("connector service source or intent changed")
+	jobID, _ := service.Metadata["application_connector_job_id"].(string)
+	if service.Metadata["application_connector_retirement"] != nil && b.Request.Connector.Action != "revoke" {
+		return fmt.Errorf("the previous Home Assistant enrollment requires withdrawal")
 	}
-	jobID, _ := head.Service.Metadata["application_connector_job_id"].(string)
-	if head.Service.Metadata["application_connector_retirement"] != nil && b.Request.Connector.Action != "revoke" {
-		return nil, fmt.Errorf("the previous Home Assistant enrollment requires withdrawal")
-	}
-	intent := ApplicationIntentRevision(head.Service)
-	projectedRevision := connectorRevision(head.Service.Metadata["application_connector_projection_revision"])
-	projection, _ := head.Service.Metadata["application_connector"].(map[string]any)
+	intent := ApplicationIntentRevision(service)
+	projectedRevision := connectorRevision(service.Metadata["application_connector_projection_revision"])
+	projection, _ := service.Metadata["application_connector"].(map[string]any)
 	ownProjection := jobID == connectorOperationID(req)
 	if b.OriginalOperationID != "" {
 		ownProjection = ownProjection && projection["verification_job_id"] == req.DurableJobID
 	}
 	if intent != b.ExpectedIntentRevision && (!ownProjection || projectedRevision <= 0 || intent != projectedRevision) {
-		return nil, fmt.Errorf("connector owner intent changed")
+		return fmt.Errorf("connector owner intent changed")
 	}
 
 	if jobID != b.ExpectedConnectorJobID && jobID != connectorOperationID(req) {
-		return nil, fmt.Errorf("connector projection superseded")
+		return fmt.Errorf("connector projection superseded")
 	}
-	return head, nil
+	return nil
+}
+
+func validateConnectorSource(service *controlplane.ServiceRuntime, req StackKitLifecycleRequest) error {
+	b := req.Connector
+	source := b.Request.Connector.Binding
+	if service.TenantID != req.TenantID ||
+		service.StackID != req.StackID ||
+		service.ServerID != b.ServerID ||
+		!HomeAssistantComponent(service) ||
+		ApplicationContainerIdentity(service) != source.ContainerID ||
+		ApplicationConnectorImageDigest(service) != source.ImageDigest ||
+		service.MutationLock.Locked() {
+		return fmt.Errorf("connector service source or intent changed")
+	}
+	return nil
 }
 
 func connectorWait(job *Job, cause error) error {
@@ -267,306 +315,6 @@ func connectorUnconfirmed(ctx context.Context, sender StackKitCommandSender, req
 		}
 	}
 	return connectorWait(job, cause)
-}
-
-func runApplicationConnectorJob(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) error {
-	// Catalog qualification is mandatory even on restored jobs. There is no
-	// sibling checkout or guessed minimum-release path in production.
-	ctx = contextWithJobAuthorization(ctx, job)
-	retained := job.Snapshot().Result
-	if retained == nil {
-		retained = map[string]interface{}{}
-	}
-	recovering := connectorNeedsObservation(req, retained)
-	unconfirmed := func(cause error) error {
-		return connectorUnconfirmed(ctx, cfg.Sender, req, job, recovering, cause)
-	}
-	catalog, err := release.AdvancedOperations()
-	if err != nil {
-		if recovering {
-			return unconfirmed(err)
-		}
-		return NewConfigError(err)
-	}
-	for _, op := range []string{"application.connector", "application.connector.verify"} {
-		if err = catalog.Dispatchable(op); err != nil {
-			if recovering {
-				return unconfirmed(err)
-			}
-			return NewConfigError(err)
-		}
-	}
-	// Maintenance does not put an owner-approved change in doubt. The Guard
-	// still fences other writes while a renewal may be running.
-	refresh := req.Operation == StackKitLifecycleApplicationConnectorVerify && req.Connector.OriginalOperationID != ""
-	if refresh {
-		retained["connector_outcome_unresolved"] = false
-		job.replaceResult(retained)
-	}
-	dispatched, _ := retained["connector_dispatch_intent"].(bool)
-	if !dispatched && !SupportsConnectorRecovery(cfg.Sender) {
-		return NewConfigError(fmt.Errorf("connector changes require a recoverable Guard command channel"))
-	}
-	if !dispatched && !catalog.ReviewedConnector() {
-		return NewConfigError(fmt.Errorf("the pinned release cannot change a reviewed connector"))
-	}
-	head, err := connectorHead(ctx, cfg, req)
-	if err != nil {
-		if dispatched {
-			return unconfirmed(err)
-		}
-		return NewPermanentError(err)
-	}
-
-	syncer := q.executionSnapshotSyncer()
-	if syncer == nil {
-		return NewConfigError(fmt.Errorf("durable connector intent persistence unavailable"))
-	}
-	projection, _ := head.Service.Metadata["application_connector"].(map[string]any)
-	if req.Connector.OriginalOperationID != "" && projection["verification_job_id"] == req.DurableJobID && retained["connector_result_proof"] != nil {
-		retained["connector_outcome_unresolved"] = false
-		job.replaceResult(retained)
-		if err = syncer(ctx, job.Snapshot()); err != nil {
-			return NewResourceError(err)
-		}
-		q.UpdateProgress(job.ID, 100, "Node connector verification already projected")
-		return nil
-	}
-	planHash, _ := retained["connector_plan_hash"].(string)
-	if req.Connector.OriginalOperationID != "" {
-		planHash = req.Connector.OriginalPlanHash
-	}
-	effective := req
-	id := job.ID
-	var result agentpb.StackKitResult
-	proof := retained["connector_result_proof"]
-	if proof != nil && dispatched {
-		encoded, _ := json.Marshal(proof)
-		var previous agentpb.StackKitResult
-		if json.Unmarshal(encoded, &previous) != nil {
-			return NewPermanentError(fmt.Errorf("retained connector proof is invalid"))
-		}
-		// A stale pre-CAS read cannot refresh availability. Keep its bytes until a
-		// distinct current read replaces them; never reissue the original setup.
-		if time.Since(time.Unix(previous.FinishedAtUnix, 0)) > runtimehealth.FreshHeartbeatWindow {
-			proof = nil
-		}
-	}
-	if proof != nil {
-		encoded, _ := json.Marshal(proof)
-		if err = json.Unmarshal(encoded, &result); err != nil {
-			return NewPermanentError(err)
-		}
-		if verified, _ := retained["connector_proof_read_only"].(bool); verified {
-			effective.Operation = StackKitLifecycleApplicationConnectorVerify
-			effective.OwnerApproved = false
-		}
-		id = result.CommandId
-	} else {
-		if dispatched {
-			if recovering {
-				delivery, err := connectorDelivery(ctx, cfg.Sender, req.TenantID, job)
-				if err != nil {
-					return connectorWait(job, err)
-				}
-				if delivery.Withdrawn {
-					retained["connector_outcome_unresolved"] = false
-					retained["connector_refusal"] = map[string]any{"reason_code": "cancelled_before_dispatch"}
-					job.replaceResult(retained)
-					if err = syncer(ctx, job.Snapshot()); err != nil {
-						return NewResourceError(err)
-					}
-					return NewPermanentError(agentcontrol.ErrCommandCancelledBeforeDispatch)
-				}
-			}
-			effective.Operation = StackKitLifecycleApplicationConnectorVerify
-			effective.OwnerApproved = false
-			id = job.ID + "-read-" + fmt.Sprint(time.Now().UnixNano())
-		}
-		if !dispatched && req.Operation == StackKitLifecycleApplicationConnector {
-			if head.Revision != req.Connector.Request.Connector.Binding.ServiceRevision {
-				return NewPermanentError(fmt.Errorf("connector review is stale"))
-			}
-			if cfg.ApplicationAuthorize == nil {
-				return NewConfigError(fmt.Errorf("connector operate authority unavailable"))
-			}
-			if err = cfg.ApplicationAuthorize(contextWithJobAuthorization(ctx, job), req.TenantID, req.OwnerID, req.Connector.ServerID); err != nil {
-				return NewPermanentError(err)
-			}
-			// Read the current node plan. The CLI independently requires its own
-			// signedApply; a plan or managed flag alone cannot authorize setup.
-			planReq := req
-			planReq.Connector = nil
-			planReq.ServiceKey = ""
-			planReq.ServiceID = ""
-			planReq.DurableJobID = ""
-			planReq.ServiceActionDigest = ""
-			planHash, err = planStackKitLifecycleApply(ctx, cfg.Sender, job.ID, planReq, release)
-			if err != nil {
-				return NewResourceError(err)
-			}
-			head, err = connectorHead(ctx, cfg, req)
-			if err != nil {
-				return NewPermanentError(err)
-			}
-			if head.Revision != req.Connector.Request.Connector.Binding.ServiceRevision {
-				return NewPermanentError(fmt.Errorf("connector source changed during plan admission"))
-			}
-			if err = cfg.ApplicationAuthorize(contextWithJobAuthorization(ctx, job), req.TenantID, req.OwnerID, req.Connector.ServerID); err != nil {
-				return NewPermanentError(err)
-			}
-			if _, err = connectorCommand(id, effective, release, planHash); err != nil {
-				return NewPermanentError(err)
-			}
-			retained["connector_plan_hash"] = planHash
-			retained["connector_dispatch_intent"] = true
-			retained["connector_outcome_unresolved"] = true
-			job.replaceResult(retained)
-			if err = syncer(ctx, job.Snapshot()); err != nil {
-				return NewResourceError(err)
-			}
-			dispatched = true
-		}
-		command, commandErr := connectorCommand(id, effective, release, planHash)
-		if commandErr != nil {
-			if recovering {
-				return unconfirmed(commandErr)
-			}
-			return NewPermanentError(commandErr)
-		}
-		// Maintenance also retains its intent before any host command.
-		if !dispatched {
-			retained["connector_plan_hash"] = planHash
-			retained["connector_dispatch_intent"] = true
-			retained["connector_outcome_unresolved"] = !refresh
-			job.replaceResult(retained)
-			if err = syncer(ctx, job.Snapshot()); err != nil {
-				return NewResourceError(err)
-			}
-			dispatched = true
-		}
-		response, sendErr := sendStackKitCommandBoundedForTenant(ctx, cfg.Sender, req.TenantID, req.AgentID, command)
-		if sendErr != nil {
-			return connectorUnconfirmed(ctx, cfg.Sender, req, job, true, sendErr)
-		}
-		if _, unknown := guardbinding.IsUnknownOutcome(response); response == nil || unknown {
-			return connectorUnconfirmed(ctx, cfg.Sender, req, job, true, fmt.Errorf("connector result unavailable"))
-		}
-		proto.Reset(&result)
-		proto.Merge(&result, response)
-	}
-	command, err := connectorCommand(id, effective, release, planHash)
-	if err != nil {
-		return NewPermanentError(err)
-	}
-	if err = stackkitcommand.ValidateResult(&result, command); err != nil {
-		return unconfirmed(err)
-	}
-	if recovering && (result.Success || stackkitcommand.ConnectorRefusedBeforeChange(command, &result)) {
-		delivery, deliveryErr := connectorDelivery(ctx, cfg.Sender, req.TenantID, job)
-		if deliveryErr != nil || delivery.InFlight {
-			return connectorWait(job, fmt.Errorf("original connector command has not settled"))
-		}
-	}
-
-	if !result.Success {
-		if req.Operation == StackKitLifecycleApplicationConnector && command.ApplicationOperationId == job.ID &&
-			catalog.ReviewedConnector() && stackkitcommand.ConnectorRefusedBeforeChange(command, &result) {
-			retained["connector_refusal"] = map[string]any{"reason_code": "home_assistant_connector_not_started"}
-			retained["connector_outcome_unresolved"] = false
-			job.replaceResult(retained)
-			if err = syncer(ctx, job.Snapshot()); err != nil {
-				return NewResourceError(err)
-			}
-			return NewPermanentError(fmt.Errorf("home_assistant_connector_not_started"))
-		}
-		var refusal struct {
-			Data struct {
-				SchemaVersion string   `json:"schemaVersion"`
-				ReasonCode    string   `json:"reasonCode"`
-				Message       string   `json:"message"`
-				UserGuidance  []string `json:"userGuidance"`
-			} `json:"data"`
-		}
-		if json.Unmarshal(result.CommandResultJson, &refusal) == nil && refusal.Data.SchemaVersion == "stackkit.actionable-error/v1" && len(refusal.Data.Message) <= 2048 && len(refusal.Data.ReasonCode) <= 128 {
-			guidance := []string{}
-			for _, value := range refusal.Data.UserGuidance {
-				if len(value) <= 2048 && len(guidance) < 8 {
-					guidance = append(guidance, secrets.Redact(value))
-				}
-			}
-			retained["connector_refusal"] = map[string]any{"reason_code": refusal.Data.ReasonCode, "message": secrets.Redact(refusal.Data.Message), "user_guidance": guidance}
-			job.replaceResult(retained)
-			if err = syncer(ctx, job.Snapshot()); err != nil {
-				return NewResourceError(err)
-			}
-		}
-		return unconfirmed(fmt.Errorf("pinned CLI did not verify connector outcome; review retained refusal guidance"))
-	}
-	evidence, receipt, err := stackkitcommand.ParseApplicationConnectorEvidence(command, &result)
-	if err != nil {
-		return unconfirmed(err)
-	}
-	if req.Connector.OriginalOperationID != "" {
-		if evidence.ReceiptBase64 != req.Connector.OriginalReceiptBase64 || result.FinishedAtUnix < job.CreatedAt.Unix() || result.FinishedAtUnix > time.Now().Add(time.Minute).Unix() || time.Since(time.Unix(result.FinishedAtUnix, 0)) > runtimehealth.FreshHeartbeatWindow {
-			return unconfirmed(fmt.Errorf("connector refresh lacks fresh exact original receipt evidence"))
-		}
-	}
-	// Retain exact attested bytes before the aggregate CAS; restoration never
-	// reissues the mutation. Projection contains no credential or secretRef.
-	retained["connector_result_proof"] = &result
-	// This durable field records the verification command kind. A scheduled check may maintain an already approved key.
-	retained["connector_proof_read_only"] = effective.Operation == StackKitLifecycleApplicationConnectorVerify
-	job.replaceResult(retained)
-	if err = syncer(ctx, job.Snapshot()); err != nil {
-		return NewResourceError(err)
-	}
-	head, err = connectorHead(ctx, cfg, req)
-	if err != nil {
-		return unconfirmed(err)
-	}
-	projection, _ = head.Service.Metadata["application_connector"].(map[string]any)
-	if head.Service.Metadata["application_connector_job_id"] != connectorOperationID(req) || (req.Connector.OriginalOperationID != "" && projection["verification_job_id"] != req.DurableJobID) {
-		metadata := head.Service.Metadata
-		delete(metadata, "application_connector_retirement")
-		metadata["application_connector_job_id"] = connectorOperationID(req)
-		metadata["application_connector_projection_revision"] = head.Revision + 1
-		metadata["application_connector"] = map[string]any{
-			"handed_over":         connectorHandedOver(evidence),
-			"mcp_setup":           receipt.Result.HomeAssistantConnector.MCPSetup,
-			"status":              receipt.Result.HomeAssistantConnector.Issuer.Status,
-			"receipt_digest":      evidence.ReceiptDigest,
-			"operation_id":        connectorOperationID(req),
-			"verification_job_id": job.ID,
-			"application_version": receipt.Result.ApplicationVersion,
-			"container_id":        req.Connector.Request.Connector.Binding.ContainerID,
-			"image_digest":        req.Connector.Request.Connector.Binding.ImageDigest,
-			"verified_at":         time.Unix(result.FinishedAtUnix, 0).UTC(),
-			"verified_release":    connectorReleaseDigest(command.Release),
-			"server_generation":   req.Connector.ServerGeneration,
-			"worker_generation":   req.Connector.WorkerGeneration,
-			"node_id":             req.Connector.NodeID,
-			"lease_id":            req.Connector.LeaseID,
-			"provider_ref":        req.Connector.ProviderRef,
-			"expires_at":          connectorCurrentExpiry(evidence, receipt),
-			"guard_identity":      receipt.Result.HomeAssistantConnector.Issuer.GuardIdentity,
-		}
-		_, err = cfg.Services.ApplyServiceEvent(ctx, controlplane.ServiceEvent{TenantID: req.TenantID, ServiceID: req.ServiceID, ExpectedRevision: &head.Revision, Authority: controlplane.ServiceEventAuthorityControlPlane, Source: "stackkit-application-connector", ReasonCode: req.Operation, EnforceIdentityBinding: true, Runtime: controlplane.ServiceRuntime{Metadata: metadata}, Evidence: map[string]any{"job_id": job.ID, "receipt_digest": evidence.ReceiptDigest}})
-		if err != nil {
-			return unconfirmed(err)
-		}
-	}
-	retained["connector_outcome_unresolved"] = false
-	job.replaceResult(retained)
-	if err = syncer(ctx, job.Snapshot()); err != nil {
-		return NewResourceError(err)
-	}
-	if refresh && command.DryRun {
-		q.UpdateProgress(job.ID, 100, "Connector custody verified. Key maintenance is due at the next scheduled check.")
-	} else {
-		q.UpdateProgress(job.ID, 100, "Node connector receipt verified and projected")
-	}
-	return nil
 }
 
 // ConnectorRelease keeps reconciliation of existing receipts available on
@@ -650,58 +398,20 @@ func connectorReleaseDigest(pin *agentpb.StackKitReleasePin) string {
 }
 
 func applicationConnectorRefreshRequest(original *controlplane.Job, service *controlplane.ServiceRuntime, release stackkitrelease.Release, maintenance bool, now time.Time) (StackKitLifecycleRequest, error) {
-	var empty StackKitLifecycleRequest
-	if original == nil || service == nil || original.State != "completed" || original.TenantID != service.TenantID || original.StackID != service.StackID || service.MutationLock.Locked() {
-		return empty, fmt.Errorf("completed connector setup unavailable")
-	}
-	req, err := stackKitLifecycleRequestFromJob(&Job{ID: original.ID, TargetID: original.StackID, Payload: original.Payload})
-	if err != nil || req.Connector == nil || req.Operation != StackKitLifecycleApplicationConnector || req.DurableJobID != original.ID || req.ServiceID != service.ID || req.Connector.Request.Connector.Action != "ensure" {
-		return empty, fmt.Errorf("original owned connector setup unavailable")
+	req, err := connectorSetupRequest(original, service)
+	if err != nil {
+		return StackKitLifecycleRequest{}, err
 	}
 	projection, _ := service.Metadata["application_connector"].(map[string]any)
 	intent := ApplicationIntentRevision(service)
-	if service.Metadata["application_connector_job_id"] != original.ID || projection["status"] != "active" || intent <= 0 || intent != connectorRevision(service.Metadata["application_connector_projection_revision"]) || !HomeAssistantComponent(service) || service.ServerID != req.Connector.ServerID || ApplicationContainerIdentity(service) != req.Connector.Request.Connector.Binding.ContainerID || ApplicationConnectorImageDigest(service) != req.Connector.Request.Connector.Binding.ImageDigest {
-		return empty, fmt.Errorf("connector setup projection or owner intent changed")
+	if err = verifyConnectorProjection(original.ID, service, req.Connector, projection, intent); err != nil {
+		return StackKitLifecycleRequest{}, err
 	}
 	planHash, _ := original.Result["connector_plan_hash"].(string)
-	var proof agentpb.StackKitResult
-	raw, _ := json.Marshal(original.Result["connector_result_proof"])
-	if json.Unmarshal(raw, &proof) != nil {
-		return empty, fmt.Errorf("original connector proof unavailable")
-	}
-	proofReq := req
-	if read, _ := original.Result["connector_proof_read_only"].(bool); read {
-		proofReq.Operation = StackKitLifecycleApplicationConnectorVerify
-		proofReq.OwnerApproved = false
-	}
-	targetPin := grpcserver.StackKitReleasePinFor(release)
-	if !maintenance && !proto.Equal(targetPin, proofReq.Connector.ReleasePin) {
-		return empty, fmt.Errorf("home graph connector release changed")
-	}
-	command, err := connectorCommandForPin(proof.CommandId, proofReq, proofReq.Connector.ReleasePin, planHash)
-	if err != nil {
-		return empty, err
-	}
 	digest, _ := projection["receipt_digest"].(string)
-	var receipt string
-	if maintenance {
-		catalog, catalogErr := release.AdvancedOperations()
-		if catalogErr != nil || !catalog.ReviewedConnector() {
-			return empty, fmt.Errorf("connector maintenance requires signed observation support")
-		}
-		receipt, err = stackkitcommand.RetainedApplicationConnectorReceipt(command, &proof, digest)
-		if err != nil {
-			return empty, err
-		}
-	} else {
-		if err = stackkitcommand.ValidateResult(&proof, command); err != nil {
-			return empty, err
-		}
-		evidence, _, err := stackkitcommand.ParseApplicationConnectorEvidence(command, &proof)
-		if err != nil || evidence.ReceiptDigest != digest {
-			return empty, fmt.Errorf("retained setup proof differs from canonical projection")
-		}
-		receipt = evidence.ReceiptBase64
+	receipt, targetPin, err := connectorRefreshReceipt(original, req, release, maintenance, planHash, digest)
+	if err != nil {
+		return StackKitLifecycleRequest{}, err
 	}
 	req.Operation, req.OwnerApproved = StackKitLifecycleApplicationConnectorVerify, false
 	req.Connector.OriginalOperationID = original.ID
@@ -725,6 +435,83 @@ func applicationConnectorRefreshRequest(original *controlplane.Job, service *con
 	fingerprint := sha256.Sum256([]byte(identity + ":" + digest))
 	req.ServiceActionDigest = hex.EncodeToString(fingerprint[:])
 	return NormalizeStackKitLifecycleRequest(req)
+}
+
+func connectorSetupRequest(original *controlplane.Job, service *controlplane.ServiceRuntime) (StackKitLifecycleRequest, error) {
+	var empty StackKitLifecycleRequest
+	if original == nil ||
+		service == nil ||
+		original.State != string(JobStateCompleted) ||
+		original.TenantID != service.TenantID ||
+		original.StackID != service.StackID ||
+		service.MutationLock.Locked() {
+		return empty, fmt.Errorf("completed connector setup unavailable")
+	}
+	req, err := stackKitLifecycleRequestFromJob(&Job{ID: original.ID, TargetID: original.StackID, Payload: original.Payload})
+	if err != nil ||
+		req.Connector == nil ||
+		req.Operation != StackKitLifecycleApplicationConnector ||
+		req.DurableJobID != original.ID ||
+		req.ServiceID != service.ID ||
+		req.Connector.Request.Connector.Action != "ensure" {
+		return empty, fmt.Errorf("original owned connector setup unavailable")
+	}
+	return req, nil
+}
+
+func verifyConnectorProjection(originalID string, service *controlplane.ServiceRuntime, binding *ApplicationConnectorBinding, projection map[string]any, intent int64) error {
+	if service.Metadata["application_connector_job_id"] != originalID ||
+		projection[resultStatusField] != "active" ||
+		intent <= 0 ||
+		intent != connectorRevision(service.Metadata["application_connector_projection_revision"]) ||
+		!HomeAssistantComponent(service) ||
+		service.ServerID != binding.ServerID ||
+		ApplicationContainerIdentity(service) != binding.Request.Connector.Binding.ContainerID ||
+		ApplicationConnectorImageDigest(service) != binding.Request.Connector.Binding.ImageDigest {
+		return fmt.Errorf("connector setup projection or owner intent changed")
+	}
+	return nil
+}
+
+func connectorRefreshReceipt(original *controlplane.Job, proofReq StackKitLifecycleRequest, release stackkitrelease.Release, maintenance bool, planHash, digest string) (string, *agentpb.StackKitReleasePin, error) {
+	var proof agentpb.StackKitResult
+	raw, _ := json.Marshal(original.Result["connector_result_proof"])
+	if json.Unmarshal(raw, &proof) != nil {
+		return "", nil, fmt.Errorf("original connector proof unavailable")
+	}
+	if read, _ := original.Result["connector_proof_read_only"].(bool); read {
+		proofReq.Operation = StackKitLifecycleApplicationConnectorVerify
+		proofReq.OwnerApproved = false
+	}
+	targetPin := grpcserver.StackKitReleasePinFor(release)
+	if !maintenance && !proto.Equal(targetPin, proofReq.Connector.ReleasePin) {
+		return "", nil, fmt.Errorf("home graph connector release changed")
+	}
+	command, err := connectorCommandForPin(proof.CommandId, proofReq, proofReq.Connector.ReleasePin, planHash)
+	if err != nil {
+		return "", nil, err
+	}
+	var receipt string
+	if maintenance {
+		catalog, catalogErr := release.AdvancedOperations()
+		if catalogErr != nil || !catalog.ReviewedConnector() {
+			return "", nil, fmt.Errorf("connector maintenance requires signed observation support")
+		}
+		receipt, err = stackkitcommand.RetainedApplicationConnectorReceipt(command, &proof, digest)
+		if err != nil {
+			return "", nil, err
+		}
+	} else {
+		if err = stackkitcommand.ValidateResult(&proof, command); err != nil {
+			return "", nil, err
+		}
+		evidence, _, err := stackkitcommand.ParseApplicationConnectorEvidence(command, &proof)
+		if err != nil || evidence.ReceiptDigest != digest {
+			return "", nil, fmt.Errorf("retained setup proof differs from canonical projection")
+		}
+		receipt = evidence.ReceiptBase64
+	}
+	return receipt, targetPin, nil
 }
 
 // Only the latest signed read can attest that the current generation

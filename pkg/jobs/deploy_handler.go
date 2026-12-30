@@ -286,8 +286,7 @@ func deployResolveManagedTarget(ctx context.Context, cfg *ProvisionConfig, job *
 		if errors.Is(err, ErrManagedRuntimeEnrollmentFailed) {
 			collectManagedRuntimeEnrollmentDiagnostics(ctx, cfg, job, q, kombSpec, nil, "managed_runtime_enrollment_failed", err)
 		}
-		captureJobError(ctx, err, map[string]interface{}{
-			stepField:     StepPrepareRollout,
+		breadcrumbStep(ctx, StepPrepareRollout, "managed runtime target unavailable", map[string]interface{}{
 			stackIDField:  job.TargetID,
 			leaseIDField:  stringFromMap(job.Result, leaseIDField),
 			tenantIDField: managedRuntimeTenantID(job, kombSpec),

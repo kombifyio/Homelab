@@ -9,9 +9,9 @@
  *   `write("enabled", true)`).
  * - Installed: the switch and start with Windows, Kubi, the pill's buttons,
  *   dictation and microphone, assistant, screenshot with its quick actions,
- *   and the account: the device's sign-in as a label, speech consent while it
- *   can still be given, and the account's settings on the web as destination
- *   rows.
+ *   and the account: the device's sign-in as a label, the speech consent
+ *   (given and withdrawn here) and the account's settings on the web as
+ *   destination rows.
  * - A key without a label here (a function a newer program declares) is not
  *   drawn until a label names it; the same holds for an enum value it has
  *   not named, and for a row whose own value has no name.
@@ -116,7 +116,7 @@ function groupOf(key: string): CompanionGroupId | null {
     return "screenshot";
   if (key.startsWith("screenshot.quick.")) return "screenshot";
   if (key.startsWith("pill.")) return "pill";
-  if (key === "consent.speech") return "account";
+  if (key === "consent.cloudProcessing") return "account";
   return null;
 }
 
@@ -140,7 +140,7 @@ function labelOf(key: string, l: CompanionSettingsLabels): string | undefined {
       return l.rows.screenshotDestination;
     case "screenshot.folder":
       return l.rows.screenshotFolder;
-    case "consent.speech":
+    case "consent.cloudProcessing":
       return l.rows.consent;
   }
   if (key.startsWith("screenshot.quick."))
@@ -288,8 +288,6 @@ export function companionSettingsView(
       );
       if (action && !action.allowed) reason = pillReason(snapshot, l);
     }
-    // Given consent is withdrawn in the account, not here: nothing on this row to act on.
-    if (entry.key === "consent.speech" && entry.value === true) continue;
 
     const standing = conflicts.get(entry.key);
     const refusal =

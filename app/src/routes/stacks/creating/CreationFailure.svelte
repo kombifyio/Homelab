@@ -136,7 +136,30 @@
 
 {#if part === "help"}
 <div class="flex flex-col" data-testid="creation-failure">
-{#if humanSummary && !creation.modernFailureSentence}
+{#if creation.firstSetupSentence}
+  <p class="mb-4 text-sm text-foreground" data-testid="first-setup-refusal">
+    {creation.firstSetupSentence}
+  </p>
+{/if}
+{#each creation.dockerReceipts as receipt (receipt.key)}
+  <div class="mb-4 text-sm text-foreground" data-testid="docker-receipt">
+    <p>{receipt.sentence}</p>
+    {#if receipt.added.length > 0}
+      <!-- An engine brings many packages; the list must stay reachable by keyboard. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <ul
+        tabindex="0"
+        aria-label={receipt.sentence}
+        class="mt-1 max-h-48 list-disc overflow-y-auto ps-5 text-xs"
+      >
+        {#each receipt.added as entry (entry)}
+          <li><code class="break-all">{entry}</code></li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
+{/each}
+{#if humanSummary && !creation.modernFailureSentence && !creation.firstSetupSentence}
   <div
     class="bg-destructive/5 border border-destructive/20 rounded-xl p-4 mb-4"
     data-testid="creation-failure-summary"
@@ -220,7 +243,9 @@
 {/if}
 
 <!-- Intelligent troubleshooting from failed task -->
-{#if troubleshootingSteps.length > 0}
+{#if creation.firstSetupSentence}
+  <!-- The sentence above is the whole way on. -->
+{:else if troubleshootingSteps.length > 0}
   <div
     class="mb-4"
     data-testid="creation-troubleshooting"

@@ -3,7 +3,9 @@
 // talks to the kombify Wallet through kombifywallet.
 //
 // It checks on the wire what the real edge checks: the product's own service
-// token for the Wallet audience speaking for the owner the body names, the
+// token for the Wallet audience speaking for the owner the body names (verified
+// through servicecall's middleware, which accepts the Homelab Ed25519 caller
+// key and the legacy HS256 test secret), the
 // service's right on the item (or the partition's create relation), and it
 // opens a capture against the transport context the store builds itself and
 // seals every delivery with the same JWE transport (ECDH-ES+A256KW, A256GCM,
@@ -34,6 +36,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 	"github.com/kombifyio/homelab/internal/gocommon/walletservice"
@@ -52,6 +55,8 @@ const (
 	SharedSecret = "synthetic-shared-platform-secret-never-for-wallet-9876543210"
 	// RecipientGeneration is the generation the fake pins for the service key.
 	RecipientGeneration = "2"
+	// Ed25519KeyID is the key id of the fake Homelab Ed25519 caller key.
+	Ed25519KeyID = "homelab-walletfake-2026-12"
 
 	captureKeyID      = "wallet-capture-1"
 	captureGeneration = "7"
@@ -94,6 +99,12 @@ type Fake struct {
 	// recipientJWK is the private recipient JWK Homelab is configured with.
 	recipientJWK    string
 	recipientPublic walletservice.PublicJWK
+	// ed25519PrivateKey is the Homelab caller signing key (<kid>=<seed>) the
+	// Ed25519Env client boots with; ed25519PublicEntry is its receiver-side
+	// counterpart (<svc>:<kid>=<public key>) the fake verifies against.
+	ed25519PrivateKey  string
+	ed25519PublicEntry string
+	authHandler        http.Handler
 
 	mu        sync.Mutex
 	items     map[string]*Item
@@ -114,7 +125,30 @@ func New(t testing.TB) *Fake {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &Fake{t: t, capture: capture, recipientJWK: private, recipientPublic: public, items: map[string]*Item{}, canCreate: map[string]bool{}}
+	edPrivate, edPublicEntry, err := servicecall.GenerateSigningKey(kombifywallet.ServiceID, Ed25519KeyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerKeys, err := servicecall.ParseCallerPublicKeys(edPublicEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &Fake{
+		t: t, capture: capture, recipientJWK: private, recipientPublic: public,
+		ed25519PrivateKey: edPrivate, ed25519PublicEntry: edPublicEntry,
+		items: map[string]*Item{}, canCreate: map[string]bool{},
+	}
+	// The modern verifier: EdDSA tokens against the Homelab-bound caller key,
+	// HS256 tokens against the test ServiceSecret during transition. The
+	// audience is "kombify-wallet" (ServiceName "wallet", the walletservice
+	// target) and only Homelab may call.
+	f.authHandler = servicecall.RequireServiceAuth(servicecall.Config{
+		ServiceName:      "wallet",
+		Enabled:          true,
+		Secret:           ServiceSecret,
+		CallerPublicKeys: callerKeys,
+		AllowedCallers:   []string{kombifywallet.ServiceID},
+	})(http.HandlerFunc(f.serveAuthenticated))
 	f.server = httptest.NewServer(f)
 	t.Cleanup(f.server.Close)
 	return f
@@ -136,10 +170,34 @@ func (f *Fake) Env() map[string]string {
 	}
 }
 
+// Ed25519Env is Env with the HS256 service secret replaced by the fake's
+// Homelab Ed25519 caller key, for Boot on the Ed25519-only path.
+func (f *Fake) Ed25519Env() map[string]string {
+	env := f.Env()
+	delete(env, kombifywallet.EnvServiceSecret)
+	env[servicecall.EnvEd25519PrivateKey] = f.ed25519PrivateKey
+	return env
+}
+
+// Ed25519PublicKeyEntry is the receiver-side SERVICE_AUTH_ED25519_PUBLIC_KEYS
+// entry for the fake's Homelab caller key.
+func (f *Fake) Ed25519PublicKeyEntry() string { return f.ed25519PublicEntry }
+
 // Client is a kombifywallet.Client booted from Env, the way production boots it.
 func (f *Fake) Client() *kombifywallet.Client {
 	f.t.Helper()
-	env := f.Env()
+	return f.clientFromEnv(f.Env())
+}
+
+// Ed25519Client is Client booted from Ed25519Env: it signs EdDSA and holds no
+// HS256 service secret.
+func (f *Fake) Ed25519Client() *kombifywallet.Client {
+	f.t.Helper()
+	return f.clientFromEnv(f.Ed25519Env())
+}
+
+func (f *Fake) clientFromEnv(env map[string]string) *kombifywallet.Client {
+	f.t.Helper()
 	client, _, err := kombifywallet.Boot(config.ModeSaaS, func(name string) string { return env[name] })
 	if err != nil {
 		f.t.Fatalf("boot kombify wallet client: %v", err)
@@ -244,12 +302,59 @@ func (f *Fake) deny(w http.ResponseWriter, status int, reason string, extra map[
 	f.reply(w, status, body)
 }
 
-// ServeHTTP implements the edge.
+// ServeHTTP implements the edge. The servicecall middleware verifies the
+// token (EdDSA caller key or HS256 test secret, Wallet audience, Homelab
+// caller); its service_auth_* refusals are translated back into the Wallet
+// denial envelope so clients and tests keep reading one shape.
 func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	captured := &authCaptureWriter{header: make(http.Header), status: http.StatusOK}
+	f.authHandler.ServeHTTP(captured, r)
+	if (captured.status == http.StatusUnauthorized || captured.status == http.StatusForbidden) &&
+		bytes.Contains(captured.body.Bytes(), []byte(`"service_auth_`)) {
+		f.deny(w, http.StatusUnauthorized, "wallet_service_auth_required", nil)
+		return
+	}
+	for name, values := range captured.header {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
+	}
+	w.WriteHeader(captured.status)
+	_, _ = w.Write(captured.body.Bytes())
+}
+
+// authCaptureWriter buffers one response so ServeHTTP can translate the
+// middleware's refusal shape before anything reaches the wire.
+type authCaptureWriter struct {
+	header      http.Header
+	body        bytes.Buffer
+	status      int
+	wroteHeader bool
+}
+
+func (c *authCaptureWriter) Header() http.Header { return c.header }
+
+func (c *authCaptureWriter) WriteHeader(status int) {
+	if c.wroteHeader {
+		return
+	}
+	c.wroteHeader = true
+	c.status = status
+}
+
+func (c *authCaptureWriter) Write(payload []byte) (int, error) {
+	if !c.wroteHeader {
+		c.WriteHeader(http.StatusOK)
+	}
+	return c.body.Write(payload)
+}
+
+func (f *Fake) serveAuthenticated(w http.ResponseWriter, r *http.Request) {
 	payload, _ := io.ReadAll(r.Body)
 	route := strings.TrimPrefix(r.URL.Path, pathPrefix)
-	claims, err := servicecall.VerifyToken(r.Header.Get(servicecall.HeaderServiceAuth), ServiceSecret, "")
-	if r.Method != http.MethodPost || err != nil || claims.Svc != kombifywallet.ServiceID || claims.Aud != "kombify-wallet" || claims.Exp-claims.Iat > 60 {
+	caller := servicecall.FromContext(r.Context())
+	if r.Method != http.MethodPost || caller == nil || caller.Service != kombifywallet.ServiceID ||
+		caller.ExpiresAt.Sub(caller.IssuedAt) > 60*time.Second {
 		f.deny(w, http.StatusUnauthorized, "wallet_service_auth_required", nil)
 		return
 	}
@@ -260,7 +365,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(body, "owner")
-	if claims.OnBehalfOf == nil || claims.OnBehalfOf.Sub != owner {
+	if caller.OnBehalfOf == nil || caller.OnBehalfOf.Sub != owner {
 		f.deny(w, http.StatusForbidden, "wallet_service_owner_mismatch", nil)
 		return
 	}

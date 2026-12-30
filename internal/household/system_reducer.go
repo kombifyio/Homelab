@@ -30,6 +30,43 @@ type PendingProjection struct {
 	// the address the owner entered for it, empty when none.
 	Homelab      bool
 	ContactEmail string
+	// HomeLink is the owner's request for a new sign-in link at home
+	// (HomeLinkNew, or HomeLinkReset after a lost phone), empty without one
+	// (Cloud 000728). HomeLinkRequestedAt tells a repeated request apart from
+	// the one being served.
+	HomeLink, HomeLinkRequestedAt string
+	// MemberID is the Cloud member row of a homelab member, empty if unknown.
+	MemberID string
+	// AccountSubject is the kombify account a homelab member linked to their
+	// sign-in here, empty without one.
+	AccountSubject string
+}
+
+// account is the kombify account of the person, empty for a homelab member
+// without one.
+func (p PendingProjection) account() string {
+	if p.Homelab {
+		return p.AccountSubject
+	}
+	return p.Member.Subject
+}
+
+// The values of PendingProjection.HomeLink.
+const (
+	HomeLinkNew   = "new"
+	HomeLinkReset = "reset"
+)
+
+// passkeyResetRequest names one reset request, so that a retry of the same
+// request resets once and a later request resets again. Cloud asks for it under
+// the unchanged revision.
+func passkeyResetRequest(p PendingProjection) string {
+	request := p.HomeLinkRequestedAt
+	if request == "" {
+		request = fmt.Sprintf("revision %d", p.Revision)
+	}
+	sum := sha256.Sum256([]byte(p.OwnerSubject + "\n" + p.Member.Subject + "\n" + request))
+	return hex.EncodeToString(sum[:16])
 }
 
 // HomelabMemberSubjectPrefix marks Cloud's id of a homelab member.
@@ -71,10 +108,15 @@ func (r *SystemReducer) Pending(ctx context.Context) ([]PendingProjection, error
   FROM due WHERE p.owner_subject=due.owner_subject AND p.subject=due.subject RETURNING p.*
  ) SELECT p.space_id,p.owner_subject,p.subject,p.revision,p.desired_action,
   COALESCE(to_json(p.node_apps)::text,'null'),COALESCE(u.email,''),COALESCE(u.name,hm.j->>'display_name',''),COALESCE(s.name,''),p.last_attempt_at,
-  COALESCE(hm.j->>'contact_email','')
+  COALESCE(hm.j->>'contact_email',''),
+  COALESCE(to_jsonb(p)->>'home_link',''),COALESCE(to_jsonb(p)->>'home_link_requested_at',''),COALESCE(mr.id,''),COALESCE(mr.account,'')
   FROM claimed p LEFT JOIN users u ON u.auth_subject=p.subject LEFT JOIN spaces s ON s.id=p.space_id
   LEFT JOIN LATERAL (SELECT to_jsonb(m) AS j FROM space_members m WHERE m.space_id=p.space_id AND m.subject=p.subject
-   AND p.subject LIKE 'hlm\_%' ORDER BY m.id DESC LIMIT 1) hm ON true`)
+   AND p.subject LIKE 'hlm\_%' ORDER BY m.id DESC LIMIT 1) hm ON true
+  LEFT JOIN LATERAL (SELECT to_jsonb(m)->>'id' AS id,
+    CASE WHEN to_jsonb(m)->>'kind'='account' AND to_jsonb(m)->>'removed_at' IS NULL THEN m.subject END AS account FROM space_members m WHERE m.space_id=p.space_id
+   AND COALESCE(to_jsonb(m)->>'node_subject',m.subject)=p.subject AND p.subject LIKE 'hlm\_%'
+   ORDER BY (to_jsonb(m)->>'removed_at') IS NOT NULL,m.id DESC LIMIT 1) mr ON true`)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +125,8 @@ func (r *SystemReducer) Pending(ctx context.Context) ([]PendingProjection, error
 	for rows.Next() {
 		var p PendingProjection
 		var raw string
-		if err := rows.Scan(&p.SpaceID, &p.OwnerSubject, &p.Member.Subject, &p.Revision, &p.Action, &raw, &p.Member.Email, &p.Member.DisplayName, &p.HouseholdName, &p.AttemptedAt, &p.ContactEmail); err != nil {
+		if err := rows.Scan(&p.SpaceID, &p.OwnerSubject, &p.Member.Subject, &p.Revision, &p.Action, &raw, &p.Member.Email, &p.Member.DisplayName, &p.HouseholdName, &p.AttemptedAt, &p.ContactEmail,
+			&p.HomeLink, &p.HomeLinkRequestedAt, &p.MemberID, &p.AccountSubject); err != nil {
 			return nil, err
 		}
 		// A homelab member has no account row: the owner's entries name it.
@@ -93,6 +136,13 @@ func (r *SystemReducer) Pending(ctx context.Context) ([]PendingProjection, error
 			p.Member.Email = p.ContactEmail
 			if p.Member.Email == "" {
 				p.Member.Email = p.Member.Subject + "@" + homelabMemberEmailDomain
+			}
+		}
+		// Asking for a link is the owner's approval to replace an expired one.
+		if p.HomeLink != "" && p.Action == ActionAdd {
+			p.ApproveExpiredReissue = true
+			if p.HomeLink == HomeLinkReset {
+				p.PasskeyReset = passkeyResetRequest(p)
 			}
 		}
 		if raw != "null" {
@@ -122,9 +172,19 @@ func (r *SystemReducer) Acknowledge(ctx context.Context, p PendingProjection, st
 	if mail != "" && mail != ActivationMailSent && mail != ActivationMailNotSent {
 		return false, errors.New("invalid household activation mail outcome")
 	}
-	result, err := r.database.ExecContext(ctx, `UPDATE household_node_projections p SET status=$4,activation_mail=NULLIF($6,'')
-  WHERE owner_subject=$1 AND subject=$2 AND revision=$3 AND last_attempt_at=$5 AND NOT EXISTS(SELECT 1 FROM household_lifecycle_outbox e
-   WHERE e.owner_subject=p.owner_subject AND e.subject=p.subject AND e.revision>p.revision)`, p.OwnerSubject, p.Member.Subject, p.Revision, status, p.AttemptedAt, mail)
+	// A request made after this claim keeps the row pending for the next pass.
+	// The second statement also ends the served request (the column exists then).
+	const set = `UPDATE household_node_projections p SET status=$4,activation_mail=NULLIF($6,'')`
+	const served = `,home_link=NULL`
+	const current = `
+  WHERE owner_subject=$1 AND subject=$2 AND revision=$3 AND last_attempt_at=$5
+   AND (to_jsonb(p)->>'home_link_requested_at') IS NOT DISTINCT FROM NULLIF($7,'') AND NOT EXISTS(SELECT 1 FROM household_lifecycle_outbox e
+   WHERE e.owner_subject=p.owner_subject AND e.subject=p.subject AND e.revision>p.revision)`
+	query := set + current
+	if p.HomeLink != "" {
+		query = set + served + current
+	}
+	result, err := r.database.ExecContext(ctx, query, p.OwnerSubject, p.Member.Subject, p.Revision, status, p.AttemptedAt, mail, p.HomeLinkRequestedAt)
 	if err != nil {
 		return false, err
 	}
@@ -140,10 +200,11 @@ func (r *SystemReducer) deferAttempt(ctx context.Context, p PendingProjection, i
 	if inventoryMissing {
 		delay = 300
 	}
-	_, err := r.database.ExecContext(ctx, `UPDATE household_node_projections
+	_, err := r.database.ExecContext(ctx, `UPDATE household_node_projections p
   SET next_attempt_at=now()+($5 * interval '1 second')
-  WHERE owner_subject=$1 AND subject=$2 AND revision=$3 AND last_attempt_at=$4 AND status='pending'`,
-		p.OwnerSubject, p.Member.Subject, p.Revision, p.AttemptedAt, delay)
+  WHERE owner_subject=$1 AND subject=$2 AND revision=$3 AND last_attempt_at=$4 AND status='pending'
+   AND (to_jsonb(p)->>'home_link_requested_at') IS NOT DISTINCT FROM NULLIF($6,'')`,
+		p.OwnerSubject, p.Member.Subject, p.Revision, p.AttemptedAt, delay, p.HomeLinkRequestedAt)
 	return err
 }
 

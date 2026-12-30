@@ -22,11 +22,12 @@ import (
 // enableGuardDurableOperations switches the typed command path to the
 // journaled, bound and acknowledged protocol.
 // It shares the state directory that holds the Guard's host identity.
-func enableGuardDurableOperations(root *os.Root, client *httpguard.Client, reconciler httpguard.Reconciler, log *slog.Logger) {
+func enableGuardDurableOperations(root *os.Root, client *httpguard.Client, reconciler stackKitReconciler, log *slog.Logger) {
 	client.EnableDurableOperations(httpguard.DurableOptions{
 		CustodyRoot: root,
 		Journal:     journal.Options{},
 		Reconciler:  reconciler,
+		ObserveRun:  reconciler.observeRun,
 		ObserveProcess: func(ctx context.Context, record func(httpguard.ProcessRecord)) context.Context {
 			return agentpkg.WithProcessObserver(ctx, func(p agentpkg.ProcessRef) {
 				record(httpguard.ProcessRecord{PID: p.PID, PGID: p.PGID, StartTicks: p.StartTicks})
@@ -58,12 +59,16 @@ const recoveryResumeRetry = 15 * time.Second
 // application by the Guard's own attempt to take it back, APPLY is checked with the pinned CLI's verify, the steps of a
 // setup are sent again by the next setup (reconcileSetup), an application
 // connector with its verify, a home graph sync by idempotent re-issue, and the household identity mutations with the
-// household list. Every other mutating action has no safe oracle and is
-// escalated to an operator.
+// household list, and a start, stop or restart by what the service it names does
+// now. Every other mutating action has no safe oracle and is escalated to an
+// operator.
 type stackKitReconciler struct {
 	executor  currentStackKitCommandExecutor
 	household householdObserver
 	backups   *interruptedBackups
+	// observeRun looks at the one service, container or unit a start, stop or
+	// restart names.
+	observeRun func(context.Context, httpguard.RunTarget) (httpguard.ServiceRun, error)
 }
 
 func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
@@ -73,12 +78,9 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_UPDATE_APPS.String():
 		return r.reconcileHousehold(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_SYNC.String():
-		// A lost acknowledgement is safe to repeat: the Guard re-issue re-sends
-		// the stored command, which carries the old graph document. That is
-		// harmless because the sync is idempotent and the result is bound to
-		// the sent revision and restore items: a stale answer completes only
-		// that revision and removes only the sent restore items, so a newer
-		// revision or restore stays pending and the next run sends it.
+		// A lost acknowledgement can reissue the original document. The
+		// node checks the installation and revision before writes. A later
+		// binding cannot consume this result or its waiting actions.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_graph_sync_reissue_idempotent"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE.String():
@@ -96,6 +98,11 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		// StackKits keeps an open change on record: the same step goes on with it,
 		// and one that is done answers so.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_reach_change_goes_on"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE.String():
+		// The receipt in the inventory says what an interrupted preparation did.
+		// Nothing is sent again: the next one needs an approval of the state
+		// measured then.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "container_runtime_measured_again"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE.String():
 		// A restore begins again from the start on the same server, and refuses a
@@ -110,6 +117,18 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		// Closing an operation that is closed changes nothing, so it may be asked
 		// for again.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "restore_abandonment_repeats"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TAILOR.String():
+		// StackKits reads the application before it writes: what an interrupted
+		// setup has set is current for the next one, which the owner asks for.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "application_tailoring_repeats"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWN_APPLICATION.String():
+		// A read changed nothing, and StackKits removes what is left of an
+		// interrupted trial before the next one or the next change of an own
+		// application. Every other step stays open like any change without an oracle.
+		if stackkitcommand.OwnApplicationStepKeepsNothing(strings.TrimPrefix(request.Hint.OwnApplicationOperation, "own-application.")) {
+			return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "own_application_trial_or_read_repeats"}
+		}
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "no_reconciliation_oracle_for_action"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN.String():
 		return r.backups.reconcile(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE.String():
@@ -126,6 +145,13 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE.String():
 		return r.backups.reconcileSetup(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_START.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION.String():
+		return httpguard.ReconcileServiceRun(ctx, request, r.observeRun)
 	}
 
 	// Only a fresh signed observation can settle a connector operation.

@@ -168,6 +168,11 @@ func canonicalOwnerTenantID(subject string) string {
 // so org_* becomes usr:<subject>. Any other tenant stays as it is. Hosted
 // sessions only: a tenant signed by the Gateway is never rewritten here.
 func personTenantID(tenantID, subject string) string {
+	// A demo home has a fixed tenant, even when its ID starts with org_.
+	// Only the explicitly configured pair qualifies for that projection.
+	if demoguard.IsDemoTenant(tenantID) && demoguard.IsDemoUser(subject) {
+		return strings.TrimSpace(tenantID)
+	}
 	if administrationOrganization.MatchString(strings.TrimSpace(tenantID)) && strings.TrimSpace(subject) != "" {
 		return canonicalOwnerTenantID(subject)
 	}

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
@@ -141,7 +142,7 @@ func (e RILLifecycleEffects) ProjectServiceIntent(ctx context.Context, execution
 // the managed path builds (RetainedApplicationBinding), with the action and
 // the release pin of the exact release the command addresses, which must
 // admit application control.
-func (e RILLifecycleEffects) ApplicationControlBinding(ctx context.Context, tenantID, stackID, serverID, containerID, action string, release stackkitrelease.Release) (string, *ApplicationLifecycleBinding, error) {
+func (e RILLifecycleEffects) ApplicationControlBinding(ctx context.Context, tenantID, ownerID, stackID, serverID, containerID, action string, release stackkitrelease.Release) (string, *ApplicationLifecycleBinding, error) {
 	if e.cfg.Services == nil {
 		return "", nil, fmt.Errorf("application aggregate authority is unavailable")
 	}
@@ -169,8 +170,8 @@ func (e RILLifecycleEffects) ApplicationControlBinding(ctx context.Context, tena
 	if head.Service == nil || head.Service.StackID != stackID || head.Service.ServerID != serverID || ApplicationContainerIdentity(head.Service) != containerID {
 		return "", nil, fmt.Errorf("application source identity changed")
 	}
-	if head.Service.MutationLock.Locked() {
-		return "", nil, fmt.Errorf("application is locked")
+	if err = applicationControlAdmitted(head.Service, tenantID, ownerID, action); err != nil {
+		return "", nil, err
 	}
 	pin, err := applicationAdoptionPin(func() (*stackkitrelease.Release, error) { return &release, nil })
 	if err != nil {
@@ -187,8 +188,11 @@ func (e RILLifecycleEffects) ApplicationControlBinding(ctx context.Context, tena
 func RetainedApplicationBinding(head *controlplane.ServiceEventResult) *ApplicationLifecycleBinding {
 	jobID, _ := head.Service.Metadata["application_adoption_job_id"].(string)
 	return &ApplicationLifecycleBinding{ContainerID: ApplicationContainerIdentity(head.Service), ServerID: head.Service.ServerID,
-		ExpectedServiceRevision: head.Revision, ExpectedIntentRevision: ApplicationIntentRevision(head.Service),
-		ExpectedManagementState: head.Service.ManagementState, ExpectedDesiredState: head.Service.DesiredState, ExpectedAdoptionJobID: jobID}
+		ExpectedServiceRevision: head.Revision, ExpectedMaterialRevision: controlplane.ServiceMaterialRevision(head),
+		ExpectedIntentRevision:  ApplicationIntentRevision(head.Service),
+		ExpectedManagementState: head.Service.ManagementState, ExpectedDesiredState: head.Service.DesiredState,
+		ExpectedAdoptionJobID: jobID, ExpectedAdoptionGrant: ApplicationAdoptionGrant(head.Service),
+		ExpectedPlanDigest: ApplicationPlanDigest(head.Service), ExpectedConsentDigest: ApplicationConsentDigest(head.Service)}
 }
 
 // ApplicationLifecycleCommand builds the typed command of one prepared
@@ -217,4 +221,20 @@ func (e RILLifecycleEffects) ProjectApplicationControl(ctx context.Context, exec
 func StackKitBackupRunEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) error {
 	_, err := stackKitBackupEvidence(command, result)
 	return err
+}
+
+// ErrApplicationConsentMissing reports an adopted application control action
+// whose household owner consent is absent or no longer grants the action.
+var ErrApplicationConsentMissing = errors.New("the household owner has not approved this action for the application")
+
+// applicationControlAdmitted keeps an adopted application to its lock and to
+// what its household owner approved.
+func applicationControlAdmitted(service *controlplane.ServiceRuntime, tenantID, ownerID, action string) error {
+	if service.MutationLock.Locked() {
+		return fmt.Errorf("application is locked")
+	}
+	if !ApplicationConsentAllows(service, tenantID, ownerID, action) {
+		return fmt.Errorf("%w: %s", ErrApplicationConsentMissing, action)
+	}
+	return nil
 }

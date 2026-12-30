@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>Home Node einrichten</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>Home Node einrichten …</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>Übersicht zu Home Node</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>Ein Home Node führt Homelab in einem isolierten Ubuntu-Linux-Knoten unter WSL2 aus, mit eigenem Guard und nativer Docker Engine (Docker Desktop wird nicht verwendet). Unter Windows ändert sich außer dem Aktivieren und Nutzen von WSL2 nichts.</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>Der Home Node läuft weiter, solange dieser PC eingeschaltet ist und du bei Windows angemeldet bist. Ein Desktop-PC ist kein 24/7-Host: Dieses Homelab und seine Apps pausieren, wenn der PC im Energiesparmodus oder ausgeschaltet ist. Wechsle auf einen dedizierten Server, wenn es dauerhaft online bleiben muss.</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>Das Kopplungs-Token stammt aus Homelab (Gerät hinzufügen). Es wird einmalig verwendet und nicht gespeichert.</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>Homelab koppelt diesen Knoten mit dem hier angemeldeten Konto; es muss kein Token kopiert werden.</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>Server</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>URL des Homelab-Servers, bei dem sich dieser Home Node registriert.</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>Kopplungs-Token</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>Einmaliges Kopplungs-Token aus Homelab (Gerät hinzufügen).</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>Ubuntu-Stammdateisystem</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>Pfad zum Archiv des Ubuntu-WSL-Stammdateisystems.</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>Prüfen</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>Prüft ohne Änderungen, ob dieser PC die Voraussetzungen für einen Home Node erfüllt.</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>Einrichten</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>Richtet den Home Node auf diesem PC ein.</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>Schließen</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>Abbrechen</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>Schließt dieses Fenster oder bricht die laufende Einrichtung ab.</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>Status des Home Node</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>Aktueller Status der Prüfung oder Einrichtung des Home Node.</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>Bereit, diesen PC als Home Node zu prüfen oder einzurichten.</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>Dieser PC wird geprüft …</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>Home Node wird eingerichtet …</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>Plan geprüft; es wurde nichts geändert.</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Home Node ist bereit.</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>Starte Windows neu, um WSL2 fertig zu aktivieren.</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>Dieser PC kann noch kein Home Node sein.</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>Einrichtung angehalten.</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>Abgebrochen.</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>Einrichtungsausgabe</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>Zeigt Prüfergebnisse, Einrichtungsschritte und Fehlermeldungen des Home Node.</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>Ein Kopplungs-Token ist erforderlich. Kopiere es aus Homelab (Gerät hinzufügen).</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>Einrichtung vor der Kopplung angehalten: {0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>Füge ein Kopplungs-Token aus Homelab (Gerät hinzufügen) ein und wähle erneut „Einrichten“.</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>Abgebrochen.</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>Gib eine gültige Homelab-Server-URL ein (HTTPS oder HTTP auf localhost).</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>Gib einen absoluten Pfad zur Datei des Ubuntu-Stammdateisystems ein.</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>Das Zustandsverzeichnis des Clients muss ein absoluter Pfad sein.</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>Eine der Home-Node-Einstellungen ist ungültig. Prüfe Server-URL und Dateipfad und versuche es erneut.</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>Windows hat den Zugriff beim Vorbereiten des Home Node verweigert. Prüfe die Dateiberechtigungen und versuche es erneut.</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>Eine für den Home Node benötigte Datei oder ein Ordner konnte nicht gelesen oder geschrieben werden. Prüfe den freien Speicherplatz und die Dateipfade und versuche es erneut.</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>Windows konnte ein erforderliches Einrichtungswerkzeug (wie WSL) nicht starten. Prüfe, ob WSL verfügbar ist, und versuche es erneut.</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>Die Home-Node-Einrichtung wurde wegen eines unerwarteten Fehlers angehalten. Versuche es erneut oder starte den Client neu.</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>Dieser PC kann noch kein Home Node sein: {0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>Windows muss neu gestartet werden, um WSL2 fertig zu aktivieren. Starte den Client nach dem Neustart erneut.</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>Plan geprüft; es wurde nichts geändert.</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Home Node ist bereit. Er läuft weiter, solange dieser PC eingeschaltet ist und du bei Windows angemeldet bist.</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>Einrichtung angehalten bei „{0}“: {1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>einem unbekannten Schritt</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>geplant</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>gestartet</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>erfolgreich</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>fehlgeschlagen</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>WSL2 aktivieren (Windows fragt einmalig nach der Berechtigung)</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>Isolierten Ubuntu-Knoten erstellen</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>systemd im Knoten einschalten</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>Knoten neu starten</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>systemd prüfen</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>Prüfen, dass der Knoten Windows nicht erreichen kann</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>Docker Engine installieren und Guard koppeln</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>Knoten prüfen</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>Knoten weiterlaufen lassen, solange du angemeldet bist</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>Home Node läuft nur unter Windows.</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>Für WSL2 ist mindestens Windows 10 21H2 oder Windows 11 erforderlich.</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>Mindestens 20 GB freier Speicherplatz sind erforderlich.</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>Das Ubuntu-Stammdateisystem fehlt in dieser Installation; repariere den Client oder installiere ihn neu.</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>Ein Schritt ist fehlgeschlagen; die Details oben nennen ihn.</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>Ein Kopplungs-Token ist erforderlich. Kopiere es aus Homelab (Gerät hinzufügen).</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>Der Home Node ist eingerichtet und gekoppelt und läuft, solange dieses Fenster geöffnet ist. Die Anmeldeaufgabe, die ihn auch ohne dieses Fenster am Laufen hält, konnte jedoch nicht erstellt werden; wähle erneut „Einrichten“, um es noch einmal zu versuchen.</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>systemd konnte im Knoten nicht aktiviert werden.</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>Der Knoten konnte nicht von Windows isoliert werden (Interop und Laufwerkseinbindungen bleiben aktiv).</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>Der Knoten kann Windows noch erreichen (ein Laufwerk ist eingebunden oder Interop ist aktiv), daher wurde die Einrichtung angehalten.</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>Dieses Fenster ist jetzt bei einem anderen Konto angemeldet. Schließe diesen Dialog und öffne ihn erneut.</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>Dieses Gerät ist nicht mehr bei diesem Konto angemeldet.</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>Dieses Gerät hat keinen Geräteschlüssel mehr.</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>Die Homelab-Anmeldung in diesem Fenster ist abgelaufen. Melde dich erneut an und richte den Home Node dann ein.</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>Der Geräteschlüsselspeicher ist ausgelastet. Versuche es in einer Minute erneut.</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>Homelab konnte das Kopplungs-Token gerade nicht erstellen. Versuche es in einer Minute erneut.</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>Dieses Konto ist kein aktives Mitglied seines Homelabs.</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>Dieses Gerät ist bei einem anderen Konto angemeldet als dieses Fenster.</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>Die Anmeldung dieses Geräts ist nicht mehr gültig. Melde dich in diesem Fenster erneut an.</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>Homelab konnte dieses Gerät nicht bestätigen.</value></data>
+</root>

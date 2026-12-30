@@ -111,6 +111,23 @@ func IsStackKitAuthorityNode(stackKit, nodeRef string) bool {
 	return err == nil && (len(nodes) == 1 || nodes[0].NodeRef == strings.TrimSpace(nodeRef))
 }
 
+// isOnlyKitNode reports whether nodeRef is the node of a one-node kit.
+func isOnlyKitNode(nodeRef string) bool { return isKitNode(nodeRef, true) }
+
+// isNodeBesideOthers reports whether nodeRef is a node of a multi-node kit.
+func isNodeBesideOthers(nodeRef string) bool { return isKitNode(nodeRef, false) }
+
+func isKitNode(nodeRef string, only bool) bool {
+	for _, nodes := range localExecutionBindings {
+		for _, node := range nodes {
+			if node.NodeRef == nodeRef && (len(nodes) == 1) == only {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PrimaryStackKitNodeRef is the node the managed rollout agent owns.
 func PrimaryStackKitNodeRef(stackKit string) string {
 	binding, err := localExecutionBindingFor(stackKit)

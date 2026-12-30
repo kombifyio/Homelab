@@ -107,7 +107,7 @@ func RunTerminalReap(ctx context.Context, instance, recordDir string, log *slog.
 	if _, err := records.read(instance); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	engine, err := newMobyTerminalEngine()
+	engine, err := newMobyTerminalEngine(ctx)
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func ServeTerminalConnection(ctx context.Context, conn net.Conn, opts Options, i
 	if err != nil {
 		return err
 	}
-	engine, err := newMobyTerminalEngine()
+	engine, err := newMobyTerminalEngine(ctx)
 	if err != nil {
 		return err
 	}

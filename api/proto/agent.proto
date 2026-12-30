@@ -345,14 +345,8 @@ enum StackKitOperation {
   STACKKIT_OPERATION_APPLICATION_STACK_RESTORE_ORIGINAL = 81;
   // application.stack.release-original: remove the stopped original.
   STACKKIT_OPERATION_APPLICATION_STACK_RELEASE_ORIGINAL = 82;
-  // Loxone import (catalog operation application.home-graph.loxone-import):
-  // read the Miniserver structure file read-only with the Miniserver
-  // credential kept on the node and merge its rooms and controls into the
-  // home graph carried in home_graph_document. Runs on the node of the home
-  // graph sync (binds the same connector setup through
-  // application_operation_id and application_connector_request_json, action
-  // ensure); writes nothing, so a lost ACK is safe to repeat.
-  STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT = 83;
+  reserved 83;
+  reserved "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT";
   // One own-application lifecycle operation (StackKits own-application.*,
   // agent capability stackkit.own-application-lifecycle.v1), named by
   // own_application_operation: status, logs, review, update.review,
@@ -361,6 +355,13 @@ enum StackKitOperation {
   // (executions of a reviewed dry run under the own-application.lifecycle
   // capability in advanced_capability, with application_operation_id and
   // own_application_review_digest). Raw own-application result in data.output.
+  // create.review and create (agent capability
+  // stackkit.own-application-create.v1) take the desired document instead of
+  // a capability: the review reads, create needs its review digest, the
+  // resolved images and Owner approval. trial (agent capability
+  // stackkit.own-application-trial.v1) takes the document alone: the node
+  // starts it once in isolation for up to 12 minutes, reports what happened and
+  // removes everything again, so it needs no approval, digest or capability.
   STACKKIT_OPERATION_OWN_APPLICATION = 84;
   // own-application.backup: `stackkit backup run --operation-id <id> --json`,
   // a node snapshot holding every own application volume.
@@ -466,6 +467,26 @@ enum StackKitOperation {
   // home's setup as it is afterwards, also when the change failed. Owner
   // approval required.
   STACKKIT_OPERATION_HOME_REACH_CHANGE = 109;
+  // Guard host operation (agent capability stackkit.host-runtime-prepare.v1,
+  // split Guard only): installs, enables and starts the container engine and
+  // its Compose plugin, exactly the changes host_runtime_prepare names and only
+  // while the server still is in the state it names. The Guard measures again
+  // before the first change and refuses any difference with nothing changed.
+  // It takes no package, path, address or command. Owner approval required.
+  STACKKIT_OPERATION_HOST_RUNTIME_PREPARE = 110;
+  // Household setup of one application (agent capability
+  // stackkit.application-tailoring.v1): name and language of the home, its
+  // folders and the like, in the application workload_ref names. The node takes
+  // the values from its own applied plan and the owner account of the
+  // application from its own custody; neither crosses this contract. The
+  // answer stackkit.setup-tailoring/v1 names settings and what became of them,
+  // never a value. A setting a person changed stays as it is.
+  // TAILOR_PREVIEW (`stackkit setup tailor <workload> --dry-run --json`,
+  // catalog operation application.tailor.preview) reads and writes nothing.
+  STACKKIT_OPERATION_APPLICATION_TAILOR_PREVIEW = 112;
+  // TAILOR (`... --owner-approve --json`, application.tailor) sets what the
+  // preview named. Owner approval required. A repeated one sets nothing twice.
+  STACKKIT_OPERATION_APPLICATION_TAILOR = 113;
 }
 
 enum StackKitDriftMode {
@@ -916,7 +937,7 @@ message StackKitCommand {
   // values only; the Guard writes it to a workspace file and passes its digest.
   bytes agent_link_request = 80;
   // APPLICATION_HOME_GRAPH_SYNC only: the exact
-  // stackkit.home-graph-sync-request/v1 JSON (at most 512 KiB): the
+  // stackkit.home-graph-sync-request/v2 JSON (at most 512 KiB): the
   // kombify.home_graph.v1 graph and the bounded restore list. Public home
   // structure only; no credential. The Guard writes it to a private
   // workspace file.
@@ -948,10 +969,8 @@ message StackKitCommand {
   // APPLICATION_STACK_* only: the own application name the adopted container
   // becomes (own-<name>).
   string own_application_name = 91;
-  // APPLICATION_HOME_GRAPH_LOXONE_IMPORT only: the exact kombify.home_graph.v1
-  // document (at most 480 KiB) the import merges into. Public home structure
-  // only; no credential. The Agent writes it to a private workspace file.
-  bytes home_graph_document = 92;
+  reserved 92;
+  reserved "home_graph_document";
   // OWN_APPLICATION only: the catalog operation (own-application.<step>), the
   // review digest its dry run returned (executions), the reviewed action of
   // own-application.review (start, stop, restart, rollback), the version tag
@@ -965,7 +984,7 @@ message StackKitCommand {
   string own_application_resolved_image = 97;
   bool own_application_allow_major = 98;
   string own_application_checkpoint = 99;
-  // APPLICATION_HOME_GRAPH_ADOPT only: stackkit.home-graph-adoption-request/v1.
+  // APPLICATION_HOME_GRAPH_ADOPT only: stackkit.home-graph-adoption-request/v2.
   bytes home_graph_adoption_request = 100;
   // APPLICATION_STACK_PLAN and APPLICATION_STACK only: optional user overrides
   // matching the reviewed plan (--http-port, --no-outbound, --memory-mib, --cpus,
@@ -1037,6 +1056,39 @@ message StackKitCommand {
   string restore_operation_id = 126;
   // HOME_REACH_CHANGE only: check, away, home or abort.
   string home_reach = 127;
+  // HOUSEHOLD_INVITE or HOUSEHOLD_PROJECT add only: separate approval to
+  // retire and replace the prior expired enrollment.
+  bool household_approve_expired_reissue = 128;
+  // HOUSEHOLD_PROJECT add only: the member lost their phone. Names the
+  // request, so a retried command resets once. Empty: no reset.
+  string household_passkey_reset = 129;
+  // HOST_RUNTIME_PREPARE only.
+  HostRuntimePrepare host_runtime_prepare = 130;
+  // OWN_APPLICATION create.review, create and trial only: the desired
+  // homelab.own-application/v1, v2, v3 or v5 document, without any secret. The
+  // Guard writes it to a private 0600 file for the command and removes it.
+  bytes own_application_document_json = 131;
+  // OWN_APPLICATION create of a project only: JSON object of every service
+  // name and the digest reference its review resolved.
+  bytes own_application_resolved_images_json = 132;
+  // APPLICATION_RELEASE only: exact node adoption operation ID to release
+  // (--adoption-id). Required so a stale release can never detach a later
+  // re-adoption of the same container.
+  string application_adoption_id = 133;
+  // OWN_APPLICATION update.review and update of a homelab.own-application/v5
+  // application only: the service whose image the tag update replaces.
+  string own_application_service = 134;
+}
+
+// HostRuntimePrepare is the approved preparation of the container runtime.
+message HostRuntimePrepare {
+  // Digest of the measured state the owner saw (homelab.container-runtime/v1).
+  string observed_digest = 1;
+  // Closed set in this order: install_engine, install_compose, enable_engine,
+  // start_engine.
+  repeated string changes = 2;
+  // Digest of the approval document; recorded in the receipt.
+  string approval_digest = 3;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.

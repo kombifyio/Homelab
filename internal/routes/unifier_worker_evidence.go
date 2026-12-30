@@ -72,6 +72,7 @@ func unifierWorkerFromRecordAt(record controlplane.Worker, now time.Time) kscore
 	}
 	worker.Capabilities.Volumes = storageVolumesFromHost(host)
 	worker.Capabilities.StorageCapacity = storageCapacityFromHost(host)
+	worker.ObservedOS = observedOSFromHost(host)
 	if record.LastSeenAt != nil && now.Sub(record.LastSeenAt.UTC()) <= unifierUsageFreshness {
 		worker.Usage, worker.UsageObserved = workerUsageFromHost(host, worker.Capabilities)
 	}
@@ -84,8 +85,21 @@ func unifierWorkerFromRecordAt(record controlplane.Worker, now time.Time) kscore
 	return worker
 }
 
-// storageVolumesFromHost reads the Guard's data volumes back out of the stored
-// host map. Sanitize drops anything that is not a customer data filesystem.
+// observedOSFromHost reads the Guard's os-release fact back out of the stored
+// host map. The os and os_version labels beside it are no substitute.
+func observedOSFromHost(host map[string]any) *kscore.ObservedOS {
+	row, _ := host[workerInventoryObservedOSKey].(map[string]any)
+	clean := httpguard.SanitizeHostObservedOS(&httpguard.HostObservedOS{
+		Family:       stringFromAny(row["family"]),
+		Distribution: stringFromAny(row["distribution"]),
+		Version:      stringFromAny(row["version"]),
+	})
+	if clean == nil {
+		return nil
+	}
+	return &kscore.ObservedOS{Family: clean.Family, Distribution: clean.Distribution, Version: clean.Version}
+}
+
 func storageCapacityFromHost(host map[string]any) *kscore.StorageCapacityFact {
 	if host == nil {
 		return nil
@@ -125,6 +139,8 @@ func storageCapacityFromHost(host map[string]any) *kscore.StorageCapacityFact {
 	}
 }
 
+// storageVolumesFromHost reads the Guard's data volumes back out of the stored
+// host map. Sanitize drops anything that is not a customer data filesystem.
 func storageVolumesFromHost(host map[string]any) []kscore.StorageVolume {
 	if host == nil {
 		return nil
@@ -195,20 +211,20 @@ func applyHardwareFacts(capabilities *kscore.WorkerCapabilities, hardware *httpg
 
 // workerUsageFromHost turns the Guard's last host report into absolute usage:
 // each reported percentage times the node's capacity, rounded up so a reading
-// never overstates the free room. A figure the Guard did not report stays 0,
-// and a report with no usable figure at all is no observation.
+// never overstates the free room. A figure the Guard did not report stays 0.
+// Only a report with all three figures is an observation; a measured zero counts.
 func workerUsageFromHost(host map[string]any, capacity kscore.WorkerCapabilities) (kscore.WorkerUsage, bool) {
 	sample, ok := controlplane.HostMetricSample(host)
 	if !ok {
 		return kscore.WorkerUsage{}, false
 	}
 	var usage kscore.WorkerUsage
-	observed := false
+	observed := true
 	absolute := func(percent *float64, total int) int {
 		if percent == nil || total <= 0 {
+			observed = false
 			return 0
 		}
-		observed = true
 		return int(math.Ceil(*percent / 100 * float64(total)))
 	}
 	usage.CPU = absolute(sample.CPU, capacity.CPU)
@@ -358,15 +374,38 @@ func workerAvailabilityFrom(server controlplane.ServerRuntime, report availabili
 	return result
 }
 
-// unifierWorkers maps the owner's registry records, enriched from the tenant's
+// workers maps the owner's registry records, enriched from the tenant's
 // canonical servers. records must already be filtered to the owner.
-func (api *UnifierAPI) unifierWorkers(ctx context.Context, tenantID string, records []controlplane.Worker, now time.Time) []kscore.Worker {
-	evidence := api.serverEvidence(ctx, tenantID, now)
+func (e unifierServerEvidence) workers(records []controlplane.Worker) []kscore.Worker {
 	workers := make([]kscore.Worker, 0, len(records))
 	for _, record := range records {
-		worker := unifierWorkerFromRecordAt(record, now)
-		evidence.apply(&worker, record)
+		worker := unifierWorkerFromRecordAt(record, e.now)
+		e.apply(&worker, record)
 		workers = append(workers, worker)
 	}
 	return workers
+}
+
+// An enrolled server may still be waiting for its first home. Only use
+// new-home app choices if both sides of the binding agree. This does not
+// authorize assignment, adoption, or installation.
+func (e unifierServerEvidence) unassignedTarget(tenantID, ownerID, target string, records []controlplane.Worker) bool {
+	server, found := e.byID[target]
+	if !found || target == "" || server.ID != target || server.LeaseID != "" ||
+		e.byWorker[server.WorkerID].ID != target || stringFromAnyMap(server.Metadata, "server_node_role") == "substrate" {
+		return false
+	}
+	for _, worker := range records {
+		if worker.ID != server.WorkerID {
+			continue
+		}
+		if worker.StackID != "" || worker.Type == "substrate" || worker.LastSeenAt == nil ||
+			e.now.Sub(worker.LastSeenAt.UTC()) > wizardRecommendationInventoryTTL ||
+			validateWorkerRuntimeAssignment(server, worker, tenantID, ownerID, "") != nil {
+			return false
+		}
+		id, err := assignmentServerID(worker)
+		return err == nil && id == target && !serverCapabilitiesFromWorker(worker).holdsOwnHome()
+	}
+	return false
 }

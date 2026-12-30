@@ -6,6 +6,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 // joinedAppSignInTarget resolves the homelab's Authority for a deploy on
@@ -29,20 +30,32 @@ func (o *Orchestrator) joinedAppSignInTarget(ctx context.Context, tenant, owner,
 	if stack == nil || stack.HomelabID == "" || stack.OwnerSubjectID != owner {
 		return nil, nil
 	}
+	spec, _ := stack.Config["stack_spec_v2"].(map[string]any)
+	kit, _ := spec["kit"].(map[string]any)
+	local := kit["slug"] == specv2.KitSlugBasement && specv2.IsLocalOnlyDomain(specv2.StackDomainBase(spec))
 	homelab, err := homelabs.GetHomelabByOwner(ctx, tenant, owner)
-	if errors.Is(err, controlplane.ErrNotFound) {
+	if errors.Is(err, controlplane.ErrNotFound) && !local {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if homelab == nil || homelab.ID != stack.HomelabID {
+		if local {
+			return nil, controlplane.ErrNotFound
+		}
+		return nil, nil
+	}
 	pointer := homelab.IdentityAuthority
-	if homelab.ID != stack.HomelabID || pointer == nil || pointer.StackID == "" || pointer.Departed || pointer.StackID == stackID {
+	if pointer == nil || pointer.StackID == "" || pointer.StackID == stackID || (pointer.Departed && !local) {
 		return nil, nil
 	}
 	authorityStack, authorityServer := pointer.StackID, pointer.ServerID
 	return &jobs.JoinedAppSignInTarget{
-		AuthorityStackID: authorityStack,
+		AuthorityStackID:   authorityStack,
+		AuthorityOrigin:    pointer.Origin.Name,
+		AuthorityLocalOnly: pointer.Origin.Source == controlplane.HomelabIdentityOriginLocalOnly,
+		AuthorityDeparted:  pointer.Departed,
 		AuthorityNode: func(ctx context.Context) (jobs.HomelabIdentityJoinNode, error) {
 			return o.identityJoinNode(ctx, tenant, owner, authorityStack, authorityServer)
 		},

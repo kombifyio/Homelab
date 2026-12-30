@@ -46,6 +46,7 @@ var providerControlRuntimeFunctions = []string{
 	"provider_control_list_stale_capacity_recovery_candidates(text,text,integer)",
 	"provider_control_list_never_enrolled_runtime_candidates(text,text,integer,integer)",
 	"provider_control_list_managed_lease_renewal_candidates(text,text,integer,integer)",
+	"managed_runtime_support_replacement_fleet()",
 	"provider_control_runtime_authority()",
 }
 
@@ -75,29 +76,13 @@ func prepareProviderAndIssuerRuntime(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	migrationConfig, err := db.MigrationConfigFromEnv()
-	if err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap migration database: %w", err)
-	}
-	if migrationConfig.Backend != db.StoreBackendPostgres {
-		return fmt.Errorf("provider-control runtime bootstrap migration database: %s is required", db.EnvDatabaseURL)
-	}
-	runtimeConfig, err := providerControlRuntimeDatabaseConfigFromEnv()
+	migrationConfig, err := providerControlMigrationDatabaseConfig()
 	if err != nil {
 		return err
 	}
-	runtimePGXConfig, err := pgx.ParseConfig(runtimeConfig.DSN)
+	runtimeConfig, runtimePGXConfig, err := providerControlRuntimeLoginConfig()
 	if err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap parse runtime DSN: %w", err)
-	}
-	if runtimePGXConfig.User != providerControlRuntimeRoleName {
-		return fmt.Errorf(
-			"provider-control runtime bootstrap: runtime DSN user must be %q",
-			providerControlRuntimeRoleName,
-		)
-	}
-	if runtimePGXConfig.Password == "" {
-		return fmt.Errorf("provider-control runtime bootstrap: runtime DSN must contain a non-empty secret")
+		return err
 	}
 
 	migrationDatabase, err := db.Open(migrationConfig)
@@ -111,63 +96,132 @@ func prepareProviderAndIssuerRuntime(ctx context.Context) error {
 	if err := db.VerifyExpectedDatabaseIdentity(ctx, migrationDatabase.DB); err != nil {
 		return fmt.Errorf("provider-control runtime bootstrap verify expected database identity: %w", err)
 	}
-	var retainedIssuerID, retainedKeyID string
-	if !installationIssuerGenesisAuthorized() {
-		retainedIssuerID, retainedKeyID, err = verifyRetainedIssuerBeforePreparation(ctx, migrationDatabase, issuerConfig)
-		if err != nil {
-			return err
-		}
+	retainedIssuerID, retainedKeyID, err := retainedIssuerUnlessGenesis(ctx, migrationDatabase, issuerConfig)
+	if err != nil {
+		return err
 	}
-	previousMode, modePresent := os.LookupEnv(db.EnvDatabaseMigrationMode)
-	_ = os.Setenv(db.EnvDatabaseMigrationMode, "apply")
-	defer func() {
-		if modePresent {
-			_ = os.Setenv(db.EnvDatabaseMigrationMode, previousMode)
-		} else {
-			_ = os.Unsetenv(db.EnvDatabaseMigrationMode)
-		}
-	}()
+	restoreMigrationMode := forceDatabaseMigrationApply()
+	defer restoreMigrationMode()
 	if err := migrationDatabase.Migrate(ctx); err != nil {
 		return fmt.Errorf("provider-control runtime bootstrap migrate: %w", err)
 	}
 	if err := prepareApplicationPrincipal(ctx, migrationDatabase, issuerConfig); err != nil {
 		return err
 	}
-	if err := ensureProviderControlRuntimeLogin(
-		ctx,
-		migrationDatabase.DB,
-		providerControlRuntimeRoleName,
-		runtimePGXConfig.Password,
-	); err != nil {
-		return err
-	}
-	if err := installProviderControlRuntimeGrants(
-		ctx,
-		migrationDatabase.DB,
-		providerControlRuntimeRoleName,
-	); err != nil {
+	if err = installProviderControlRuntimeAuthority(ctx, migrationDatabase.DB, runtimePGXConfig.Password); err != nil {
 		return err
 	}
 
-	runtimeDatabase, err := db.Open(runtimeConfig)
+	runtimeDatabase, err := openVerifiedProviderControlRuntime(ctx, runtimeConfig, migrationDatabase.DB)
 	if err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap verify runtime login: %w", err)
-	}
-	defer func() { _ = runtimeDatabase.Close() }()
-	if err := verifyProviderControlRuntimeRolePosture(
-		ctx,
-		runtimeDatabase.DB,
-		migrationDatabase.DB,
-	); err != nil {
 		return err
 	}
+	defer func() { _ = runtimeDatabase.Close() }()
 	issuerID, keyID, err := prepareAdvancedIssuerFromConfigWithIdentity(ctx, migrationDatabase, issuerConfig)
 	if err != nil {
 		return err
 	}
-	if retainedIssuerID != "" && (keyID != retainedKeyID || (issuerID != retainedIssuerID && issuerID != forwardIssuerLabel(retainedIssuerID))) {
+	if !preparedIssuerKeepsIdentity(retainedIssuerID, retainedKeyID, issuerID, keyID) {
 		return errors.New("prepared issuer identity differs from the qualified retained identity")
 	}
+	return writeProviderPreparationReceipt(issuerConfig, issuerID, keyID)
+}
+
+func providerControlMigrationDatabaseConfig() (db.Config, error) {
+	config, err := db.MigrationConfigFromEnv()
+	if err != nil {
+		return db.Config{}, fmt.Errorf("provider-control runtime bootstrap migration database: %w", err)
+	}
+	if config.Backend != db.StoreBackendPostgres {
+		return db.Config{}, fmt.Errorf("provider-control runtime bootstrap migration database: %s is required", db.EnvDatabaseURL)
+	}
+	return config, nil
+}
+
+// providerControlRuntimeLoginConfig admits only a runtime DSN that names the one
+// canonical login and carries its secret.
+func providerControlRuntimeLoginConfig() (db.Config, *pgx.ConnConfig, error) {
+	runtimeConfig, err := providerControlRuntimeDatabaseConfigFromEnv()
+	if err != nil {
+		return db.Config{}, nil, err
+	}
+	runtimePGXConfig, err := pgx.ParseConfig(runtimeConfig.DSN)
+	if err != nil {
+		return db.Config{}, nil, fmt.Errorf("provider-control runtime bootstrap parse runtime DSN: %w", err)
+	}
+	if runtimePGXConfig.User != providerControlRuntimeRoleName {
+		return db.Config{}, nil, fmt.Errorf(
+			"provider-control runtime bootstrap: runtime DSN user must be %q",
+			providerControlRuntimeRoleName,
+		)
+	}
+	if runtimePGXConfig.Password == "" {
+		return db.Config{}, nil, fmt.Errorf("provider-control runtime bootstrap: runtime DSN must contain a non-empty secret")
+	}
+	return runtimeConfig, runtimePGXConfig, nil
+}
+
+func retainedIssuerUnlessGenesis(
+	ctx context.Context,
+	authority *db.DB,
+	issuerConfig advancedIssuerBootstrapConfig,
+) (issuerID string, keyID string, err error) {
+	if installationIssuerGenesisAuthorized() {
+		return "", "", nil
+	}
+	return verifyRetainedIssuerBeforePreparation(ctx, authority, issuerConfig)
+}
+
+// forceDatabaseMigrationApply sets the migration mode to apply and returns the
+// function that puts the previous environment back.
+func forceDatabaseMigrationApply() (restore func()) {
+	previousMode, modePresent := os.LookupEnv(db.EnvDatabaseMigrationMode)
+	_ = os.Setenv(db.EnvDatabaseMigrationMode, "apply")
+	return func() {
+		if modePresent {
+			_ = os.Setenv(db.EnvDatabaseMigrationMode, previousMode)
+		} else {
+			_ = os.Unsetenv(db.EnvDatabaseMigrationMode)
+		}
+	}
+}
+
+func installProviderControlRuntimeAuthority(ctx context.Context, database *sql.DB, password string) error {
+	if err := ensureProviderControlRuntimeLogin(
+		ctx,
+		database,
+		providerControlRuntimeRoleName,
+		password,
+	); err != nil {
+		return err
+	}
+	return installProviderControlRuntimeGrants(
+		ctx,
+		database,
+		providerControlRuntimeRoleName,
+	)
+}
+
+// openVerifiedProviderControlRuntime returns the runtime login's own database
+// only after it passes the startup posture gate.
+func openVerifiedProviderControlRuntime(ctx context.Context, config db.Config, migrationDatabase *sql.DB) (*db.DB, error) {
+	runtimeDatabase, err := db.Open(config)
+	if err != nil {
+		return nil, fmt.Errorf("provider-control runtime bootstrap verify runtime login: %w", err)
+	}
+	if err := verifyProviderControlRuntimeRolePosture(ctx, runtimeDatabase.DB, migrationDatabase); err != nil {
+		_ = runtimeDatabase.Close()
+		return nil, err
+	}
+	return runtimeDatabase, nil
+}
+
+func preparedIssuerKeepsIdentity(retainedIssuerID, retainedKeyID, issuerID, keyID string) bool {
+	return retainedIssuerID == "" ||
+		(keyID == retainedKeyID && (issuerID == retainedIssuerID || issuerID == forwardIssuerLabel(retainedIssuerID)))
+}
+
+func writeProviderPreparationReceipt(issuerConfig advancedIssuerBootstrapConfig, issuerID, keyID string) error {
 	issuerURL, _ := url.Parse(issuerConfig.issuerDSN)
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema": "homelab.credential-preparation/v1", "operation": "prepare", "status": "acknowledged", "source_sha": buildRevision,
 		"provider_role": providerControlRuntimeRoleName, "provider_privileges_verified": true, "application_role": issuerConfig.appRole,
@@ -184,6 +238,22 @@ func ensureProviderControlRuntimeLogin(
 	if database == nil || strings.TrimSpace(roleName) == "" || password == "" {
 		return fmt.Errorf("provider-control runtime bootstrap: database, role, and secret are required")
 	}
+	forbidden, err := providerControlLoginHasForbiddenAuthority(ctx, database, roleName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return createProviderControlRuntimeLogin(ctx, database, roleName, password)
+	}
+	if err != nil {
+		return fmt.Errorf("provider-control runtime bootstrap inspect login: %w", err)
+	}
+	if forbidden {
+		return fmt.Errorf("%w: existing %q login has forbidden attributes or memberships", errProviderControlRuntimeRoleUnsafe, roleName)
+	}
+	return nil
+}
+
+// providerControlLoginHasForbiddenAuthority returns sql.ErrNoRows when the
+// login does not exist yet.
+func providerControlLoginHasForbiddenAuthority(ctx context.Context, database *sql.DB, roleName string) (bool, error) {
 	var (
 		canLogin, superuser, inherit, createRole, createDatabase, replication, bypassRLS bool
 		membership                                                                       bool
@@ -215,31 +285,29 @@ func ensureProviderControlRuntimeLogin(
 		&bypassRLS,
 		&membership,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
-		verifier, verifierErr := postgresSCRAMVerifier(password)
-		if verifierErr != nil {
-			return fmt.Errorf("provider-control runtime bootstrap derive login verifier: %w", verifierErr)
-		}
-		var statement string
-		if err := database.QueryRowContext(ctx, `
+	if err != nil {
+		return false, err
+	}
+	return !canLogin || superuser || inherit || createRole || createDatabase || replication || bypassRLS || membership, nil
+}
+
+func createProviderControlRuntimeLogin(ctx context.Context, database *sql.DB, roleName, password string) error {
+	verifier, verifierErr := postgresSCRAMVerifier(password)
+	if verifierErr != nil {
+		return fmt.Errorf("provider-control runtime bootstrap derive login verifier: %w", verifierErr)
+	}
+	var statement string
+	if err := database.QueryRowContext(ctx, `
 			SELECT pg_catalog.format(
 				'CREATE ROLE %I LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS NOREPLICATION',
 				$1::text,
 				$2::text
 			)
 		`, roleName, verifier).Scan(&statement); err != nil {
-			return fmt.Errorf("provider-control runtime bootstrap prepare login: %w", err)
-		}
-		if _, err := database.ExecContext(ctx, statement); err != nil {
-			return fmt.Errorf("provider-control runtime bootstrap create login: %w", err)
-		}
-		return nil
+		return fmt.Errorf("provider-control runtime bootstrap prepare login: %w", err)
 	}
-	if err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap inspect login: %w", err)
-	}
-	if !canLogin || superuser || inherit || createRole || createDatabase || replication || bypassRLS || membership {
-		return fmt.Errorf("%w: existing %q login has forbidden attributes or memberships", errProviderControlRuntimeRoleUnsafe, roleName)
+	if _, err := database.ExecContext(ctx, statement); err != nil {
+		return fmt.Errorf("provider-control runtime bootstrap create login: %w", err)
 	}
 	return nil
 }
@@ -292,15 +360,9 @@ func installProviderControlRuntimeGrants(ctx context.Context, database *sql.DB, 
 	if database == nil || roleName != providerControlRuntimeRoleName {
 		return fmt.Errorf("provider-control runtime bootstrap: exact canonical role is required")
 	}
-	var databaseName, schemaName, migrationRole string
-	if err := database.QueryRowContext(ctx, `
-		SELECT current_database(), current_schema(), current_user
-	`).Scan(&databaseName, &schemaName, &migrationRole); err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap load migration identity: %w", err)
-	}
-	if databaseName == "" || schemaName == "" || migrationRole == "" || migrationRole == roleName ||
-		schemaName == "information_schema" || strings.HasPrefix(schemaName, "pg_") {
-		return fmt.Errorf("provider-control runtime bootstrap: unsafe database, schema, or role identity")
+	databaseName, schemaName, err := providerControlGrantTarget(ctx, database, roleName)
+	if err != nil {
+		return err
 	}
 
 	tx, err := database.BeginTx(ctx, nil)
@@ -316,13 +378,41 @@ func installProviderControlRuntimeGrants(ctx context.Context, database *sql.DB, 
 	if statementErr != nil {
 		return statementErr
 	}
-	quotedRole := pgx.Identifier{roleName}.Sanitize()
-	quotedSchema := pgx.Identifier{schemaName}.Sanitize()
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("provider-control runtime bootstrap reconcile base grants: %w", err)
 		}
 	}
+	if err := grantProviderControlRuntimeObjectsTx(ctx, tx, schemaName, roleName); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("provider-control runtime bootstrap commit grants: %w", err)
+	}
+	return nil
+}
+
+// providerControlGrantTarget names the database and schema to grant in, and
+// refuses an unsafe database, schema or migration identity.
+func providerControlGrantTarget(ctx context.Context, database *sql.DB, roleName string) (string, string, error) {
+	var databaseName, schemaName, migrationRole string
+	if err := database.QueryRowContext(ctx, `
+		SELECT current_database(), current_schema(), current_user
+	`).Scan(&databaseName, &schemaName, &migrationRole); err != nil {
+		return "", "", fmt.Errorf("provider-control runtime bootstrap load migration identity: %w", err)
+	}
+	if databaseName == "" || schemaName == "" || migrationRole == "" || migrationRole == roleName ||
+		schemaName == "information_schema" || strings.HasPrefix(schemaName, "pg_") {
+		return "", "", fmt.Errorf("provider-control runtime bootstrap: unsafe database, schema, or role identity")
+	}
+	return databaseName, schemaName, nil
+}
+
+// grantProviderControlRuntimeObjectsTx installs the exact table, sequence and
+// function grants, in that order.
+func grantProviderControlRuntimeObjectsTx(ctx context.Context, tx *sql.Tx, schemaName, roleName string) error {
+	quotedRole := pgx.Identifier{roleName}.Sanitize()
+	quotedSchema := pgx.Identifier{schemaName}.Sanitize()
 	for _, grant := range providerControlRuntimeTableGrants {
 		statement := "GRANT " + grant.Privileges + " ON TABLE " +
 			pgx.Identifier{schemaName, grant.Table}.Sanitize() + " TO " + quotedRole
@@ -342,9 +432,6 @@ func installProviderControlRuntimeGrants(ctx context.Context, database *sql.DB, 
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("provider-control runtime bootstrap grant function %s: %w", function, err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("provider-control runtime bootstrap commit grants: %w", err)
 	}
 	return nil
 }

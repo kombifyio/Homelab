@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>إعداد Home Node</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>إعداد Home Node…</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>نظرة عامة على Home Node</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>يشغّل Home Node نظام Homelab داخل عقدة Ubuntu Linux معزولة على WSL2، مع Guard خاص بها وDocker Engine أصلي (لا يُستخدم Docker Desktop). لا يتغيّر أي شيء في Windows سوى تفعيل WSL2 واستخدامه.</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>يستمر Home Node في العمل ما دام هذا الحاسوب قيد التشغيل وما دمت مسجّلًا الدخول إلى Windows. الحاسوب المكتبي ليس خادمًا يعمل على مدار الساعة: يتوقف هذا Homelab وتطبيقاته مؤقتًا عند دخول الحاسوب في وضع السكون أو إيقاف تشغيله. انتقل إلى خادم مخصّص عندما يلزم بقاؤه متصلًا باستمرار.</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>يأتي رمز الاقتران من Homelab (إضافة جهاز). يُستخدم مرة واحدة فقط ولا يُحفظ.</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>يُقرِن Homelab هذه العقدة بالحساب المسجّل دخوله هنا؛ لا يوجد رمز لنسخه.</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>الخادم</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>عنوان URL لخادم Homelab الذي تسجّل فيه هذه العقدة.</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>رمز الاقتران</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>رمز اقتران للاستخدام مرة واحدة منسوخ من Homelab (إضافة جهاز).</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>نظام ملفات Ubuntu الجذري</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>مسار أرشيف نظام ملفات Ubuntu الجذري الخاص بـ WSL.</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>فحص</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>يفحص ما إذا كان هذا الحاسوب يستوفي متطلبات Home Node دون إجراء أي تغييرات.</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>إعداد</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>يُعِدّ Home Node على هذا الحاسوب.</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>إغلاق</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>إلغاء</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>يغلق مربع الحوار هذا أو يلغي الإعداد الجاري.</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>حالة Home Node</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>الحالة الحالية لفحص Home Node أو إعداده.</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>جاهز لفحص هذا الحاسوب أو إعداده كـ Home Node.</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>جارٍ فحص هذا الحاسوب…</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>جارٍ إعداد Home Node…</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>تم فحص الخطة؛ لم يتغير أي شيء.</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Home Node جاهز.</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>أعد تشغيل Windows لإكمال تفعيل WSL2.</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>لا يمكن لهذا الحاسوب أن يكون Home Node بعد.</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>توقّف الإعداد.</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>تم الإلغاء.</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>مخرجات الإعداد</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>يعرض نتائج فحص Home Node وخطوات التجهيز ورسائل الخطأ.</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>يلزم وجود رمز اقتران. انسخه من Homelab (إضافة جهاز).</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>توقّف الإعداد قبل الاقتران: {0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>الصق رمز اقتران من Homelab (إضافة جهاز) ثم اختر «إعداد» مجددًا.</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>تم الإلغاء.</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>أدخل عنوان URL صالحًا لخادم Homelab (بروتوكول HTTPS، أو HTTP على localhost).</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>أدخل مسارًا مطلقًا إلى ملف نظام ملفات Ubuntu الجذري.</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>يجب أن يكون دليل حالة العميل مسارًا مطلقًا.</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>أحد إعدادات Home Node غير صالح. تحقّق من عنوان URL للخادم ومسار الملف ثم حاول مجددًا.</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>رفض Windows الوصول أثناء تجهيز Home Node. تحقّق من أذونات الملفات وحاول مجددًا.</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>تعذّرت قراءة ملف أو مجلد مطلوب لـ Home Node أو الكتابة إليه. تحقّق من المساحة المتوفرة على القرص ومسارات الملفات ثم حاول مجددًا.</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>تعذّر على Windows تشغيل أداة إعداد مطلوبة (مثل WSL). تحقّق من توفر WSL وحاول مجددًا.</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>توقّف إعداد Home Node بسبب خطأ غير متوقع. حاول مجددًا أو أعد تشغيل العميل.</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>لا يمكن لهذا الحاسوب أن يكون Home Node بعد: {0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>يجب إعادة تشغيل Windows لإكمال تفعيل WSL2. افتح العميل مجددًا بعد إعادة التشغيل.</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>تم فحص الخطة؛ لم يتغير أي شيء.</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Home Node جاهز. سيستمر في العمل ما دام هذا الحاسوب قيد التشغيل وما دمت مسجّلًا الدخول إلى Windows.</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>توقّف الإعداد عند «{0}»: {1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>خطوة غير معروفة</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>مخطَّط</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>بدأ</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>نجح</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>فشل</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>تفعيل WSL2 (يطلب Windows الإذن مرة واحدة)</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>إنشاء عقدة Ubuntu المعزولة</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>تشغيل systemd داخل العقدة</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>إعادة تشغيل العقدة</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>فحص systemd</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>التحقق من أن العقدة لا تستطيع الوصول إلى Windows</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>تثبيت Docker Engine وإقران Guard</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>فحص العقدة</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>إبقاء العقدة قيد التشغيل ما دمت مسجّلًا الدخول</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>يعمل Home Node على Windows فقط.</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>يلزم وجود Windows 10 21H2 أو Windows 11 لتشغيل WSL2.</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>يلزم توفير 20 GB على الأقل من المساحة الفارغة على القرص.</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>نظام ملفات Ubuntu الجذري مفقود من هذا التثبيت؛ أصلِح العميل أو أعد تثبيته.</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>فشلت إحدى الخطوات؛ توضّح التفاصيل أعلاه اسمها.</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>يلزم وجود رمز اقتران. انسخه من Homelab (إضافة جهاز).</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>تم إعداد Home Node وإقرانه ويعمل ما دامت هذه النافذة مفتوحة، لكن تعذّر إنشاء مهمة تسجيل الدخول التي تُبقيه قيد التشغيل دون النافذة؛ اختر «إعداد» مجددًا لإعادة المحاولة.</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>تعذّر تفعيل systemd داخل العقدة.</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>تعذّر عزل العقدة عن Windows (لا يزال التشغيل البيني وتحميل الأقراص مفعّلَين).</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>لا تزال العقدة قادرة على الوصول إلى Windows (يوجد قرص محمّل أو التشغيل البيني مفعّل)، لذلك توقّف الإعداد.</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>هذه النافذة مسجّلة الدخول الآن بحساب آخر. أغلق مربع الحوار هذا وأعد فتحه.</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>لم يعد هذا الجهاز مسجّل الدخول إلى هذا الحساب.</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>لم يعد لدى هذا الجهاز مفتاح جهاز.</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>انتهت جلسة تسجيل الدخول إلى Homelab في هذه النافذة. سجّل الدخول مجددًا ثم أعِد إعداد Home Node.</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>مخزن مفاتيح الجهاز مشغول. حاول مجددًا بعد دقيقة.</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>تعذّر على Homelab إنشاء رمز الاقتران الآن. حاول مجددًا بعد دقيقة.</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>هذا الحساب ليس عضوًا نشطًا في homelab الخاص به.</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>هذا الجهاز مسجّل الدخول بحساب مختلف عن حساب هذه النافذة.</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>لم يعد تسجيل دخول هذا الجهاز صالحًا. سجّل الدخول مجددًا في هذه النافذة.</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>تعذّر على Homelab تأكيد هذا الجهاز.</value></data>
+</root>

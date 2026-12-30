@@ -46,7 +46,7 @@ type WizardApplianceParams struct {
 
 func wizardRequestsNewHAOS(request wizardRunRequest) bool {
 	s := request.Intent.UseCaseSettings["smart-home"]
-	return s["operating-form"] == "haos" && s["instance-origin"] != "existing"
+	return s["operating-form"] == "haos" && s["instance-origin"] == "new"
 }
 
 // WizardGuestProvisioner resumes the canonical customer-substrate operation.

@@ -119,7 +119,7 @@ func (s *PostgresCustodyStore) Upsert(ctx context.Context, credentials Credentia
 				node_backup_target_ref = NULL,
 				node_custody_attestation_ref = NULL,
 				node_binding_recorded_at = NULL,
-				wipe_after = NULL,
+				wipe_after = NULL, `+ClearCopyRelease+`,
 				token_revoked_at = NULL,
 				wiped_at = NULL,
 				updated_at = now()
@@ -127,7 +127,7 @@ func (s *PostgresCustodyStore) Upsert(ctx context.Context, credentials Credentia
 				OR stack_backup_stores.wipe_after > now() + interval '5 minutes'
 			RETURNING tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at, node_ref
+				custody_attestation_evidence, attested_at, node_ref, generation
 		`, credentials.TenantID, credentials.StackID, credentials.NodeRef, credentials.Bucket, credentials.Endpoint,
 			credentials.TokenID, credentials.AccessKeyID, secretEncrypted, passwordEncrypted), &stored)
 	})
@@ -218,7 +218,7 @@ func (s *PostgresCustodyStore) loadRow(ctx context.Context, tenantID, stackID, n
 		err := scanCustodyRow(tx.QueryRowContext(ctx, `
 			SELECT tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at, node_ref
+				custody_attestation_evidence, attested_at, node_ref, generation
 			FROM stack_backup_stores
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL AND (wipe_after IS NULL OR wipe_after > now() + interval '5 minutes')
 		`, tenantID, stackID, nodeRef), &stored)
@@ -245,7 +245,7 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 		if err := scanCustodyRow(tx.QueryRowContext(ctx, `
 			SELECT tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at, node_ref
+				custody_attestation_evidence, attested_at, node_ref, generation
 			FROM stack_backup_stores
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
 			FOR UPDATE
@@ -266,7 +266,7 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
 			RETURNING tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at, node_ref
+				custody_attestation_evidence, attested_at, node_ref, generation
 		`, tenantID, stackID, nodeRef, string(verified.AttestationEvidence), verified.ObservedAt.UTC()), &stored)
 	})
 	if err != nil {
@@ -281,6 +281,7 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 type custodyRow struct {
 	TenantID, StackID, Bucket, Endpoint, TokenID, AccessKeyID string
 	NodeRef                                                   string
+	Generation                                                int
 	SecretAccessKeyEncrypted, RepositoryPasswordEncrypted     string
 	UpdatedAt                                                 time.Time
 	AttestationEvidence                                       sql.NullString
@@ -294,7 +295,7 @@ func scanCustodyRow(row rowScanner, destination *custodyRow) error {
 		&destination.Endpoint, &destination.TokenID, &destination.AccessKeyID,
 		&destination.SecretAccessKeyEncrypted, &destination.RepositoryPasswordEncrypted,
 		&destination.UpdatedAt, &destination.AttestationEvidence, &destination.AttestedAt,
-		&destination.NodeRef)
+		&destination.NodeRef, &destination.Generation)
 }
 
 func (s *PostgresCustodyStore) decryptRow(row custodyRow) (Credentials, error) {

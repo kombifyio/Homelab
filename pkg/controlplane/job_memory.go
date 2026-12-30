@@ -13,7 +13,7 @@ import (
 func (s *MemoryStore) UpsertJob(_ context.Context, req UpsertJobRequest) (*Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if jobWriteBypassesExecutionClaim(req.State) {
+	if jobWriteBypassesExecutionClaim(req.State) || !validConsentProjection(req) {
 		return nil, ErrConflict
 	}
 
@@ -47,6 +47,9 @@ func (s *MemoryStore) UpsertJob(_ context.Context, req UpsertJobRequest) (*Job, 
 		}
 		if _, admitted := existing.Result[RestoreActivationAdmissionResultKey]; admitted {
 			return nil, ErrConflict // Admitted restores use the fenced snapshot path.
+		}
+		if consentDecisionRecorded(existing.Result) {
+			return nil, ErrConflict
 		}
 		job.CreatedAt = existing.CreatedAt
 		job.StartedAt = cloneTime(existing.StartedAt)
@@ -82,6 +85,13 @@ func (s *MemoryStore) createJob(_ context.Context, req UpsertJobRequest, service
 	}
 	if _, exists := s.jobs[strings.TrimSpace(req.ID)]; exists {
 		return nil, ErrConflict
+	}
+	if digest := firstSetupApprovalDigest(req.Payload); digest != "" {
+		for _, existing := range s.jobs {
+			if existing.TenantID == req.TenantID && existing.StackID == req.StackID && firstSetupApprovalDigest(existing.Payload) == digest {
+				return nil, ErrFirstSetupApprovalTaken
+			}
+		}
 	}
 	job := memoryJobFromUpsertRequest(req, s.now())
 	s.jobs[job.ID] = job
@@ -119,6 +129,11 @@ func (s *MemoryStore) SyncJobSnapshot(_ context.Context, syncReq SyncJobSnapshot
 	if !memoryJobSnapshotTransitionAllowed(job, syncReq) {
 		return nil, ErrConflict
 	}
+	_, wasWithdrawn := job.Result[ApplicationConsentWithdrawnResultKey]
+	_, withdrawing := req.Result[ApplicationConsentWithdrawnResultKey]
+	if wasWithdrawn || !validConsentProjection(req) || (withdrawing && ConsentExecutionRecorded(job.Result)) {
+		return nil, ErrConflict
+	}
 	if !restoreDenialMatchesExecution(syncReq) {
 		return nil, ErrConflict
 	}
@@ -130,6 +145,7 @@ func (s *MemoryStore) SyncJobSnapshot(_ context.Context, syncReq SyncJobSnapshot
 		return nil, err
 	}
 
+	retainConsentEvidence(job.Result, result)
 	job.State = firstNonEmpty(req.State, jobStatePending)
 	job.Type = strings.TrimSpace(req.Type)
 	job.Priority = req.Priority
@@ -156,6 +172,9 @@ func (s *MemoryStore) SyncJobSnapshot(_ context.Context, syncReq SyncJobSnapshot
 		s.renewJobExecutionLeaseLocked(job.ID, job.UpdatedAt)
 	default:
 		s.releaseJobExecutionLeaseLocked(job.ID)
+	}
+	if syncReq.ReleaseStack {
+		s.releaseInterruptedStackLocked(job.TenantID, job.StackID, job.ID)
 	}
 	return cloneJob(job), nil
 }
@@ -610,6 +629,20 @@ func (s *MemoryStore) ListJobsByStack(_ context.Context, tenantID, stackID strin
 	return limitJobs(out, limit), nil
 }
 
+// FirstSetupApprovalJobs mirrors the Postgres query.
+func (s *MemoryStore) FirstSetupApprovalJobs(_ context.Context, tenantID, stackID, digest string) ([]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var out []string
+	for _, job := range s.jobs {
+		if job.TenantID == tenantID && job.StackID == stackID && firstSetupApprovalDigest(job.Payload) == digest {
+			out = append(out, job.ID)
+		}
+	}
+	return out, nil
+}
+
 // finishedLinkRenewal mirrors the Postgres ListJobsByStack and ListJobsByTenant filter: a finished
 // Modern link renewal is not stack history.
 func finishedLinkRenewal(job Job) bool {
@@ -693,13 +726,22 @@ func (s *MemoryStore) SetJobPayload(_ context.Context, tenantID, jobID string, p
 }
 
 func (s *MemoryStore) StartJob(_ context.Context, tenantID, jobID string, at time.Time) (*Job, error) {
+	return s.startJob(tenantID, jobID, at, nil)
+}
+
+func (s *MemoryStore) StartKnownJob(_ context.Context, tenantID, jobID string, at time.Time, known *time.Time) (*Job, error) {
+	return s.startJob(tenantID, jobID, at, func(last *time.Time) bool { return sameOptionalTime(last, known) })
+}
+
+func (s *MemoryStore) startJob(tenantID, jobID string, at time.Time, knows func(*time.Time) bool) (*Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job, ok := s.jobs[jobID]
 	if !ok || job.TenantID != tenantID {
 		return nil, ErrNotFound
 	}
-	if job.State != jobStatePending {
+	_, withdrawn := job.Result[ApplicationConsentWithdrawnResultKey]
+	if job.State != jobStatePending || withdrawn || (knows != nil && !knows(job.StartedAt)) {
 		return nil, ErrConflict
 	}
 	targets, err := jobExecutionTargets(job)

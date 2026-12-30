@@ -5,14 +5,24 @@
   import UseCasePlacement from "#lib/components/hub/UseCasePlacement.svelte";
   import ConfigurationFlow from "#lib/components/hub/ConfigurationFlow.svelte";
   import { tr } from "#lib/i18n.svelte.js";
-  import { BUILDER_GOALS, managedSetupGoals } from "#lib/wizard/builder-goals.js";
+  import {
+    BUILDER_GOALS,
+    managedSetupGoals,
+  } from "#lib/wizard/builder-goals.js";
   import {
     BUILDER_PLACEMENTS,
     readBuilderPlan,
     setupGoalsConfig,
     builderWizardConfig,
   } from "#lib/wizard/builder-handoff.js";
-  import { loadWizardDraft, saveWizardDraft } from "#lib/wizard/draft-storage.js";
+  import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import {
+    draftReadFailure,
+    type DraftReadFailure,
+    loadWizardDraft,
+    saveWizardDraft,
+  } from "#lib/wizard/draft-storage.js";
   import {
     creationUseCaseHandoffKey,
     creationUseCaseWizardConfig,
@@ -22,6 +32,19 @@
 
   const builderParameter = untrack(() =>
     page.url.searchParams.get("builder-plan"),
+  );
+  const blueprintHandoffParam = untrack(() =>
+    page.url.searchParams.get("blueprint-handoff"),
+  );
+  const blueprintHandoffSession =
+    blueprintHandoffParam &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      blueprintHandoffParam,
+    )
+      ? blueprintHandoffParam
+      : null;
+  const blueprintHandoffName = untrack(
+    () => page.url.searchParams.get("blueprint-name")?.trim() || "",
   );
   const mixedHandoff = untrack(() =>
     [
@@ -52,13 +75,28 @@
       : null,
   );
   let builderStarted = $state(false);
-  onMount(() => {
+  let builderReading = $state(
+    untrack(() => Boolean(builderChoices && builderSession)),
+  );
+  let builderReadError = $state<DraftReadFailure | null>(null);
+  function restoreBuilderDraft() {
     if (!builderChoices || !builderSession) return;
     const session = builderSession;
-    void loadWizardDraft(`stack-builder-${session}`).then((draft) => {
-      if (draft && builderSession === session) builderStarted = true;
-    });
-  });
+    builderReading = true;
+    builderReadError = null;
+    void loadWizardDraft(`stack-builder-${session}`).then(
+      (draft) => {
+        if (builderSession !== session) return;
+        builderStarted = draft !== null;
+        builderReading = false;
+      },
+      (cause) => {
+        if (builderSession === session)
+          builderReadError = draftReadFailure(cause, restoreBuilderDraft);
+      },
+    );
+  }
+  onMount(restoreBuilderDraft);
   const selectedBuilderChoices = $derived(
     builderChoices?.filter((choice) => choice.included) ?? [],
   );
@@ -124,7 +162,14 @@
   <title>{tr("wizard.title")}</title>
 </svelte:head>
 
-{#if builderParameter !== null && !builderChoices}
+{#if builderReadError}
+  <ErrorCallout
+    message={tr(builderReadError.message)}
+    onRetry={builderReadError.retry}
+  />
+{:else if builderReading}
+  <LoadingNote label={tr("common.loading")} />
+{:else if builderParameter !== null && !builderChoices}
   <section class="mx-auto max-w-6xl p-6" role="alert">
     <p>{tr("builderHandoff.invalid")}</p>
     <a href="/stacks/new">{tr("builderHandoff.startEmpty")}</a>
@@ -199,8 +244,24 @@
       </ul>
     </aside>
   {/if}
+  {#if blueprintHandoffSession && blueprintHandoffName}
+    <aside
+      class="mx-auto max-w-6xl rounded-lg border border-border bg-card px-4 py-3 text-sm"
+      data-testid="blueprint-handoff-banner"
+    >
+      <strong>
+        {tr("wizard.blueprint.gallery.handoffBanner", {
+          name: blueprintHandoffName,
+        })}
+      </strong>
+    </aside>
+  {/if}
   {#key creationUseCase}
-    {#if builderStarted && builderChoices}
+    {#if blueprintHandoffSession}
+      <UseCasePlacement
+        draftScope={`blueprint-handoff-${blueprintHandoffSession}`}
+      />
+    {:else if builderStarted && builderChoices}
       <UseCasePlacement
         initialConfig={builderWizardConfig(builderChoices)}
         draftScope={`stack-builder-${builderSession}`}

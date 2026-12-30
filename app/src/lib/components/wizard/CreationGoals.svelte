@@ -1,6 +1,13 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import type { SetupHardwareHints } from "@kombiverselabs/ui/usecase";
+  import { addressParam } from "#lib/adoption/address-state.js";
+  import {
+    ANSWER_PARAM,
+    parseExistingAnswer,
+    SMART_HOME,
+  } from "#lib/adoption/existing-home-assistant.js";
+  import { smartHomeOrigin } from "./creation-goal-card/smart-home-mail-setup.js";
   import {
     creationGoals,
     supportsCreationChoice,
@@ -13,7 +20,10 @@
     type GoalConfigKey,
     type BundleQuestionDefinition,
   } from "#lib/wizard/index.js";
-  import type { UseCaseCatalogView } from "#lib/api/useCaseCatalog.js";
+  import type {
+    BlueprintProfile,
+    UseCaseCatalogView,
+  } from "#lib/api/useCaseCatalog.js";
   import { tr } from "#lib/i18n.svelte.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
@@ -25,20 +35,19 @@
     DetectedExistingApp,
     ProStarterAlternative,
     ProStarterEvaluation,
-    ServerFit,
     SmartHomeRecommendation,
-    WizardSelectionGuidance,
   } from "#lib/api/unifier.js";
   import CreationGoalsPick from "./CreationGoalsPick.svelte";
   import CreationGoalsConfigure from "./CreationGoalsConfigure.svelte";
   import CreationTemplates from "./CreationTemplates.svelte";
+  import { selectedCanonicalUseCasesFromGoals } from "#lib/wizard/standardBundle.js";
   import {
-    CREATION_TEMPLATES,
-    STANDARD_STARTS,
+    creationTemplates,
     goalTemplates,
     liveTemplates,
     templateHolds,
     ringGradient,
+    templateColors,
     templateSelection,
     toggleTemplate,
     type CreationTemplateId,
@@ -47,12 +56,13 @@
   /**
    * Step 1 in two stages (workspace KOMBIFY-DESIGN-SYSTEM-STANDARD.md §9):
    * the choice of use cases as small fixed elements, then the configuration
-   * of the chosen ones, one large card at a time. The host owns the stage, so
+   * of the chosen ones, with details on request. The host owns the stage, so
    * its forward and back buttons move between them.
    */
   let {
     config = $bindable(),
     catalog,
+    blueprintProfiles,
     onGoalChange,
     onSettingChange,
     stage,
@@ -63,14 +73,12 @@
     ondisclose,
     hardware = {},
     focus,
+    installedGoals = [],
     capacityHint,
     onCapacitySize,
     onCapacityOmit,
     smartHomeRecommendation,
     proStarters,
-    serverFit,
-    selectionGuidance,
-    lanReachable = false,
     onStarterAlternative,
     detectedExistingApps = [],
     onAdoptExistingApp,
@@ -80,6 +88,8 @@
   }: {
     config: GoalsSlice;
     catalog: Map<string, UseCaseCatalogView>;
+    /** The profiles the release declares; none leaves the template row out. */
+    blueprintProfiles: readonly BlueprintProfile[];
     onGoalChange: (goal: GoalConfigKey, value: boolean) => void;
     onSettingChange: (
       goal: GoalConfigKey,
@@ -103,26 +113,25 @@
      * the catalog cannot offer leaves the whole choice.
      */
     focus?: string;
+    /** Use cases the homelab already runs: shown as installed. */
+    installedGoals?: readonly string[];
     capacityHint?: CapacityHintModel;
     onCapacitySize?: (size: CapacitySize) => void;
     onCapacityOmit?: (goal: string) => void;
     smartHomeRecommendation?: SmartHomeRecommendation;
     proStarters?: Record<string, ProStarterEvaluation>;
-    serverFit?: ServerFit;
-    selectionGuidance?: WizardSelectionGuidance;
-    lanReachable?: boolean;
     onStarterAlternative?: (alt: ProStarterAlternative) => void;
     detectedExistingApps?: DetectedExistingApp[];
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
     /** The homelab-wide answers each card starts from. */
-    stackChoices?: CreationStackChoices;
+    stackChoices: CreationStackChoices;
     /** The homelab-wide questions of the configuration, beside the list. */
     homelab?: Snippet;
   } = $props();
 
   const allCards = $derived(creationGoals(questions, catalog));
-  const single = $derived(
+  const focused = $derived(
     allCards.find(
       (card) => card.id === focus && card.availability === "available",
     ),
@@ -130,60 +139,45 @@
   const available = $derived(
     allCards.filter((card) => card.availability === "available"),
   );
+  // Available first, then planned (selectable intents), then coming soon.
   const ordered = $derived([
     ...available,
-    ...allCards.filter((card) => card.availability !== "available"),
+    ...allCards.filter((card) => card.availability === "planned"),
+    ...allCards.filter(
+      (card) =>
+        card.availability !== "available" && card.availability !== "planned",
+    ),
   ]);
   const chosen = $derived(available.filter(isSelected));
+  // A focused hand-off can resume a draft with more than one goal. Keep
+  // all selected cards reachable, including their local validation errors.
+  const single = $derived(
+    chosen.length > 1 || (chosen.length && chosen[0] !== focused)
+      ? undefined
+      : focused,
+  );
 
   const creation = useCreationContext();
+  const appearance = creation.appearance;
   const standardStart = $derived(
     creation.features.isEnabled("server_hardware_fit"),
-  );
-
-  const supportsLocalAI = $derived(
-    (hardware?.ramMb ?? 0) >= 12288 || (serverFit?.specs?.memory_mb ?? 0) >= 12288,
-  );
-  const allStartersFull = $derived(
-    Boolean(
-      proStarters?.["documents-media"]?.recommended_full &&
-        proStarters?.family?.recommended_full &&
-        proStarters?.["self-employed"]?.recommended_full,
-    ),
-  );
-  const fullInfinityFits = $derived(
-    Boolean(
-      (selectionGuidance?.preselect &&
-        available.length > 0 &&
-        available.every((card) =>
-          selectionGuidance.preselect?.includes(card.id),
-        ) &&
-        (lanReachable || !available.some((card) => card.id === "smart-home"))) ||
-        (available.length > 0 &&
-          available.every(isSelected) &&
-          serverFit?.status === "fits" &&
-          (lanReachable || !available.some((card) => card.id === "smart-home"))) ||
-        (allStartersFull &&
-          lanReachable &&
-          supportsLocalAI &&
-          serverFit?.status === "fits" &&
-          (serverFit.specs?.memory_mb ?? 0) >= 32768),
-    ),
   );
 
   // The standard starting profile and its added goals travel with the draft;
   // only explicitly selected use cases enter the creation run.
   let switchedOn = $state<CreationTemplateId[]>([]);
   const profiles = $derived(
-    CREATION_TEMPLATES.map((template) => ({
-      template,
-      selection: templateSelection(template, allCards, standardStart, {
-        lanReachable,
-        supportsLocalAI,
-        proStarters,
-        fullInfinityFits,
-      }),
-    })).filter(({ selection }) => selection.goals.length > 0),
+    creationTemplates(blueprintProfiles)
+      .map((template) => ({
+        template,
+        selection: templateSelection(
+          template,
+          allCards,
+          standardStart,
+          proStarters?.[template.id],
+        ),
+      }))
+      .filter(({ selection }) => selection.goals.length > 0),
   );
   const selections = $derived(
     new Map(
@@ -192,12 +186,7 @@
   );
   const live = $derived(
     liveTemplates(
-      standardStart
-        ? Object.keys(config.creationProfiles ?? {}).filter(
-            (id): id is CreationTemplateId =>
-              CREATION_TEMPLATES.some((template) => template.id === id),
-          )
-        : switchedOn,
+      standardStart ? Object.keys(config.creationProfiles ?? {}) : switchedOn,
       selections,
       config.goals,
     ),
@@ -205,8 +194,9 @@
 
   function toggleProfile(id: CreationTemplateId) {
     if (standardStart) {
-      const selection = selections.get(id);
-      if (!selection) return;
+      const offered = profiles.find(({ template }) => template.id === id);
+      if (!offered) return;
+      const { template, selection } = offered;
       config.creationProfiles ??= {};
       if (live.includes(id)) {
         const added = config.creationProfiles[id]?.added ?? [];
@@ -226,7 +216,10 @@
         }
       } else {
         const added = selection.goals.filter((goal) => !config.goals?.[goal]);
-        config.creationProfiles[id] = { added, skipped: selection.skipped };
+        config.creationProfiles[id] = {
+          added,
+          allowedExpansion: [...template.profile.allowedExpansion],
+        };
         for (const goal of selection.goals) {
           // Never replace an existing choice or an explicit setting.
           if (!config.goals?.[goal]) {
@@ -287,8 +280,11 @@
   /** The ring of a chosen use case: the colours of the profiles holding it. */
   function profileRing(card: CreationGoal) {
     if (!card.question || !isSelected(card)) return undefined;
-    const holding = goalTemplates(card.question.configKey, live, selections);
-    const colors = holding.map((template) => template.color);
+    const holding = goalTemplates(card.question.configKey, live, profiles);
+    const dark = $appearance === "dark";
+    const colors = holding.map(
+      (template) => templateColors(template, dark).accent,
+    );
     const gradient = ringGradient(colors);
     if (!gradient) return undefined;
     return {
@@ -296,9 +292,23 @@
       label: tr("wizard.templates.partOf", {
         profiles: holding.map((template) => tr(template.titleKey)).join(", "),
       }),
+      // The profiles' icons: membership that does not rely on colour.
+      marks: holding.map((template) => {
+        const own = templateColors(template, dark);
+        return {
+          id: template.id,
+          icon: template.icon,
+          surface: own.surface,
+          accent: own.accent,
+          on: own.onSurface,
+        };
+      }),
     };
   }
-  let initial = $state<string | undefined>();
+  // The final review can return directly to the chosen card. This is
+  // presentation state only. It never selects a previously removed goal.
+  let handedGoal = $state<string | undefined>();
+  const initial = $derived(stackChoices?.editingGoal ?? handedGoal);
   let root = $state<HTMLDivElement>();
 
   function isSelected(card: CreationGoal) {
@@ -315,17 +325,24 @@
     // A link that hands over setup answers opens that use case's card.
     const handed = Object.keys(config.useCaseSetupAnswers ?? {});
     const target = available.find((card) => card.id === handed[0]);
-    if (handed.length === 1 && target?.question && !single) {
-      // The app is chosen in the service picker, not in the setup.
-      const app = config.useCaseSetupAnswers?.[target.id]?.backend?.[0];
-      if (
-        app &&
-        (reviewMode ||
-          supportsCreationChoice(runtimeCatalog.get(target.id), "backend", app))
-      )
-        onSettingChange(target.question.configKey, "backend", app);
-      onGoalChange(target.question.configKey, true);
-      initial = target.id;
+    const homeAssistantAnswer = parseExistingAnswer(addressParam(ANSWER_PARAM));
+    const origin = smartHomeOrigin(config.useCaseSettings?.[SMART_HOME]);
+    const smartHome =
+      !reviewMode &&
+      ((homeAssistantAnswer === "search" && !origin) ||
+        (homeAssistantAnswer === "existing" && origin !== "new"))
+        ? available.find((card) => card.id === SMART_HOME)
+        : undefined;
+    // Only the entry point that received a link may resolve it. A stored
+    // answer is not permission to re-select a removed goal or change its app.
+    if (smartHome && isSelected(smartHome) && !single) {
+      handedGoal = smartHome.id;
+      onstagechange("configure");
+    } else if (focused && !single && chosen.length) {
+      handedGoal = isSelected(focused) ? focused.id : chosen[0]?.id;
+      onstagechange("configure");
+    } else if (handed.length === 1 && target && isSelected(target) && !single) {
+      handedGoal = target.id;
       onstagechange("configure");
     }
   });
@@ -343,13 +360,12 @@
   data-testid={reviewMode ? "creation-goals-preview" : "creation-goals"}
   data-stage={single ? "configure" : stage}
 >
-  {#if reviewMode}<div class="preview-caption">
-      <span class="preview-dot"></span><span>{tr("wizard.preview.label")}</span>
-    </div>{/if}
-
   {#if single || stage === "configure"}
     <CreationGoalsConfigure
       cards={chosen}
+      planned={allCards.filter(
+        (card) => card.availability === "planned" && isSelected(card),
+      )}
       bind:config
       {runtimeCatalog}
       {reviewMode}
@@ -375,6 +391,7 @@
       cards={ordered}
       {config}
       {reviewMode}
+      {installedGoals}
       onGoalChange={changeGoal}
       ring={profileRing}
       {capacityHint}
@@ -384,9 +401,10 @@
       {#snippet templates()}
         <CreationTemplates
           templates={profiles}
+          selected={selectedCanonicalUseCasesFromGoals(config.goals)}
+          wishes={config.creationProfiles}
           {live}
           {standardStart}
-          expansion={STANDARD_STARTS}
           {proStarters}
           cards={allCards}
           ontoggle={toggleProfile}
@@ -400,30 +418,13 @@
 <style>
   .goals-preview {
     display: grid;
-    gap: 18px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
     width: 100%;
     /* Uses the window's width up to the wide card; beyond that it stays centered. */
     max-width: 1440px;
     margin-inline: auto;
     min-width: 0;
     scroll-margin-block-start: 16px;
-  }
-  :global([data-creation-hosted]) .goals-preview {
-    gap: 10px;
-  }
-  .preview-caption {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--border);
-    font-size: 11px;
-    color: var(--muted-foreground);
-  }
-  .preview-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--primary);
   }
 </style>

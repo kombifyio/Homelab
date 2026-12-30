@@ -26,6 +26,7 @@ const (
 type backupRetention struct {
 	retirer       *backupstore.Retirer
 	retention     func(tenantID string) time.Duration
+	quiet         func(tenantID string) time.Duration
 	log           *logger.Logger
 	sweepInterval time.Duration
 	lock          *backgroundlock.Locker
@@ -67,6 +68,7 @@ func composeBackupRetention(boot *v2Boot, log *logger.Logger) *backupRetention {
 	return &backupRetention{
 		retirer:       retirer,
 		retention:     func(tenantID string) time.Duration { return backupRetentionFor(tenantID, e2eTenant) },
+		quiet:         func(tenantID string) time.Duration { return backupQuietFor(tenantID, e2eTenant) },
 		log:           log,
 		sweepInterval: backupWipeSweepInterval,
 		lock:          boot.backgroundLock,
@@ -86,12 +88,22 @@ func backupRetentionFor(tenantID, e2eTenant string) time.Duration {
 	return defaultBackupRetention
 }
 
+// backupQuietFor is how long a store rests after its access ended. The runtime
+// E2E tenant holds nobody's data and needs its cleanup proof in the same job, so
+// twice the minute the provider may still accept a revoked key is enough there.
+func backupQuietFor(tenantID, e2eTenant string) time.Duration {
+	if e2eTenant != "" && strings.TrimSpace(tenantID) == e2eTenant {
+		return 2 * time.Minute
+	}
+	return backupstore.WriteQuiet
+}
+
 func (b *backupRetention) decommissioner() jobs.BackupDecommissioner {
 	if b == nil {
 		return nil
 	}
-	return func(ctx context.Context, tenantID, stackID string) error {
-		return b.retirer.DecommissionStack(ctx, tenantID, stackID, b.retention(tenantID))
+	return func(ctx context.Context, tenantID, stackID, ownerID string) error {
+		return b.retirer.DecommissionStack(ctx, tenantID, stackID, ownerID, b.retention(tenantID), b.quiet(tenantID))
 	}
 }
 

@@ -2,11 +2,9 @@
   import { tr, formatDateTime } from "#lib/i18n.svelte.js";
   import { CircleCheck, CircleDashed, Clock, TriangleAlert } from "@lucide/svelte";
   import { getCanonicalServer, type CanonicalServer } from "#lib/api/registry.js";
-  import { collectGuardEvidence } from "#lib/api/guard.js";
-  import { getStackServerDetails } from "#lib/api/stacks.js";
   import {
-    assessGuard,
     pairingLadder,
+    readGuardAssessment,
     type LadderStepState,
   } from "#lib/guard/facts.js";
   import { renderGuardMessage } from "#lib/guard/render.js";
@@ -21,30 +19,24 @@
     overSsh?: boolean;
   }
 
-  let { server, stackId, pairingError = "", overSsh = false }: Props = $props();
+  let { server, pairingError = "", overSsh = false }: Props = $props();
 
   const POLL_MS = 5000;
 
   let live = $state<CanonicalServer | null>(null);
-  let capabilities = $state<unknown>(undefined);
-  let now = $state(Date.now());
 
-  // The ladder follows the persisted read model, not the pairing flow's own
-  // belief: every rung is a fact the control plane recorded.
+  // The ladder follows the persisted backend read model directly: every rung
+  // renders the backend's `guard_readiness` fact without client derivation.
   $effect(() => {
     const serverId = server?.id;
     if (!serverId) return;
     let active = true;
     const tick = async () => {
-      now = Date.now();
-      const [canonical, details] = await Promise.allSettled([
-        getCanonicalServer(serverId),
-        getStackServerDetails(stackId, serverId),
-      ]);
-      if (!active) return;
-      if (canonical.status === "fulfilled") live = canonical.value;
-      if (details.status === "fulfilled") {
-        capabilities = details.value.server.capabilities;
+      try {
+        const canonical = await getCanonicalServer(serverId);
+        if (active) live = canonical;
+      } catch {
+        // Keep the last observed server snapshot until the next poll.
       }
     };
     void tick();
@@ -64,9 +56,7 @@
   });
 
   const current = $derived(live ?? server);
-  const ladder = $derived(
-    pairingLadder(assessGuard(collectGuardEvidence(current, capabilities), now)),
-  );
+  const ladder = $derived(pairingLadder(readGuardAssessment(current)));
 
   const formatTime = (iso: string) =>
     formatDateTime(iso, { dateStyle: "medium", timeStyle: "short" });

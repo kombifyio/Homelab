@@ -110,6 +110,11 @@ func ParseCallerPublicKeys(raw string) (map[string]CallerPublicKey, error) {
 	return keys, nil
 }
 
+// requireEd25519FromEnv reports whether SERVICE_AUTH_REQUIRE_ED25519=true.
+func requireEd25519FromEnv() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(EnvRequireEd25519)), "true")
+}
+
 // LoadEd25519FromEnv fills the Ed25519 fields of cfg that are still empty from
 // SERVICE_AUTH_ED25519_PRIVATE_KEY, SERVICE_AUTH_ED25519_PUBLIC_KEYS and
 // SERVICE_AUTH_REQUIRE_ED25519. Absent variables leave cfg unchanged.
@@ -132,7 +137,7 @@ func LoadEd25519FromEnv(cfg *Config) error {
 			cfg.CallerPublicKeys = keys
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(EnvRequireEd25519)), "true") {
+	if requireEd25519FromEnv() {
 		cfg.RequireEd25519 = true
 	}
 	return nil

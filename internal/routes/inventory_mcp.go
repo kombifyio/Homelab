@@ -55,15 +55,20 @@ const inventoryMCPStackOperationsPath = "/api/v1/stacks/{id}/operations"
 const inventoryMCPServerBoundServicePath = "/api/v1/mcp/server-bound-service-action"
 const inventoryMCPApprovedRelocationPath = "/internal/mcp/workload-relocation/approved"
 
+// inventoryMCPApprovedUnlockPath takes the one call that lifts the lock of a
+// service after the owner answered yes to exactly that call at the Gateway.
+const inventoryMCPApprovedUnlockPath = "/internal/mcp/service-unlock/approved"
+const inventoryMCPServiceActionOperation = "runManagedServiceAction"
+
 // inventoryMCPServerBoundOperations are the service operations the Gateway may
 // send on the server-bound route: the managed service action and the two log
 // reads. Each is pinned to the server the Gateway verified against the
 // caller's lease (`expected_server_id`, bound to the edge signature), and the
 // route handler refuses a service that is no longer placed on that server.
 var inventoryMCPServerBoundOperations = map[string]bool{
-	"runManagedServiceAction":   true,
-	"requestManagedServiceLogs": true,
-	"getManagedServiceLogs":     true,
+	inventoryMCPServiceActionOperation: true,
+	"requestManagedServiceLogs":        true,
+	"getManagedServiceLogs":            true,
 }
 
 // inventoryMCPRouteLookup resolves the leaf handler registered for an
@@ -84,7 +89,8 @@ func registerInventoryMCPRoutes(r *httpx.Router, h inventoryHandlers) {
 		return e.NoContent(http.StatusMethodNotAllowed)
 	}
 	r.POST("/api/v1/mcp", handler)
-	r.POST(inventoryMCPApprovedRelocationPath, approvedRelocationMCPHandler(handler))
+	r.POST(inventoryMCPApprovedRelocationPath, approvedCallMCPHandler(inventoryMCPApprovedRelocationPath, relocation.WithGatewayApproval, handler))
+	r.POST(inventoryMCPApprovedUnlockPath, approvedCallMCPHandler(inventoryMCPApprovedUnlockPath, withOwnerApprovedUnlock, handler))
 	r.POST("/api/v1/mcp/server-bound-service-action", func(e *httpx.Event) error {
 		ctx := e.Request.Context()
 		if !middleware.IsEdgeAuthenticated(ctx) || middleware.VerifiedEdgeEnvelopeFromContext(ctx) == nil {
@@ -97,27 +103,46 @@ func registerInventoryMCPRoutes(r *httpx.Router, h inventoryHandlers) {
 	r.GET("/v1/mcp/public/homelab", methodNotAllowed)
 }
 
-func approvedRelocationMCPHandler(handler httpx.HandlerFunc) httpx.HandlerFunc {
+// approvedCallMCPHandler admits one call the Gateway signed for this route after
+// the owner answered yes to it. The signature covers the digest of the
+// idempotency key and the exact body, and approve marks that call only.
+func approvedCallMCPHandler(path string, approve func(context.Context) context.Context, handler httpx.HandlerFunc) httpx.HandlerFunc {
 	return func(e *httpx.Event) error {
 		ctx := e.Request.Context()
 		envelope := middleware.VerifiedEdgeEnvelopeFromContext(ctx)
 		keys := e.Request.Header.Values("Idempotency-Key")
-		if envelope == nil || len(keys) != 1 || len(keys[0]) < 8 || !validMaintenanceIdempotency(keys[0]) {
-			return httpx.Forbidden(e, "Signed Gateway relocation approval is required")
+		if !middleware.IsEdgeAuthenticated(ctx) || envelope == nil || len(keys) != 1 || len(keys[0]) < 8 || !validMaintenanceIdempotency(keys[0]) {
+			return httpx.Forbidden(e, "Signed Gateway approval is required")
 		}
 		const maxBody = 64 << 10
 		body, err := io.ReadAll(io.LimitReader(e.Request.Body, maxBody+1))
 		if err != nil || len(body) > maxBody {
-			return httpx.BadRequest(e, "Invalid relocation request")
+			return httpx.BadRequest(e, "Invalid approved request")
 		}
 		digest := sha256.Sum256(append([]byte(keys[0]+"\n"), body...))
-		if envelope.Method != http.MethodPost || envelope.RequestURI != fmt.Sprintf("%s?call_sha256=%x", inventoryMCPApprovedRelocationPath, digest) {
-			return httpx.Forbidden(e, "Signed Gateway relocation approval is required")
+		if envelope.Method != http.MethodPost || envelope.RequestURI != e.Request.URL.RequestURI() ||
+			!approvedCallURI(path, envelope.RequestURI, digest) {
+			return httpx.Forbidden(e, "Signed Gateway approval is required")
 		}
-		e.Request = e.Request.WithContext(relocation.WithGatewayApproval(ctx))
+		e.Request = e.Request.WithContext(approve(ctx))
 		e.Request.Body = io.NopCloser(bytes.NewReader(body))
 		return handler(e)
 	}
+}
+
+// approvedCallURI admits only the digest and, for an unlock, a single
+// non-empty placement pin. A malformed pin must never turn into an unpinned call.
+func approvedCallURI(path, uri string, digest [32]byte) bool {
+	rest, ok := strings.CutPrefix(uri, fmt.Sprintf("%s?call_sha256=%x", path, digest))
+	if !ok || rest == "" {
+		return ok
+	}
+	if path != inventoryMCPApprovedUnlockPath || strings.Count(rest, "&") != 1 {
+		return false
+	}
+	raw, ok := strings.CutPrefix(rest, "&expected_server_id=")
+	serverID, err := url.QueryUnescape(raw)
+	return ok && err == nil && !strings.Contains(raw, ";") && strings.TrimSpace(serverID) != ""
 }
 
 // inventoryMCPCaller is the authenticated request context every MCP method
@@ -273,7 +298,7 @@ func (h inventoryHandlers) inventoryMCPApplicationHandlers(routes inventoryMCPRo
 			return h.app.serverAccessContext(ctx, scope, serverID)
 		}),
 		"listInventoryServices": func(ctx context.Context, caller inventoryMCPCaller, arguments map[string]any) (any, error) {
-			page, err := inventoryMCPPage(arguments, map[string]bool{inventoryServerIDField: true, inventoryCursorField: true, inventoryLimitField: true})
+			page, err := inventoryMCPPage(arguments, map[string]bool{inventoryServerIDField: true, inventoryNameField: true, inventoryCursorField: true, inventoryLimitField: true})
 			if err != nil {
 				return nil, err
 			}
@@ -351,6 +376,10 @@ func (h inventoryHandlers) authorizeInventoryMCPTool(applicationBound map[string
 		if caller.event != nil && caller.event.Request != nil && caller.event.Request.URL.Path == inventoryMCPApprovedRelocationPath &&
 			op.OperationID != "startWorkloadRelocation" {
 			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only workload relocation is available on this route"})
+		}
+		if caller.event != nil && caller.event.Request != nil && caller.event.Request.URL.Path == inventoryMCPApprovedUnlockPath &&
+			op.OperationID != inventoryMCPServiceActionOperation {
+			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only the managed service action is available on this route"})
 		}
 		if applicationBound[op.OperationID] {
 			return nil
@@ -542,9 +571,12 @@ func validateMCPArguments(arguments map[string]any, allowed, required map[string
 }
 
 func inventoryPageFromMCPArguments(arguments map[string]any) (inventoryPageOptions, error) {
-	options := inventoryPageOptions{Limit: controlplane.DefaultInventoryPageSize, Cursor: stringArgument(arguments, inventoryCursorField)}
+	options := inventoryPageOptions{Limit: controlplane.DefaultInventoryPageSize, Cursor: stringArgument(arguments, inventoryCursorField), Name: stringArgument(arguments, inventoryNameField)}
 	if len(options.Cursor) > maxInventoryCursor {
 		return inventoryPageOptions{}, inventoryValidationError("invalid_cursor", "Inventory cursor is invalid")
+	}
+	if len(options.Name) > maxInventoryName {
+		return inventoryPageOptions{}, inventoryValidationError("invalid_name", "Service name is invalid")
 	}
 	if raw, ok := arguments[inventoryLimitField].(float64); ok {
 		options.Limit = int(raw)

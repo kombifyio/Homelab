@@ -7,18 +7,12 @@ process.env.PLAYWRIGHT_NO_COPY_PROMPT ??= "1";
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:5261";
 
 /**
- * Playwright config for integration tests against real Docker backend.
- * - Serial execution, single worker
- * - No global setup/teardown (services already running from mise pipeline)
- * - Longer timeouts for stack creation
+ * No spec uses this configuration any more. The reviewed Render build recipe
+ * of the workspace names this file as a source input, so remove it there first.
  */
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: [
-    "integration-flow.spec.ts",
-    "creation-preview.spec.ts",
-    "modern-cloud-data-consent.spec.ts",
-  ],
+  testMatch: [],
   timeout: 120_000,
   expect: {
     timeout: 15_000,

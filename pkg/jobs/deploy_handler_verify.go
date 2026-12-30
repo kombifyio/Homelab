@@ -46,7 +46,7 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 	if err != nil {
 		recordModernLinkFailure(r.job, err)
 		details := "Immich/Vaultwarden verification failed or auth protection is not in place."
-		extra := map[string]interface{}{stepField: StepVerifyRollout, stackIDField: r.job.TargetID}
+		extra := map[string]interface{}{stackIDField: r.job.TargetID}
 		components := r.job.Snapshot().Result[DegradedComponentsResultField]
 		if incomplete := unsealedApplyComponents(r.runtimeProof["rollout"], components); len(incomplete) > 0 {
 			err = fmt.Errorf("%w %s, so StackKits saved no Apply result to verify: %w", errRolloutIncomplete, strings.Join(incomplete, ", "), err)
@@ -55,7 +55,7 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 				extra[applyFailureField] = failure
 			}
 		}
-		captureJobError(ctx, err, extra)
+		breadcrumbStep(ctx, StepVerifyRollout, "rollout verification failed", extra)
 		return wrapProvisionCause(StepVerifyRollout, fmt.Errorf("rollout verification failed: %w", err), details)
 	}
 	proof := runtimeActionProof(string(runtimeaction.ActionVerifyRollout), result, string(runtimeaction.StatusVerified))
@@ -160,7 +160,7 @@ func (r *deployRollout) runRestoreDrill(ctx context.Context) error {
 	breadcrumbStep(ctx, StepRestoreDrill, "running backup restore drill", nil)
 	result, err := r.runTypedStackKitRestoreDrill(ctx)
 	if err != nil {
-		captureJobError(ctx, err, map[string]interface{}{stepField: StepRestoreDrill, stackIDField: r.job.TargetID})
+		breadcrumbStep(ctx, StepRestoreDrill, "restore drill failed", map[string]interface{}{stackIDField: r.job.TargetID})
 		return wrapProvisionCause(StepRestoreDrill, fmt.Errorf("restore drill failed: %w", err),
 			"Backup restore verification failed.")
 	}

@@ -436,6 +436,7 @@
         </p>
       {:else if stackPlan}
         <p class="text-muted-foreground">{tr("ui.services.stackItRecreated")}</p>
+        <p data-testid="own-app-support">{tr("ui.ownApp.support")}</p>
         <dl
           class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5"
           data-testid="stack-it-facts"

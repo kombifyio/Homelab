@@ -5,6 +5,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
@@ -54,10 +55,11 @@ func recognitionLabelsFromMetadata(value any) map[string]string {
 }
 
 func serviceCatalogEntry(service controlplane.ServiceRuntime) *appcatalog.Entry {
-	if entry := appcatalog.Match(serviceSubject(service)); entry != nil {
-		return entry
+	entry := appcatalog.Match(serviceSubject(service))
+	if entry == nil {
+		entry = appcatalog.GenericEntry(service.Name)
 	}
-	return appcatalog.GenericEntry(service.Name)
+	return ownApplicationEntry(service, entry)
 }
 
 // serviceSubject is what a persisted service row says about itself, in the
@@ -71,6 +73,9 @@ func serviceSubject(service controlplane.ServiceRuntime) appcatalog.Subject {
 		ComposeService: identity["service"],
 		Labels:         recognitionLabelsFromMetadata(service.Metadata[serviceRecognitionLabelsKey]),
 		Fingerprint:    boundedFingerprint(stringFromAnyMap(service.Metadata, serviceFingerprintKey)),
+	}
+	if published := jobs.OwnApplicationImage(service); published != "" {
+		subject.Image = published
 	}
 	switch identity["kind"] {
 	case "docker_compose_service":
@@ -96,7 +101,13 @@ func serviceSubject(service controlplane.ServiceRuntime) appcatalog.Subject {
 // that is a StackKit platform project (stackkit-cloud-core) was stamped by an
 // agent that grouped by folder; it names the whole kit, so it is unresolved
 // too and every row of that kit falls back to its own application.
+//
+// An own application is decided before all of this: its Compose project names
+// exactly one application (ownApplicationGrouping).
 func resolveServiceApplication(service controlplane.ServiceRuntime) appcatalog.Grouping {
+	if project := jobs.OwnApplicationProject(service); project != "" {
+		return ownApplicationGrouping(service, project)
+	}
 	subject := serviceSubject(service)
 	observed := serviceregistry.CanonicalManagementState(service.ManagementState) == serviceregistry.ManagementObserved
 	explicit := strings.ToLower(strings.TrimSpace(stringFromAnyMap(service.Metadata, "application_key")))

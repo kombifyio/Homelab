@@ -244,6 +244,16 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 	}
 
 	withheld := trust.CredentialWithheld(ctx)
+	binaryPins := ""
+	if !connect && !withheld {
+		// Fail closed before minting a pairing token when a signed Guard
+		// release lacks fresh policy, provenance, or artifact signatures.
+		_, pins, status, msg := verifiedGuardInstallPins(time.Now().UTC(), nil)
+		if status != 0 {
+			return httpx.Error(e, status, ksapi.ErrCodeUnavailable, msg, nil)
+		}
+		binaryPins = formatGuardBinaryPins(pins)
+	}
 	var minted *trust.MintedStackPairing
 	if req.Token == "" || withheld {
 		// No token is minted for a command that cannot be generated.
@@ -296,9 +306,9 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		})
 	}
 	if reinstall {
-		return tunnelGuardReinstallCommand(ctx, e, resolver, req.Token, minted)
+		return tunnelGuardReinstallCommand(ctx, e, resolver, req.Token, binaryPins, minted)
 	}
-	linuxCmd, err := resolver.GenerateInstallCommand(ctx, req.Token)
+	linuxCmd, err := resolver.GenerateInstallCommandWithPins(ctx, req.Token, binaryPins)
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, err.Error(), nil)
 	}
@@ -337,8 +347,8 @@ const (
 // tunnelGuardReinstallCommand answers the Linux command that reinstalls the
 // Guard of an enrolled server in place. The Guard is a Linux service, so there
 // is no Windows command.
-func tunnelGuardReinstallCommand(ctx context.Context, e *httpx.Event, resolver *tunnel.RegistryURLResolver, token string, minted *trust.MintedStackPairing) error {
-	linuxCmd, err := resolver.GenerateGuardReinstallCommand(ctx, token)
+func tunnelGuardReinstallCommand(ctx context.Context, e *httpx.Event, resolver *tunnel.RegistryURLResolver, token, binaryPins string, minted *trust.MintedStackPairing) error {
+	linuxCmd, err := resolver.GenerateGuardReinstallCommandWithPins(ctx, token, binaryPins)
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, err.Error(), nil)
 	}

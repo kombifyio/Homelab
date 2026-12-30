@@ -121,6 +121,13 @@ const (
 	stackKitReadCommandTimeout   = 5 * time.Minute
 	stackKitWriteCommandTimeout  = 12 * time.Minute
 	stackKitBackupCommandTimeout = 15 * time.Minute
+	// StackKits gives a trial 10 minutes with its image download and 2 more to
+	// remove it.
+	stackKitTrialCommandTimeout = 13 * time.Minute
+	// StackKits gives a restore activation 30 minutes (a full snapshot, the copies
+	// and the restart of the applications) and then up to 10 to take a failed one
+	// back. Ending it earlier leaves the applications stopped.
+	stackKitRestoreActivationCommandTimeout = 45 * time.Minute
 	// An Advanced change stages the data of the home, so its length depends on
 	// their size, and StackKits bounds each of its phases itself. It first takes
 	// back an interrupted earlier one, and a failed one runs its rollback inside
@@ -233,7 +240,7 @@ func managedStackKitOperationTimeout(operation string) time.Duration {
 		// cache. Each is bounded by what is left of the shared pre-apply
 		// deadline, so a slow one cannot eat the apply allowance.
 		return managedStackKitPreApplyTimeout
-	case stackKitStepRelocatePlan, stackKitStepRelocateCheck:
+	case stackKitStepRelocatePlan, stackKitStepRelocateCheck, stackKitStepRelocateStatus, stackKitStepRelocateAbort:
 		return stackKitReadCommandTimeout
 	case stackKitStepRelocateDrain, stackKitStepRelocateUndrain:
 		return stackKitRelocationDrainTimeout
@@ -301,8 +308,7 @@ type StackKitLifecycleRequest struct {
 	// rollout runs generate with a channel-only Inventory, delivers the sealed
 	// credentials, and generates again without an Inventory so the node's
 	// binding survives. It is neither an operator input nor a wire field.
-	managedBackupDelivery    ManagedBackupTargetDelivery
-	replacementBackupCustody *ManagedBackupReplacementScope
+	managedBackupDelivery ManagedBackupTargetDelivery
 	// remoteCopy is set only by a backup job: the store it delivers comes with
 	// the owner's plan and holds copies under this policy.
 	remoteCopy *RemoteCopyPolicy
@@ -335,6 +341,15 @@ type StackKitLifecycleRequest struct {
 	// earlierSettlements are the choices sent before this one, whose rollouts
 	// did not finish: one of them may already be the node's StackSpec.
 	earlierSettlements [][]byte
+	// legacySourceSpecJSON holds the stack's pre-generation canonical StackSpec
+	// (before controller target upgrades, telemetry injection, or prefix binding)
+	// and legacyPreBindSpecJSON holds the post-migration, pre-address-bind
+	// canonical document so a refused legacy node intent can settle its exact
+	// pre-transformation target before CAS upgrading to terramate.
+	legacySourceSpecJSON            []byte
+	legacyPreBindSpecJSON           []byte
+	legacyInitSettlementCandidates  [][]byte
+	legacyBoundSettlementCandidates [][]byte
 	// sourceGenerationInspection is set only by managed Generate preparation;
 	// operator inputs and persisted lifecycle payloads cannot set it.
 	sourceGenerationInspection bool
@@ -359,11 +374,14 @@ type StackKitLifecycleRequest struct {
 	// idempotency material. The raw HTTP key is never persisted.
 	DurableJobID        string
 	ServiceActionDigest string
-	RILOperation        *RILOperationBinding
-	WizardExtend        *WizardExtendBinding
-	WorkloadRef         string
-	AddressPrefix       string
-	BoundSpecPath       string
+	// ServiceActionAttempt orders owner-confirmed continuations of a
+	// single action independently of the worker clock.
+	ServiceActionAttempt int32
+	RILOperation         *RILOperationBinding
+	WizardExtend         *WizardExtendBinding
+	WorkloadRef          string
+	AddressPrefix        string
+	BoundSpecPath        string
 	// SnapshotAnchorID names the snapshot a staged backup restore reads.
 	SnapshotAnchorID string
 	// ScheduledRestoreCheck marks the restore_drill Homelab repeats by itself
@@ -373,6 +391,17 @@ type StackKitLifecycleRequest struct {
 	// schedule: person:<owner>, agent_instance:<id> or delegated:<owner>. It is a
 	// record in the job, decides nothing and is not an operator input.
 	RestoreCheckRequestedBy string
+	// UndoneChangeID is the job of the change set a rollback undoes when it was
+	// asked for as undoing the server's last change (Orchestrator.UndoLastChange),
+	// and ChangeUndoRequestedBy who asked, as in RestoreCheckRequestedBy. Neither
+	// is an operator input.
+	UndoneChangeID, ChangeUndoRequestedBy string
+	// RestoreBackupTakenAt is the time of the backup a restore activation takes
+	// live when it was asked for as restoring the server, and UndoneRestoreID the
+	// job of the restore it undoes (Orchestrator.StartServerRestore). Such a job
+	// carries one of them and ServerRestoreRequestedBy, who asked, and stages the
+	// copy itself. None is an operator input.
+	RestoreBackupTakenAt, UndoneRestoreID, ServerRestoreRequestedBy string
 	// RestoreOperationID names the restore operation backup_restore_abandon closes.
 	RestoreOperationID string
 	// HomeReach is where the applications of the home open after a
@@ -386,7 +415,8 @@ type StackKitLifecycleRequest struct {
 	// homeReachStep is the step one command of that job runs, set at dispatch.
 	homeReachStep string
 	// SelfStartedJobID is the id Homelab chose for a job it starts by itself: such
-	// a test, or closing what one left open. It is not part of the payload.
+	// a test, closing what one left open, or undoing a change. It is not part of
+	// the payload.
 	SelfStartedJobID string
 	// BackupSurvivalReceipt optionally carries a Guard G backup survival
 	// receipt or bound survival envelope to join with Guard A recovery proof.
@@ -432,6 +462,10 @@ type StackKitLifecycleRequest struct {
 	// RollbackTargetRef is the sha256 executor-state snapshot id or change-set
 	// id a rollback returns to.
 	RollbackTargetRef string
+	// RollbackFromSpecSHA256 is the digest of the saved setup at the Owner's
+	// approval of a rollback, set at enqueue, never by a caller. Only that setup
+	// is replaced once the server is back.
+	RollbackFromSpecSHA256 string
 	// Handoff* carry one federation_handoff step: the closed step name, its
 	// references, and the public document the previous step produced.
 	HandoffStep     string
@@ -544,10 +578,13 @@ type StackKitLifecycleConfig struct {
 	ConnectorAuthorize func(context.Context, StackKitLifecycleRequest) error
 	// HomeGraph holds the latest home graph per owner; the home graph sync run
 	// reads it and stores the node's answer.
-	HomeGraph               controlplane.HomeGraphStore
-	ApplicationAuthorize    func(context.Context, string, string, string) error
-	ServiceRuntimeAuthorize func(context.Context, StackKitLifecycleRequest, string) error
-	Services                interface {
+	HomeGraph controlplane.HomeGraphStore
+	// KeepOwnApplicationRecipe keeps what a created own application proved, for
+	// the given StackKits version. Nil keeps nothing.
+	KeepOwnApplicationRecipe func(context.Context, StackKitLifecycleRequest, string) error
+	ApplicationAuthorize     func(context.Context, string, string, string) error
+	ServiceRuntimeAuthorize  func(context.Context, StackKitLifecycleRequest, string) error
+	Services                 interface {
 		controlplane.ServiceRuntimeStore
 		controlplane.ServiceEventWriter
 		controlplane.ServiceEventReader
@@ -580,6 +617,8 @@ type StackKitLifecycleConfig struct {
 	// registration, nil for a home without one.
 	MeRegistration      func(context.Context, StackKitLifecycleRequest) (MeRegistrationWriter, error)
 	CommitSpecCanonical func(context.Context, StackKitLifecycleRequest, []byte) error
+	// BindLocalJoinSpec rechecks the approved nodes and persists the child zone before INIT.
+	BindLocalJoinSpec func(context.Context, HomelabIdentityJoinRequest) ([]byte, error)
 	// SavedSpec returns the setup a node's spec hash names, when this homelab
 	// saved it itself, and without a hash the newest saved one that names the
 	// home's sign-in key. Nil recognizes none.
@@ -594,6 +633,18 @@ type StackKitLifecycleConfig struct {
 	// runs. Nil refuses every settlement.
 	PrivilegedRouteSettlements PrivilegedRouteSettlements
 	CommitRollbackTarget       func(context.Context, StackKitLifecycleRequest, string, []byte) error
+	// RestoreRolledBackSetup saves the setup a verified rollback took the server
+	// back to as the desired one. It returns why it kept the saved setup
+	// instead, or "" when the saved setup is the one the server runs.
+	RestoreRolledBackSetup func(context.Context, StackKitLifecycleRequest) (string, error)
+	// AdmitChangeUndo refuses to undo a change that is no longer the server's last
+	// one or whose earlier state may not fit the applications' data, for the job
+	// with the given id. Nil refuses every undo.
+	AdmitChangeUndo func(context.Context, StackKitLifecycleRequest, string) error
+	// AdmitServerRestore refuses to restore a server, or to undo its last restore,
+	// when the records no longer allow it, for the job with the given id, and says
+	// what the restore works from. Nil refuses every such restore.
+	AdmitServerRestore func(context.Context, StackKitLifecycleRequest, string) (ServerRestoreSource, error)
 	// AdmitHomeTakeover refuses a takeover whose home is no longer the one the
 	// owner confirmed, or that the given StackKits version may not take over.
 	// Nil refuses every takeover.
@@ -656,16 +707,17 @@ func stackKitLifecycleTimeout(operation agentpb.StackKitOperation) int32 {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_SYNC,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TAILOR,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE:
 		return int32(stackKitWriteCommandTimeout / time.Second)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_RESTORE_DRILL:
 		// The managed restore drill's per-step budget.
 		return int32(stackKitBackupCommandTimeout / time.Second)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER:
+		return int32(stackKitRestoreActivationCommandTimeout / time.Second)
 	// A public upgrade bounds each of its phases itself. The 12-minute write
 	// budget killed an upgrade mid-Apply and left the node's lifecycle journal
 	// claimed (window m04-20261101-b3u).
@@ -694,7 +746,7 @@ func IsStackKitObservationOperation(operation string) bool {
 	switch strings.ToLower(strings.TrimSpace(operation)) {
 	case StackKitLifecyclePlan, StackKitLifecycleVerify, StackKitLifecycleDriftDetect,
 		StackKitLifecycleServiceLogs, StackKitLifecycleNetworkStatus, StackKitLifecycleBackupStatus,
-		StackKitLifecycleMonitoringReconcile:
+		StackKitLifecycleMonitoringReconcile, StackKitLifecycleApplicationSetupPreview:
 		return true
 	default:
 		return false
@@ -722,7 +774,8 @@ func ChangesNothingOnHome(jobType JobType, payload, result map[string]any) bool 
 		dispatched, _ := result["connector_dispatch_intent"].(bool)
 		return dispatched
 	}
-	return IsStackKitObservationOperation(operation) || applicationStackRead(operation) || boolFromInterface(payload["dry_run"])
+	return IsStackKitObservationOperation(operation) || applicationStackRead(operation) || OwnApplicationKeepsNothing(operation, payload) ||
+		boolFromInterface(payload["dry_run"])
 }
 
 // IsStackKitBackupOperation reports the native backup operations.

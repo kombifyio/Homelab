@@ -37,7 +37,7 @@ func runContractMigrations(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if uri, err := url.Parse(cfg.DSN); err != nil || uri.Hostname() != host || uri.Query().Get("sslmode") != "verify-full" {
+	if uri, err := url.Parse(cfg.DSN); err != nil || uri.Hostname() != host || !verifiedDatabaseTransport(uri) {
 		return errors.New("contract migration target or transport differs")
 	}
 	authority, err := db.OpenContext(ctx, cfg)

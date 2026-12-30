@@ -30,6 +30,16 @@ type ReadAccess struct {
 // IssueReadAccess mints read-only access to one existing store that the
 // provider itself ends after lifetime.
 func (c *Client) IssueReadAccess(ctx context.Context, bucket, endpoint string, lifetime time.Duration) (ReadAccess, error) {
+	return c.issueReadAccess(ctx, bucket, endpoint, lifetime, time.Time{})
+}
+
+// IssueRetainedReadAccess limits the provider access itself, even when resolving
+// the permission groups takes time. A zero deadline is an unexpired former store.
+func (c *Client) IssueRetainedReadAccess(ctx context.Context, bucket, endpoint string, until time.Time) (ReadAccess, error) {
+	return c.issueReadAccess(ctx, bucket, endpoint, retainedReadLifetime, until)
+}
+
+func (c *Client) issueReadAccess(ctx context.Context, bucket, endpoint string, lifetime time.Duration, until time.Time) (ReadAccess, error) {
 	if !strings.HasPrefix(bucket, bucketPrefix) || lifetime <= 0 {
 		return ReadAccess{}, fmt.Errorf("%w: read access needs a managed store and a lifetime", ErrInvalidCustody)
 	}
@@ -47,10 +57,20 @@ func (c *Client) IssueReadAccess(ctx context.Context, bucket, endpoint string, l
 	if err != nil {
 		return ReadAccess{}, err
 	}
-	expires := time.Now().UTC().Add(lifetime).Truncate(time.Second)
+	now := time.Now().UTC()
+	expires := now.Add(lifetime).Truncate(time.Second)
+	if !until.IsZero() && until.Before(expires) {
+		expires = until.UTC().Truncate(time.Second)
+	}
+	if !expires.After(now) {
+		return ReadAccess{}, ErrNotRetained
+	}
 	id, value, err := c.createScopedToken(ctx, "homelab-home-restore-"+bucket, jurisdiction, bucket, []string{readID}, expires)
 	if err != nil {
 		return ReadAccess{}, err
+	}
+	if strings.TrimSpace(id) == "" || id != strings.TrimSpace(id) || strings.TrimSpace(value) == "" {
+		return ReadAccess{}, errors.New("provider returned an incomplete read access")
 	}
 	digest := sha256.Sum256([]byte(value))
 	return ReadAccess{TokenID: id, AccessKeyID: id, SecretAccessKey: hex.EncodeToString(digest[:]), ExpiresAt: expires}, nil
@@ -59,6 +79,23 @@ func (c *Client) IssueReadAccess(ctx context.Context, bucket, endpoint string, l
 // AwaitReadAccess waits until the provider accepts new read access: a fresh
 // token is refused for a short while.
 func AwaitReadAccess(ctx context.Context, bucket, endpoint string, access ReadAccess) error {
+	if strings.TrimSpace(bucket) == "" || strings.TrimSpace(endpoint) == "" ||
+		strings.TrimSpace(access.AccessKeyID) == "" || strings.TrimSpace(access.SecretAccessKey) == "" {
+		return errors.New("read access credentials are incomplete")
+	}
+	if access.ExpiresAt.IsZero() {
+		return awaitReadAccess(ctx, bucket, endpoint, access)
+	}
+	limited, cancel := context.WithDeadline(ctx, access.ExpiresAt)
+	defer cancel()
+	err := awaitReadAccess(limited, bucket, endpoint, access)
+	if !time.Now().Before(access.ExpiresAt) {
+		return ErrNotRetained
+	}
+	return err
+}
+
+func awaitReadAccess(ctx context.Context, bucket, endpoint string, access ReadAccess) error {
 	client := s3.New(s3.Options{
 		Region: "auto", BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider(access.AccessKeyID, access.SecretAccessKey, ""),
@@ -67,7 +104,7 @@ func AwaitReadAccess(ctx context.Context, bucket, endpoint string, access ReadAc
 	for {
 		found, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), MaxKeys: aws.Int32(1)})
 		if err == nil {
-			if len(found.Contents) == 0 {
+			if found == nil || len(found.Contents) == 0 {
 				return ErrStoreEmpty
 			}
 			return nil

@@ -5,6 +5,7 @@
  */
 import { getContext, setContext } from "svelte";
 import type { Readable } from "svelte/store";
+import type { ExistingHomeAssistantContext } from "#lib/adoption/existing-home-assistant.js";
 import type { ManagedServerAllowance } from "#lib/api/stacks.js";
 import type { Worker } from "#lib/api/workers.js";
 import type { FeatureFlag, FeaturesErrorKind } from "#lib/stores/features.js";
@@ -27,6 +28,7 @@ export interface CreationContext {
     readonly lane: WizardDeploymentLane;
     /** "kombify": this surface reaches servers with a Wallet item. */
     readonly walletSource: string;
+    readonly withoutAccount: boolean;
     readonly signedInAccount: SignedInOwnerAccount;
   };
   /**
@@ -80,6 +82,8 @@ export interface CreationContext {
   householdPeople(): Promise<HouseholdPeople>;
   /** The deployment this frame works on, when there is one. */
   readonly deploymentId: string | undefined;
+  /** Where a look at an existing Home Assistant comes back to. */
+  readonly existingHomeAssistant: ExistingHomeAssistantContext;
 }
 
 const CONTEXT_KEY = Symbol("creation-context");

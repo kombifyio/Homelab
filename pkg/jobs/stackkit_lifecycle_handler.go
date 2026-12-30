@@ -30,19 +30,40 @@ func RegisterStackKitLifecycleHandler(q *Queue, cfg StackKitLifecycleConfig) {
 func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 	return func(ctx context.Context, job *Job, q *Queue) (returnErr error) {
 		run := &stackKitLifecycleRun{cfg: cfg, job: job, q: q, denial: newRestoreActivationDenial(job)}
-		defer func() { run.denial.record(job, returnErr) }()
+		defer func() {
+			// The next process goes on with an interrupted job, so nothing is denied.
+			if !InterruptedByRestart(ctx) {
+				run.denial.record(job, returnErr)
+			}
+		}()
+		defer func() { run.recordServerRestore(ctx, returnErr) }()
 		defer func() { run.closeAutomaticUpdate(ctx) }()
+		// On any restart replay, immediately drop any stale pre-apply proof from
+		// an earlier process before any step runs.
+		if job != nil {
+			job.mu.RLock()
+			interrupted := job.Interrupted
+			job.mu.RUnlock()
+			if AfterRestart(ctx) || interrupted {
+				job.mutateResult(func(result map[string]interface{}) {
+					delete(result, WizardExtendApplyNotDispatchedKey)
+				})
+			}
+		}
 
 		if err := run.admitRequest(ctx); err != nil {
+			run.markAdvancedApplyNotDispatched(ctx)
 			return err
 		}
 		if err := run.resolveRelease(ctx); err != nil {
+			run.markAdvancedApplyNotDispatched(ctx)
 			return run.homeReachNotStarted(ctx, err)
 		}
 		if runJob := applicationJobRunner(run.req.Operation); runJob != nil {
 			return runJob(ctx, cfg, job, q, run.req, run.release)
 		}
 		if err := run.admitOperation(ctx); err != nil {
+			run.markAdvancedApplyNotDispatched(ctx)
 			return run.homeReachNotStarted(ctx, err)
 		}
 		job.setStep("stackkit_dispatch")
@@ -94,14 +115,14 @@ func applicationJobRunner(operation string) lifecycleJobRunner {
 		return runApplicationHomeGraphAdoptionJob
 	case operation == StackKitLifecycleApplicationHomeGraphSync:
 		return runApplicationHomeGraphJob
-	case operation == StackKitLifecycleApplicationHomeGraphLoxoneImport:
-		return runApplicationHomeGraphLoxoneImportJob
 	case IsApplicationConnectorLifecycleOperation(operation):
 		return runApplicationConnectorJob
 	case operation == StackKitLifecycleOwnApplication:
 		return runOwnApplicationJob
 	case operation == StackKitLifecycleMonitoringReconcile:
 		return runMonitoringReconcileJob
+	case IsApplicationSetupOperation(operation):
+		return runApplicationSetupJob
 	case IsApplicationLifecycleOperation(operation):
 		return runApplicationLifecycleJob
 	default:
@@ -134,6 +155,32 @@ func sequenceJobRunner(operation string) lifecycleJobRunner {
 // its preview.
 func (run *stackKitLifecycleRun) approvedUpgrade() bool {
 	return run.req.Operation == StackKitLifecycleUpgrade && run.req.OwnerApproved && !run.req.DryRun
+}
+
+// markAdvancedApplyNotDispatched records positive proof that an Advanced
+// change-set job failed during pre-dispatch admission before any node apply
+// command was sent. Restart replays fail closed: an earlier process may have
+// already dispatched apply before shutting down.
+func (run *stackKitLifecycleRun) markAdvancedApplyNotDispatched(ctx context.Context) {
+	op := run.req.Operation
+	if op == "" && run.job != nil {
+		op = stringFromInterface(run.job.Payload[operationField])
+	}
+	if op != StackKitLifecycleAdvancedChangeSet || run.job == nil {
+		return
+	}
+	run.job.mu.RLock()
+	interrupted := run.job.Interrupted
+	run.job.mu.RUnlock()
+	if AfterRestart(ctx) || interrupted {
+		run.job.mutateResult(func(result map[string]interface{}) {
+			delete(result, WizardExtendApplyNotDispatchedKey)
+		})
+		return
+	}
+	run.job.mutateResult(func(result map[string]interface{}) {
+		result[WizardExtendApplyNotDispatchedKey] = true
+	})
 }
 
 func (run *stackKitLifecycleRun) admitRequest(ctx context.Context) error {
@@ -298,8 +345,14 @@ func (run *stackKitLifecycleRun) admitPlan(ctx context.Context) error {
 		return NewPermanentError(err)
 	}
 	run.planHash = planHash
+	if err := run.stageServerRestore(ctx); err != nil {
+		return err
+	}
 	if err := run.requireActivationDecision(ctx, revision); err != nil {
 		return NewPermanentError(err)
+	}
+	if err := run.confirmServerRestore(ctx); err != nil {
+		return err
 	}
 	run.job.setStep("stackkit_dispatch")
 	run.q.UpdateProgress(run.job.ID, 30, "Dispatching "+operation+" against the admitted StackKits plan")
@@ -339,8 +392,13 @@ func (run *stackKitLifecycleRun) dispatch(ctx context.Context) error {
 	if run.activation.resume {
 		request, commandID = run.restoreRecoveryRequest()
 	}
+	run.activation.dispatched = isRestoreActivationLifecycle(run.req.Operation)
+	sendCtx := ctx
+	if run.startsRestoreActivation() {
+		sendCtx = unchangedSince(ctx, run.activation.since)
+	}
 	var err error
-	run.command, run.result, err = sendStackKitLifecycleCommand(ctx, run.cfg.Sender, commandID, request, run.release, run.planHash, run.activation.originalRelease)
+	run.command, run.result, err = sendStackKitLifecycleCommand(sendCtx, run.cfg.Sender, commandID, request, run.release, run.planHash, run.activation.originalRelease)
 	if isRestoreActivationLifecycle(run.req.Operation) {
 		return run.settleRestoreActivation(ctx, err)
 	}
@@ -447,11 +505,17 @@ func (run *stackKitLifecycleRun) refuseBusyServer(context.Context) error {
 
 // requireSuccess ends the job of a command the node reports as failed, with
 // the most exact cause it gave.
-func (run *stackKitLifecycleRun) requireSuccess(context.Context) error {
+func (run *stackKitLifecycleRun) requireSuccess(ctx context.Context) error {
 	if run.result.Success {
 		return nil
 	}
 	operation := run.req.Operation
+	if reason := RefusedStoredIntentReason(run.command.GetOperation(), run.result); reason != "" {
+		_, _ = AdmitRefusedHomeStackKitsRelease(ctx, RefusedHomeStackKitsRequest{
+			TenantID: run.req.TenantID, OwnerID: run.req.OwnerID, StackID: run.req.StackID, AgentID: run.req.AgentID,
+			JobID: run.job.ID, ExecutedVersion: run.command.GetRelease().GetVersion(), Published: run.release.Receipt().Version, Reason: reason,
+		})
+	}
 	if failure := typedStackKitFailureFromResult(run.result); failure.ReasonCode != "" {
 		return run.failWithResult(&StackKitLifecycleFailedError{Operation: operation, Failure: failure})
 	}
@@ -485,7 +549,7 @@ func (run *stackKitLifecycleRun) recordBackupEvidence(context.Context) error {
 		}
 		if stackkitcommand.IsRestoreActivationOperation(run.command.Operation) {
 			run.normalized[successField] = false
-			run.normalized["backup"] = unresolvedRestoreActivation(run.req, run.planHash, run.activation.checkpoint)["backup"]
+			run.normalized["backup"] = openRestoreActivation(restoreModeUnresolved, run.req, run.planHash, run.activation.checkpoint)["backup"]
 		}
 		return run.failWithResult(err)
 	}
@@ -493,7 +557,7 @@ func (run *stackKitLifecycleRun) recordBackupEvidence(context.Context) error {
 		return nil
 	}
 	run.normalized["backup"] = evidence
-	if run.req.Operation == StackKitLifecycleBackupRestoreActivate && evidence[resultModeField] == "recovered" {
+	if run.req.Operation == StackKitLifecycleBackupRestoreActivate && evidence[resultModeField] == RestoreModeRecovered {
 		run.normalized[successField] = false
 		return run.failWithResult(fmt.Errorf("restore activation failed; verified prior application state was recovered"))
 	}

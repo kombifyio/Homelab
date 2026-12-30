@@ -3,30 +3,48 @@ package stacks
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/activities"
+	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/ril/workflows"
 )
 
 var ErrGovernedOperationPending = errors.New("governed node operation has no terminal result")
 var ErrGovernedNodeFailed = errors.New("governed node operation failed")
+var ErrGovernedOutcomeUnclear = errors.New("governed rollback ended without a node result")
+
+// GovernedOperationStore is the canonical store surface used by governed
+// operation activities. *controlplane.PostgresStore satisfies it directly.
+type GovernedOperationStore interface {
+	controlplane.StackStore
+	controlplane.ServiceRuntimeStore
+	controlplane.ServerRuntimeStore
+	controlplane.JobStore
+	GetJobForRecovery(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error)
+}
 
 // GovernedOperationBackend is an adapter over the existing card authority,
 // canonical stores, route guardrails and StackKits lifecycle dispatcher.
 // One card admits one exact server; fleet orchestration cannot widen it.
 type GovernedOperationBackend struct {
 	Authority actions.Authority
-	Store     *controlplane.PostgresStore
+	Store     GovernedOperationStore
 	Orch      *orchestrator.Orchestrator
+}
+
+type governedCompensationSettler interface {
+	FailGovernedCompensation(ctx context.Context, req actions.GovernedCompensationSettlement) (*actions.GovernedCard, error)
 }
 
 func (b *GovernedOperationBackend) RunOperationActivity(ctx context.Context, activity string, input activities.OperationInput, state map[string]any) (map[string]any, error) {
@@ -51,7 +69,8 @@ func (b *GovernedOperationBackend) RunOperationActivity(ctx context.Context, act
 		// Resolve the separately approved recovery before consuming the primary
 		// approval. Its scope must be the same exact stack, server and worker.
 		compensation, err := b.card(ctx, input, input.CompensationID, true)
-		if err != nil || !sameOperationTarget(card, compensation) {
+		if err != nil || !sameOperationTarget(card, compensation) ||
+			(card.Status == "approved" && compensation.Status != "approved") {
 			return nil, actions.ErrApprovalRequired
 		}
 		return b.dispatch(ctx, input, card)
@@ -85,7 +104,8 @@ func (b *GovernedOperationBackend) card(ctx context.Context, input activities.Op
 	if !compensation && card.Approval.ReceiptRef != input.AuthorizationRef {
 		return nil, activities.ErrOperationAuthorization
 	}
-	if card.Status != "approved" && card.Status != "executing" && card.Status != "verifying" && card.Status != "completed" && card.Status != "failed" {
+	if card.Status != "approved" && card.Status != "executing" && card.Status != "verifying" && card.Status != "completed" && card.Status != "failed" &&
+		(!compensation || card.Status != string(actions.StatusDismissed)) {
 		return nil, actions.ErrApprovalRequired
 	}
 	return card, nil
@@ -242,33 +262,48 @@ func operationString(state map[string]any, key string) string {
 }
 
 func (b *GovernedOperationBackend) result(ctx context.Context, input activities.OperationInput, card *actions.GovernedCard, jobID, operation string, admitted actions.BeginResult) (*controlplane.Job, bool, error) {
-	job, err := b.Store.GetJob(ctx, input.TenantID, jobID)
-	if err != nil || job == nil || job.StackID != card.Template.StackID || job.Type != string(jobs.JobTypeStackKitLifecycle) {
-		return nil, false, controlplane.ErrNotFound
-	}
-	request, err := jobs.RILStackKitOperationFromJob(&jobs.Job{ID: job.ID, TargetID: job.StackID, Payload: job.Payload, Result: job.Result})
-	if err != nil || request.TenantID != input.TenantID || request.OwnerID != input.OwnerSubjectID || request.Operation != operation {
-		return nil, false, actions.ErrExecutionAdmission
-	}
-	receipt, _ := job.Result[jobs.RILOperationReceiptKey].(map[string]any)
 	// RequestDigest is not a persisted admission column. Recompute it from
 	// the stored admitted request when an executing card is resumed.
 	requestDigest, err := rilaction.ComputeRequestDigest(admitted.Request)
 	if err != nil {
 		return nil, false, actions.ErrExecutionAdmission
 	}
-	if err := validateGovernedOperationReceipt(input, card.ID, operation, admitted, requestDigest, receipt); err != nil {
+	job, err := b.boundJob(ctx, input, card, jobID, operation, admitted, requestDigest)
+	if err != nil {
 		return nil, false, err
 	}
 	if job.State == "pending" || job.State == "running" || job.State == "waiting" {
 		return job, true, nil
 	}
-	if job.State != "completed" || job.CompletedAt == nil || job.Result["schema_version"] != "homelab.stackkit-lifecycle-result/v1" ||
-		job.Result["kit_deployment_id"] != card.Template.StackID || job.Result["agent_id"] != admitted.Request.Target.RuntimeInstanceRef ||
-		job.Result["operation"] != operation || job.Result["success"] != true {
+	if job.State != "completed" || job.CompletedAt == nil || !operationResultIdentity(job, card, operation) || job.Result["success"] != true {
 		return job, false, ErrGovernedNodeFailed
 	}
 	return job, false, nil
+}
+
+func operationResultIdentity(job *controlplane.Job, card *actions.GovernedCard, operation string) bool {
+	return job.Result["schema_version"] == "homelab.stackkit-lifecycle-result/v1" &&
+		job.Result["kit_deployment_id"] == card.Template.StackID &&
+		job.Result["agent_id"] == card.Template.Target.RuntimeInstanceRef && job.Result["operation"] == operation
+}
+
+// boundJob reads the durable job only when its persisted intent and receipt
+// belong to exactly this card's admitted execution.
+func (b *GovernedOperationBackend) boundJob(ctx context.Context, input activities.OperationInput, card *actions.GovernedCard, jobID, operation string, admitted actions.BeginResult, requestDigest string) (*controlplane.Job, error) {
+	// GetJob leaves the persisted intent out, which the receipt is checked against.
+	job, err := b.Store.GetJobForRecovery(ctx, input.TenantID, jobID)
+	if err != nil || job == nil || job.StackID != card.Template.StackID || job.Type != string(jobs.JobTypeStackKitLifecycle) {
+		return nil, controlplane.ErrNotFound
+	}
+	request, err := jobs.RILStackKitOperationFromJob(&jobs.Job{ID: job.ID, TargetID: job.StackID, Payload: job.Payload, Result: job.Result})
+	if err != nil || request.TenantID != input.TenantID || request.OwnerID != input.OwnerSubjectID || request.Operation != operation {
+		return nil, actions.ErrExecutionAdmission
+	}
+	receipt, _ := job.Result[jobs.RILOperationReceiptKey].(map[string]any)
+	if err := validateGovernedOperationReceipt(input, card.ID, operation, admitted, requestDigest, receipt); err != nil {
+		return nil, err
+	}
+	return job, nil
 }
 
 func validateGovernedOperationReceipt(input activities.OperationInput, cardID, operation string, admitted actions.BeginResult, requestDigest string, receipt map[string]any) error {
@@ -354,6 +389,10 @@ func (b *GovernedOperationBackend) audit(ctx context.Context, input activities.O
 }
 
 func operationEvidence(request rilaction.Request, at time.Time) (rilaction.Evidence, error) {
+	return succeededEvidence(request, at, "stackkit-pinned-cli-verify", "stackkit-verify", "stackkit-verify-passed")
+}
+
+func succeededEvidence(request rilaction.Request, at time.Time, kind, check, summary string) (rilaction.Evidence, error) {
 	digest, err := rilaction.ComputeRequestDigest(request)
 	if err != nil {
 		return rilaction.Evidence{}, err
@@ -372,10 +411,10 @@ func operationEvidence(request rilaction.Request, at time.Time) (rilaction.Evide
 		ActionCardID: request.ActionCardID, ExecutionID: request.ExecutionID, TraceID: request.TraceID, TenantID: request.TenantID, StackID: request.StackID,
 		PrimitiveID: request.Primitive.ID, PrimitiveContractHash: request.Primitive.ContractHash, ResolvedPlanHash: request.ResolvedPlanHash,
 		RequestDigest: digest, ExecutorRef: executor, TargetRef: target, Status: "succeeded",
-		Verification: rilaction.VerificationEvidence{Kind: "stackkit-pinned-cli-verify", Status: "passed", RuntimeStateObserved: true,
-			Checks: []rilaction.VerificationCheck{{ID: "stackkit-verify", Status: "passed"}}},
+		Verification: rilaction.VerificationEvidence{Kind: kind, Status: "passed", RuntimeStateObserved: true,
+			Checks: []rilaction.VerificationCheck{{ID: check, Status: "passed"}}},
 		Recovery:     rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"},
-		SummaryCodes: []string{"stackkit-verify-passed"}, EvaluatedAt: at.UTC().Format(time.RFC3339Nano),
+		SummaryCodes: []string{summary}, EvaluatedAt: at.UTC().Format(time.RFC3339Nano),
 	}
 	return evidence, rilaction.ValidateEvidenceForRequest(request, evidence)
 }
@@ -410,6 +449,9 @@ func (b *GovernedOperationBackend) compensate(ctx context.Context, input activit
 		return nil, actions.ErrApprovalRequired
 	}
 	jobID := jobs.RILStackKitOperationJobID(input.TenantID, input.OwnerSubjectID, compensation.ID, input.IdempotencyKey)
+	if compensation.Status == "completed" || compensation.Status == "failed" {
+		return b.settledCompensation(ctx, input, card, compensation, jobID, state)
+	}
 	checkpoint := operationState(state, "compensation_result")
 	if saved := operationString(checkpoint, "job_id"); saved != "" &&
 		(saved != jobID || operationString(checkpoint, "card_id") != compensation.ID || operationString(checkpoint, "execution_id") != compensation.ExecutionID) {
@@ -419,7 +461,19 @@ func (b *GovernedOperationBackend) compensate(ctx context.Context, input activit
 	if errors.Is(err, controlplane.ErrNotFound) {
 		// With no workflow checkpoint, the deterministic reservation also
 		// closes a crash after enqueue but before the pending result was saved.
-		if operationString(checkpoint, "job_id") != "" || card.Status == "failed" {
+		if operationString(checkpoint, "job_id") != "" {
+			return nil, controlplane.ErrNotFound
+		}
+		if now := time.Now().UTC(); compensation.Status == string(actions.StatusDismissed) || actions.UnstartedAuthorityEnded(compensation, now) {
+			// The approved recovery never began. Closing its card proves that
+			// nobody else began it meanwhile or can still begin it. Another one
+			// needs a new decision of the owner.
+			if compensation, err = b.Authority.DismissUnstarted(ctx, input.TenantID, input.OwnerSubjectID, compensation.ID, now); err != nil {
+				return nil, err
+			}
+			return b.closeCompensated(ctx, input, card, compensation, map[string]any{"card_id": compensation.ID, "settled_by": jobs.RollbackNeverStarted})
+		}
+		if card.Status == "failed" {
 			return nil, controlplane.ErrNotFound
 		}
 		result, err := b.dispatch(ctx, input, compensation)
@@ -444,8 +498,9 @@ func (b *GovernedOperationBackend) compensate(ctx context.Context, input activit
 		return nil, actions.ErrExecutionAdmission
 	}
 	result := map[string]any{"job_id": jobID, "card_id": compensation.ID, "execution_id": compensation.ExecutionID}
+	copyRollbackGapCheckpoint(result, checkpoint)
 	job, pending, err := b.result(ctx, input, compensation, jobID, jobs.StackKitLifecycleRollback, compensated)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrGovernedNodeFailed) {
 		return result, err
 	}
 	if pending {
@@ -468,10 +523,470 @@ func (b *GovernedOperationBackend) compensate(ctx context.Context, input activit
 		result["pending"] = true
 		return result, nil
 	}
-	// The original card remains failed, never "completed" by a recovery job.
+	// The recovery card is closed first: a retry then finds its terminal state
+	// and only has to close the original card.
+	now := time.Now().UTC()
+	switch rollbackOutcome(job, compensation) {
+	case rollbackConverged:
+		evidence, err := succeededEvidence(compensated.Request, *job.CompletedAt, "stackkit-coordinated-rollback", "stackkit-rollback-verify", "stackkit-rollback-converged")
+		if err != nil {
+			// No contract-valid receipt can exist, for example because the
+			// rollback ended outside its approved window. It is then never
+			// reported as a success.
+			compensation, err = b.Authority.Fail(ctx, input.TenantID, compensation.ID, compensation.ExecutionID, "execution_unavailable", now)
+		} else {
+			compensation, err = b.Authority.Complete(ctx, input.TenantID, compensation.ID, evidence, "", now)
+		}
+		if err != nil {
+			return result, err
+		}
+	case rollbackFailed:
+		if compensation, err = b.Authority.Fail(ctx, input.TenantID, compensation.ID, compensation.ExecutionID, "stackkit_execution_failed", now); err != nil {
+			return result, err
+		}
+	default:
+		settled, err := b.settledRollback(ctx, input, card, compensation, job, state, result, now)
+		if err != nil {
+			return result, err
+		}
+		// Nobody but the server can prove a success, and its answer came too
+		// late for Homelab to save the restored setup. Fence both card
+		// terminalizations and the workflow run's failed transition in one
+		// transaction so a stale worker can never free either card.
+		return b.settleUnclearCompensation(ctx, input, card, compensation, job, state, result, settled, now)
+	}
+	return b.closeCompensated(ctx, input, card, compensation, result)
+}
+
+// settledRollback looks up what became of the exact rollback command of a job
+// that ended without the server's answer: a person settled its outcome, the
+// server answered later, or no server ever ran it. When a command record was
+// already removed, the gap is named on result and stays blocked until the
+// current owner documents an independently verified outcome for exactly this
+// operation. It never sends anything and never infers success.
+func (b *GovernedOperationBackend) settledRollback(ctx context.Context, input activities.OperationInput, card, compensation *actions.GovernedCard, job *controlplane.Job, state, result map[string]any, now time.Time) (jobs.RollbackRecord, error) {
+	if job.State != "failed" && job.State != "cancelled" {
+		return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+	}
+	if job.CompletedAt == nil {
+		return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+	}
+	settled, err := jobs.ReadRollbackRecord(ctx, b.Orch.StackKitCommander(), input.TenantID, compensation.Template.Target.RuntimeInstanceRef,
+		job.ID, job.CreatedAt, *job.CompletedAt)
+	if err != nil {
+		return jobs.RollbackRecord{}, fmt.Errorf("%w: %w", ErrGovernedOutcomeUnclear, err)
+	}
+	if settled.Gap != "" {
+		return b.resolveRollbackRecordGap(ctx, input, card, compensation, job, state, result, settled, now)
+	}
+	// A retained command supersedes the missing-record question. A retained
+	// unknown result stays blocked on the normal Guard resolution path.
+	clearRollbackGapForNonGapObservation(operationState(state, workflow.CompensationResultContextKey), result)
+	if settled.Source == "" {
+		return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+	}
+	if settled.Source == jobs.RollbackSettledByServer && !lateRollbackAnswer(job, compensation, settled.Result) {
+		return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+	}
+	return settled, nil
+}
+
+// resolveRollbackRecordGap names a missing-record gap in the compensation
+// checkpoint and accepts only a committed, independently verified owner
+// resolution tied to this exact operation, server, and current owner. When
+// newer evidence points to a different missing command (or incompatible gap),
+// the earlier resolution never auto-resolves it: the gap explicitly re-opens at
+// a strictly higher revision while preserving the former resolution for audit.
+func (b *GovernedOperationBackend) resolveRollbackRecordGap(ctx context.Context, input activities.OperationInput, card, compensation *actions.GovernedCard, job *controlplane.Job, state, result map[string]any, settled jobs.RollbackRecord, now time.Time) (jobs.RollbackRecord, error) {
+	checkpoint := operationState(state, workflow.CompensationResultContextKey)
+	agentID := compensation.Template.Target.RuntimeInstanceRef
+	prevGap := operationString(checkpoint, workflow.RollbackGapField)
+	prevMissingID := operationString(checkpoint, workflow.RollbackGapMissingCommandKey)
+	prevDetectedAt := operationString(checkpoint, workflow.RollbackGapDetectedAtField)
+	prevRevision, hasPrev := operationInt64(checkpoint, workflow.RollbackGapRevisionField)
+	priorResolutions := workflow.ExtractPriorRollbackGapResolutions(checkpoint)
+
+	if res, ok := workflow.ExtractRollbackGapResolution(checkpoint); ok {
+		if !validRollbackGapResolutionIdentity(input, card, compensation, job, state, prevRevision, hasPrev, res) {
+			// Tampered or malformed committed resolution: fail closed without
+			// lowering gap_revision or closing the run.
+			return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+		}
+		if !workflow.RollbackGapResolutionMatchesEvidence(res, settled.Gap, settled.MissingCommandID) {
+			// Evidence changed (e.g. an earlier renewal was also removed by
+			// retention after a later missing renewal was confirmed). Never
+			// auto-resolve the different command: explicitly re-open at a
+			// strictly higher revision and retain the former resolution for audit.
+			nextRevision := prevRevision
+			if res.Revision > nextRevision {
+				nextRevision = res.Revision
+			}
+			nextRevision++
+			detectedAt := now.UTC().Format(time.RFC3339Nano)
+			if res.MissingCommandID == settled.MissingCommandID && prevDetectedAt != "" {
+				detectedAt = prevDetectedAt
+			}
+			result[workflow.RollbackGapAgentIDField] = agentID
+			result[workflow.RollbackGapField] = settled.Gap
+			result[workflow.RollbackGapMissingCommandKey] = settled.MissingCommandID
+			result[workflow.RollbackGapDetectedAtField] = detectedAt
+			result[workflow.RollbackGapRevisionField] = nextRevision
+			delete(result, workflow.RollbackGapResolutionField)
+			prior := workflow.AppendPriorRollbackGapResolution(priorResolutions, res)
+			if len(prior) > 0 {
+				result[workflow.RollbackGapPriorResolutionsField] = prior
+			}
+			return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+		}
+		server, err := b.Store.GetServerRuntime(ctx, input.TenantID, card.ServerID)
+		if err != nil {
+			if !errors.Is(err, controlplane.ErrNotFound) {
+				// Transient store error: keep the committed resolution intact.
+				return jobs.RollbackRecord{}, fmt.Errorf("%w: %w", ErrGovernedOutcomeUnclear, err)
+			}
+			return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+		}
+		if server == nil || server.OwnerSubjectID != input.OwnerSubjectID || server.WorkerID != agentID {
+			return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+		}
+		result[workflow.RollbackGapAgentIDField] = agentID
+		result[workflow.RollbackGapField] = res.Gap
+		result[workflow.RollbackGapMissingCommandKey] = res.MissingCommandID
+		if prevDetectedAt != "" {
+			result[workflow.RollbackGapDetectedAtField] = prevDetectedAt
+		}
+		result[workflow.RollbackGapRevisionField] = res.Revision
+		result[workflow.RollbackGapResolutionField] = checkpoint[workflow.RollbackGapResolutionField]
+		if len(priorResolutions) > 0 {
+			result[workflow.RollbackGapPriorResolutionsField] = priorResolutions
+		}
+		return jobs.RollbackRecord{
+			Source:           jobs.RollbackSettledByOperator,
+			Gap:              res.Gap,
+			MissingCommandID: res.MissingCommandID,
+			Disposition:      res.Disposition,
+			Revision:         res.Revision,
+		}, nil
+	}
+
+	nextRevision := int64(1)
+	detectedAt := now.UTC().Format(time.RFC3339Nano)
+	if hasPrev && prevRevision >= 1 {
+		if prevGap == settled.Gap && prevMissingID == settled.MissingCommandID {
+			nextRevision = prevRevision
+			if prevDetectedAt != "" {
+				detectedAt = prevDetectedAt
+			}
+		} else {
+			nextRevision = prevRevision + 1
+			if prevMissingID == settled.MissingCommandID && prevDetectedAt != "" {
+				detectedAt = prevDetectedAt
+			}
+		}
+	}
+	result[workflow.RollbackGapAgentIDField] = agentID
+	result[workflow.RollbackGapField] = settled.Gap
+	result[workflow.RollbackGapMissingCommandKey] = settled.MissingCommandID
+	result[workflow.RollbackGapDetectedAtField] = detectedAt
+	result[workflow.RollbackGapRevisionField] = nextRevision
+	delete(result, workflow.RollbackGapResolutionField)
+	if len(priorResolutions) > 0 {
+		result[workflow.RollbackGapPriorResolutionsField] = priorResolutions
+	}
+	return jobs.RollbackRecord{}, ErrGovernedOutcomeUnclear
+}
+
+func validRollbackGapResolutionIdentity(input activities.OperationInput, card, compensation *actions.GovernedCard, job *controlplane.Job, state map[string]any, checkpointRevision int64, hasCheckpointRevision bool, res workflow.RollbackGapResolution) bool {
+	runID := operationString(state, "run_id")
+	note := strings.TrimSpace(res.Note)
+	return runID != "" && res.RunID == runID &&
+		res.TenantID == input.TenantID &&
+		res.OwnerID == input.OwnerSubjectID &&
+		res.ActorID == input.OwnerSubjectID &&
+		res.ServerID == card.ServerID &&
+		res.CardID == card.ID &&
+		res.CompensationCardID == compensation.ID &&
+		res.ExecutionID == compensation.ExecutionID &&
+		res.JobID == job.ID &&
+		res.AgentID == compensation.Template.Target.RuntimeInstanceRef &&
+		workflow.VerifiedRollbackGapDisposition(res.Disposition) &&
+		note != "" && len(note) <= agentcontrol.MaxOperatorNoteBytes &&
+		hasCheckpointRevision && res.PriorRevision >= 1 && res.Revision == res.PriorRevision+1 && res.Revision == checkpointRevision
+}
+
+func copyRollbackGapCheckpoint(dst, src map[string]any) {
+	if dst == nil || src == nil {
+		return
+	}
+	for _, key := range []string{
+		workflow.RollbackGapAgentIDField, workflow.RollbackGapField, workflow.RollbackGapMissingCommandKey,
+		workflow.RollbackGapRevisionField, workflow.RollbackGapDetectedAtField, workflow.RollbackGapResolutionField,
+		workflow.RollbackGapPriorResolutionsField,
+	} {
+		if value, exists := src[key]; exists {
+			dst[key] = value
+		}
+	}
+}
+
+func clearRollbackGapForNonGapObservation(checkpoint, result map[string]any) {
+	if checkpoint == nil || result == nil {
+		return
+	}
+	prevRevision, hasPrev := operationInt64(checkpoint, workflow.RollbackGapRevisionField)
+	prevGap := operationString(checkpoint, workflow.RollbackGapField)
+	res, hasRes := workflow.ExtractRollbackGapResolution(checkpoint)
+	if !hasRes && !workflow.IsRollbackGap(prevGap) {
+		return
+	}
+	nextRevision := int64(0)
+	if hasPrev && prevRevision > 0 {
+		nextRevision = prevRevision
+	}
+	if hasRes && res.Revision > nextRevision {
+		nextRevision = res.Revision
+	}
+	nextRevision++
+	delete(result, workflow.RollbackGapField)
+	delete(result, workflow.RollbackGapMissingCommandKey)
+	delete(result, workflow.RollbackGapDetectedAtField)
+	delete(result, workflow.RollbackGapResolutionField)
+	result[workflow.RollbackGapRevisionField] = nextRevision
+	if hasRes {
+		prior := workflow.AppendPriorRollbackGapResolution(workflow.ExtractPriorRollbackGapResolutions(checkpoint), res)
+		if len(prior) > 0 {
+			result[workflow.RollbackGapPriorResolutionsField] = prior
+		}
+	}
+}
+
+func operationInt64(state map[string]any, key string) (int64, bool) {
+	if state == nil {
+		return 0, false
+	}
+	switch value := state[key].(type) {
+	case int64:
+		return value, true
+	case int:
+		return int64(value), true
+	case int32:
+		return int64(value), true
+	case float64:
+		i := int64(value)
+		return i, float64(i) == value
+	case json.Number:
+		i, err := value.Int64()
+		return i, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// lateRollbackAnswer reports whether the answer that arrived after the job had
+// ended is one the job itself would have accepted.
+func lateRollbackAnswer(job *controlplane.Job, card *actions.GovernedCard, late map[string]any) bool {
+	answered := *job
+	answered.State = "failed"
+	answered.Result = map[string]any{
+		"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": card.Template.StackID,
+		"agent_id": card.Template.Target.RuntimeInstanceRef, "operation": jobs.StackKitLifecycleRollback,
+		"success": false, "command_result": late["command_result"],
+	}
+	succeeded := operationState(late, "command_result")["status"] == "success"
+	return late["success"] == succeeded && rollbackOutcome(&answered, card) == rollbackFailed
+}
+
+// settledCompensation repeats the answer of a recovery card that is already
+// closed. It never dispatches and never reacquires the card.
+func (b *GovernedOperationBackend) settledCompensation(ctx context.Context, input activities.OperationInput, card, compensation *actions.GovernedCard, jobID string, state map[string]any) (map[string]any, error) {
+	if compensation.IdempotencyKey != input.IdempotencyKey || compensation.ExecutionAdmission == nil {
+		return nil, actions.ErrExecutionAdmission
+	}
+	admitted := actions.BeginResult{Admission: *compensation.ExecutionAdmission}
+	admitted.Request.ExecutionID = compensation.ExecutionID
+	admitted.Request.Target = compensation.Template.Target
+	job, err := b.Store.GetJobForRecovery(ctx, input.TenantID, jobID)
+	if err != nil || job == nil {
+		return nil, controlplane.ErrNotFound
+	}
+	// The admission digest covers the request digest, which a closed card
+	// keeps only inside its receipt.
+	receipt, _ := job.Result[jobs.RILOperationReceiptKey].(map[string]any)
+	requestDigest := operationString(receipt, "request_digest")
+	if compensation.Evidence != nil {
+		requestDigest = compensation.Evidence.RequestDigest
+	}
+	if job, err = b.boundJob(ctx, input, compensation, jobID, jobs.StackKitLifecycleRollback, admitted, requestDigest); err != nil {
+		return nil, err
+	}
+	outcome := rollbackOutcome(job, compensation)
+	switch {
+	case compensation.Status == "completed" && compensation.Evidence != nil && outcome == rollbackConverged:
+	case compensation.Status == "failed" && compensation.ErrorCode == "stackkit_execution_failed" && outcome == rollbackFailed:
+	case compensation.Status == "failed" && compensation.ErrorCode == "execution_unavailable" && outcome == rollbackConverged:
+	case compensation.Status == "failed" && compensation.ErrorCode == "execution_unavailable" && outcome == rollbackUnclear &&
+		(job.State == "failed" || job.State == "cancelled"):
+		// Always re-observe command evidence, live ownership, and prior
+		// resolutions before closing the original card or workflow run so a
+		// retry after any interruption can never bypass an open or changed gap
+		// or close without attribution.
+		now := time.Now().UTC()
+		result := map[string]any{"job_id": jobID, "card_id": compensation.ID, "execution_id": compensation.ExecutionID}
+		copyRollbackGapCheckpoint(result, operationState(state, workflow.CompensationResultContextKey))
+		settled, err := b.settledRollback(ctx, input, card, compensation, job, state, result, now)
+		if err != nil {
+			return result, err
+		}
+		return b.settleUnclearCompensation(ctx, input, card, compensation, job, state, result, settled, now)
+	default:
+		return nil, actions.ErrCardConflict
+	}
+	result := map[string]any{"job_id": jobID, "card_id": compensation.ID, "execution_id": compensation.ExecutionID}
+	return b.closeCompensated(ctx, input, card, compensation, result)
+}
+
+func (b *GovernedOperationBackend) settleUnclearCompensation(ctx context.Context, input activities.OperationInput, card, compensation *actions.GovernedCard, job *controlplane.Job, state, result map[string]any, settled jobs.RollbackRecord, now time.Time) (map[string]any, error) {
+	checkpoint := operationState(state, workflow.CompensationResultContextKey)
+	expectedRev, ok := checkpointGapRevision(checkpoint)
+	if !ok {
+		return nil, ErrGovernedOutcomeUnclear
+	}
+	settledResult := make(map[string]any, len(result)+5)
+	for k, v := range result {
+		settledResult[k] = v
+	}
+	settledResult["settled_by"] = settled.Source
+	settledResult["disposition"] = settled.Disposition
+	settledResult["revision"] = settled.Revision
+	settledResult["compensation_failed"] = true
+
+	var gapRes *workflow.RollbackGapResolution
+	if settled.Gap != "" {
+		res, ok := workflow.ExtractRollbackGapResolution(checkpoint)
+		if !ok || !validRollbackGapResolutionIdentity(input, card, compensation, job, state, expectedRev, expectedRev >= 1, res) ||
+			!workflow.RollbackGapResolutionMatchesEvidence(res, settled.Gap, settled.MissingCommandID) {
+			return nil, ErrGovernedOutcomeUnclear
+		}
+		gapRes = &res
+	}
+
+	if settler, ok := b.Authority.(governedCompensationSettler); ok {
+		runID := operationString(state, "run_id")
+		if runID == "" {
+			return nil, actions.ErrExecutionAdmission
+		}
+		stepErr := fmt.Errorf("%w: %s", workflow.ErrCompensationFailed, input.Operation).Error()
+		if _, err := settler.FailGovernedCompensation(ctx, actions.GovernedCompensationSettlement{
+			Run: workflow.FinalizeCompensatingRollbackRequest{
+				TenantID:                 input.TenantID,
+				OwnerID:                  input.OwnerSubjectID,
+				RunID:                    runID,
+				ServerID:                 card.ServerID,
+				CardID:                   card.ID,
+				CompensationCardID:       compensation.ID,
+				CompensationExecutionID:  compensation.ExecutionID,
+				JobID:                    job.ID,
+				AgentID:                  compensation.Template.Target.RuntimeInstanceRef,
+				ExpectedGapRevision:      expectedRev,
+				ObservedGap:              settled.Gap,
+				ObservedMissingCommandID: settled.MissingCommandID,
+				GapResolution:            gapRes,
+				CompensationResult:       settledResult,
+				StepError:                stepErr,
+				Now:                      now,
+			},
+			OriginalCardID:          card.ID,
+			OriginalExecutionID:     card.ExecutionID,
+			OriginalErrorCode:       "stackkit_execution_failed",
+			CompensationCardID:      compensation.ID,
+			CompensationExecutionID: compensation.ExecutionID,
+			CompensationErrorCode:   "execution_unavailable",
+			Now:                     now,
+		}); err != nil {
+			// Do not leak settled_by/compensation_failed into run context when
+			// the fenced settlement transaction was rejected or rolled back.
+			return nil, err
+		}
+		settledResult["run_finalized"] = true
+		return settledResult, nil
+	}
+
+	var err error
+	if compensation.Status != "failed" {
+		if compensation, err = b.Authority.Fail(ctx, input.TenantID, compensation.ID, compensation.ExecutionID, "execution_unavailable", now); err != nil {
+			return nil, err
+		}
+	}
+	delete(settledResult, "compensation_failed")
+	closed, err := b.closeCompensated(ctx, input, card, compensation, settledResult)
+	if err != nil {
+		return nil, err
+	}
+	return closed, nil
+}
+
+func checkpointGapRevision(checkpoint map[string]any) (int64, bool) {
+	if checkpoint == nil {
+		return 0, true
+	}
+	raw, exists := checkpoint[workflow.RollbackGapRevisionField]
+	if !exists || raw == nil {
+		return 0, true
+	}
+	rev, ok := operationInt64(checkpoint, workflow.RollbackGapRevisionField)
+	if !ok || rev < 0 {
+		return 0, false
+	}
+	return rev, true
+}
+
+// closeCompensated closes the original card, which stays failed and is never
+// "completed" by a recovery job, and reports the closed recovery card.
+func (b *GovernedOperationBackend) closeCompensated(ctx context.Context, input activities.OperationInput, card, compensation *actions.GovernedCard, result map[string]any) (map[string]any, error) {
 	if _, err := b.Authority.Fail(ctx, input.TenantID, card.ID, card.ExecutionID, "stackkit_execution_failed", time.Now().UTC()); err != nil {
 		return result, err
 	}
-	result["compensated"] = true
+	if compensation.Status == "completed" {
+		result["compensated"] = true
+	} else {
+		result["compensation_failed"] = true
+	}
 	return result, nil
+}
+
+const (
+	rollbackUnclear = iota
+	rollbackConverged
+	rollbackFailed
+)
+
+// rollbackOutcome reads what the node itself proved. A finished job without
+// the node's own rollback answer (lost connection, reclaimed process,
+// contradicting result) proves neither success nor failure.
+func rollbackOutcome(job *controlplane.Job, card *actions.GovernedCard) int {
+	if job.CompletedAt == nil || !operationResultIdentity(job, card, jobs.StackKitLifecycleRollback) {
+		return rollbackUnclear
+	}
+	answer := operationState(job.Result, "command_result")
+	data := operationState(answer, "data")
+	if answer["schemaVersion"] != "stackkit.command-result/v1" || answer["command"] != "stackkit advanced rollback run" {
+		return rollbackUnclear
+	}
+	report := data["schemaVersion"] == "stackkit.rollback-result/v1"
+	converged := answer["status"] == "success" && report && data["status"] == "converged" && data["runtimeVerified"] == true
+	switch {
+	case job.State == "completed" && job.Result["success"] == true && converged:
+		return rollbackConverged
+	case job.State != "failed" || job.Result["success"] != false:
+		return rollbackUnclear
+	case converged:
+		// The server is back, but Homelab could not save the restored setup.
+		// The job ended for good, so the rollback as a whole failed.
+		return rollbackFailed
+	case answer["status"] == "failed" && (report && data["status"] == "failed" || data["schemaVersion"] == "stackkit.actionable-error/v1"):
+		return rollbackFailed
+	case answer["status"] == "denied" && data["schemaVersion"] == "stackkit.operation-denial/v1":
+		return rollbackFailed
+	}
+	return rollbackUnclear
 }

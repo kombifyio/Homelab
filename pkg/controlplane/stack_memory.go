@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/pkg/backupstore"
 )
 
 func (s *MemoryStore) CreateStack(_ context.Context, req CreateStackRequest) (*Stack, error) {
@@ -111,13 +113,45 @@ func (s *MemoryStore) ListOwnerHomelabSpecs(_ context.Context, tenantID, ownerSu
 	return out, nil
 }
 
-func (s *MemoryStore) SoftDeleteStack(_ context.Context, tenantID, stackID string) error {
+func (s *MemoryStore) OwnerHomelabRemoved(_ context.Context, tenantID, ownerSubjectID, homelabID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	removed := false
+	for _, stack := range s.stacks {
+		if stack.TenantID != tenantID || stack.OwnerSubjectID != ownerSubjectID || (stack.HomelabID != homelabID && stack.HomelabID != "") {
+			continue
+		}
+		if stack.DeletedAt == nil {
+			return false, nil
+		}
+		removed = removed || stack.HomelabID == homelabID
+	}
+	return removed, nil
+}
+
+func (s *MemoryStore) SoftDeleteStack(ctx context.Context, tenantID, stackID string) error {
+	return s.archiveStack(ctx, tenantID, stackID, nil)
+}
+
+// ConfirmDestroyedStack is reserved for a completed teardown. A reset,
+// orphan cleanup or other soft delete is never proof of a home end.
+func (s *MemoryStore) ConfirmDestroyedStack(ctx context.Context, tenantID, stackID string, end backupstore.HomeEnd) error {
+	if strings.TrimSpace(end.OwnerID) == "" || strings.TrimSpace(end.JobID) == "" {
+		return ErrConflict
+	}
+	return s.archiveStack(ctx, tenantID, stackID, &end)
+}
+
+func (s *MemoryStore) archiveStack(_ context.Context, tenantID, stackID string, end *backupstore.HomeEnd) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	stack, ok := s.stacks[stackID]
 	if !ok || stack.TenantID != tenantID || stack.DeletedAt != nil {
 		return ErrNotFound
+	}
+	if end != nil && stack.OwnerSubjectID != end.OwnerID {
+		return ErrConflict
 	}
 	now := s.now()
 	stack.DeletedAt = &now
@@ -136,14 +170,19 @@ func (s *MemoryStore) purgeDeletedStackContentLocked(tenantID, stackID string) {
 	delete(stack.Config, "user_config")
 	delete(stack.Config, "user_config_raw")
 	delete(stack.Config, "stack_spec_v2")
+	delete(stack.Config, "import_candidate_inventory")
+	delete(stack.Config, "import_candidate_validation")
+	delete(stack.Config, "import_candidate_successor_sha256")
 	delete(stack.Config, pendingSettlementKey)
 	delete(stack.Config, homeReachChangeKey)
+	delete(stack.Config, rolledBackSetupKey)
 	s.stacks[stackID] = stack
 	for id, job := range s.jobs {
 		if job.TenantID == tenantID && job.StackID == stackID {
 			job.Payload = cloneMap(job.Payload)
 			delete(job.Payload, "spec")
 			delete(job.Payload, "stack_spec_v2")
+			delete(job.Payload, "import_candidate_validation")
 			s.jobs[id] = job
 		}
 	}
@@ -214,11 +253,22 @@ func (s *MemoryStore) compareAndSwapStackConfigLocked(prepared StackConfigCAS) (
 	if !stack.UpdatedAt.Equal(prepared.ExpectedUpdatedAt) {
 		return nil, ErrConflict
 	}
+	if prepared.RequireNoJobs {
+		for _, job := range s.jobs {
+			if job.TenantID == prepared.TenantID && job.StackID == prepared.StackID {
+				return nil, ErrConflict
+			}
+		}
+	}
 	config, err := settlePendingStackSpec(stack.Config, prepared)
 	if err != nil {
 		return nil, err
 	}
 	config, err = keepHomeReachChange(stack.Config, config, prepared.HomeReach)
+	if err != nil {
+		return nil, err
+	}
+	config, err = keepRolledBackSetup(stack.Config, config, prepared.RolledBackSetup)
 	if err != nil {
 		return nil, err
 	}

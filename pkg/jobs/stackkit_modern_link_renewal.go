@@ -40,8 +40,9 @@ const (
 	ModernLinkFreshFor = 90 * time.Minute
 	// ModernLinkRecheckNeedsPerson is how often a renewal that needs the
 	// person is tried again when its refusal is decided before any command
-	// (an old Guard, a pinned release below the link contract): the person's
-	// fix is then picked up without a rollout.
+	// (an old Guard, a pinned release below the link contract, another Cloud
+	// address): the fix, or the recorded address coming back, is then picked up
+	// without a rollout.
 	ModernLinkRecheckNeedsPerson = time.Hour
 
 	ModernLinkDueLease       = "lease"
@@ -56,12 +57,13 @@ const (
 	// ModernLinkReasonApplyRequired: a node answered pending-apply (its kernel
 	// link is gone, after a reboot) and the link did not verify.
 	ModernLinkReasonApplyRequired = "link_apply_required"
-	// ModernLinkReasonAddressChanged: the Cloud server's public IPv4 is not the
-	// one the link is bound to; re-binding is the rollout's link phase.
+	// ModernLinkReasonAddressChanged: the Cloud server has a usable public IPv4
+	// that is not the one the link is bound to; re-binding is the rollout's link
+	// phase. A server without a usable address now is not a changed address.
 	ModernLinkReasonAddressChanged = "modern_cloud_address_changed"
 	// ModernLinkReasonServerOffline: the sweeper found a node's Guard offline.
 	ModernLinkReasonServerOffline = "server_offline"
-	// ModernLinkReasonRecordUnavailable: the link row could not be read.
+	// ModernLinkReasonRecordUnavailable: the link or server record could not be read.
 	ModernLinkReasonRecordUnavailable = "modern_link_record_unavailable"
 )
 
@@ -393,14 +395,21 @@ func (r *modernLinkRenewalRun) prepare(ctx context.Context) (string, string, str
 		return controlplane.FederationLinkNeedsPerson, stackkitcommand.LinkReasonStackKitsUnavailable, "", err
 	}
 	if r.cfg.StackKitServerPublicIPv4 == nil {
-		return controlplane.FederationLinkFailed, stackkitcommand.LinkReasonCloudNoPublicAddress, link.CloudServerID,
+		return controlplane.FederationLinkFailed, ModernLinkReasonRecordUnavailable, link.CloudServerID,
 			errors.New("the Cloud server's public address cannot be read")
 	}
 	address, ok, err := r.cfg.StackKitServerPublicIPv4(ctx, r.tenantID, r.ownerID, link.CloudServerID)
 	if err != nil {
-		return controlplane.FederationLinkFailed, stackkitcommand.LinkReasonCloudNoPublicAddress, link.CloudServerID, err
+		return controlplane.FederationLinkFailed, ModernLinkReasonRecordUnavailable, link.CloudServerID, err
 	}
-	if bound, parseErr := netip.ParseAddr(link.CloudAddress); !ok || parseErr != nil || address != bound {
+	// No usable address now (an incomplete inventory, for example) says nothing
+	// about the binding: the check failed and the backoff tries it again.
+	if !ok || !stackkitcommand.ValidLinkPeerAddress(address.String()) {
+		return controlplane.FederationLinkFailed, stackkitcommand.LinkReasonCloudNoPublicAddress, link.CloudServerID,
+			errors.New(stackkitcommand.LinkReasonCloudNoPublicAddress + ": the Cloud server reports no directly routable public IPv4 address now")
+	}
+	// Another address is never adopted here.
+	if bound, parseErr := netip.ParseAddr(link.CloudAddress); parseErr != nil || address != bound {
 		return controlplane.FederationLinkNeedsPerson, ModernLinkReasonAddressChanged, link.CloudServerID,
 			errors.New(ModernLinkReasonAddressChanged + ": the Cloud server's public address is not the one the link is bound to")
 	}
@@ -598,11 +607,19 @@ func MergeModernLinkFromRollout(current, next *controlplane.FederationLink) *con
 }
 
 // ModernLinkRecheckable reports whether a needs-person row is tried again:
-// only refusals decided before any command, which the person fixes outside
-// the homelab (updating Guard, a newer pinned release).
+// only refusals decided before any command, which clear outside the homelab
+// (updating Guard, a newer pinned release, the Cloud server showing the
+// recorded address again). The new try runs every check of prepare first, so
+// a Cloud address that still differs is refused again with nothing sent.
 func ModernLinkRecheckable(link controlplane.FederationLink) bool {
-	return link.Outcome == controlplane.FederationLinkNeedsPerson &&
-		(link.ReasonCode == stackkitcommand.LinkReasonGuardUpdateRequired || link.ReasonCode == stackkitcommand.LinkReasonStackKitsUnavailable)
+	if link.Outcome != controlplane.FederationLinkNeedsPerson {
+		return false
+	}
+	switch link.ReasonCode {
+	case stackkitcommand.LinkReasonGuardUpdateRequired, stackkitcommand.LinkReasonStackKitsUnavailable, ModernLinkReasonAddressChanged:
+		return true
+	}
+	return false
 }
 
 // ModernLinkBackoff is the wait before the next try after attempts failures:
@@ -723,6 +740,9 @@ func modernLinkShown(link controlplane.FederationLink, homeOnline, cloudOnline b
 		return ModernLinkShownDisconnected, ModernLinkReasonServerOffline, link.HomeServerID
 	case !cloudOnline:
 		return ModernLinkShownDisconnected, ModernLinkReasonServerOffline, link.CloudServerID
+	case link.Outcome == controlplane.FederationLinkFailed && link.ReasonCode == stackkitcommand.LinkReasonCloudNoPublicAddress &&
+		(!link.LinkUp || !now.Before(link.LeaseNotAfter)):
+		return ModernLinkShownDisconnected, link.ReasonCode, link.CloudServerID
 	case !now.Before(link.LeaseNotAfter):
 		return ModernLinkShownDisconnected, ModernLinkReasonLeaseLapsed, ""
 	case !link.LinkUp:

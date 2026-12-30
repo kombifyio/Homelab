@@ -113,6 +113,9 @@ func (m *DomainMonitor) candidates(ctx context.Context, tenantID, ownerID string
 		}
 		if desired != nil && desired.OwnerSubjectID == stack.OwnerSubjectID {
 			add(desired.ServerID, desired.Domain, desired.Expectations, desired.Revision, nil)
+			for _, extra := range desired.AdditionalDomainNames() {
+				add(desired.ServerID, extra, additionalDomainExpectations(desired.Expectations, extra), desired.Revision, nil)
+			}
 		}
 		for _, server := range byServer {
 			host, _ := server.Metadata["host"].(map[string]any)
@@ -136,10 +139,23 @@ func (m *DomainMonitor) candidates(ctx context.Context, tenantID, ownerID string
 			}
 		}
 		if desired != nil && desired.OwnerSubjectID == stack.OwnerSubjectID {
+			additionalSet := map[string]struct{}{}
+			for _, extra := range desired.AdditionalDomainNames() {
+				additionalSet[extra] = struct{}{}
+			}
 			for _, candidate := range byID {
-				if candidate.target.StackID == stack.ID && candidate.target.ServerID == desired.ServerID && candidate.row.Domain == desired.Domain {
+				if candidate.target.StackID != stack.ID || candidate.target.ServerID != desired.ServerID {
+					continue
+				}
+				if candidate.row.Domain == desired.Domain {
 					candidate.target.RoutingRevision, candidate.row.RoutingRevision = desired.Revision, desired.Revision
 					candidate.expected = CloneExpectations(desired.Expectations)
+					if candidate.row.TLSPort != 443 {
+						candidate.expected.TLS = TLSExpectation{Hostname: candidate.row.Domain}
+					}
+				} else if _, ok := additionalSet[candidate.row.Domain]; ok {
+					candidate.target.RoutingRevision, candidate.row.RoutingRevision = desired.Revision, desired.Revision
+					candidate.expected = additionalDomainExpectations(desired.Expectations, candidate.row.Domain)
 					if candidate.row.TLSPort != 443 {
 						candidate.expected.TLS = TLSExpectation{Hostname: candidate.row.Domain}
 					}
@@ -157,6 +173,24 @@ func (m *DomainMonitor) candidates(ctx context.Context, tenantID, ownerID string
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].row.ID < result[j].row.ID })
 	return result, nil
+}
+
+func additionalDomainExpectations(all Expectations, domain string) Expectations {
+	out := Expectations{
+		DNS: []DNSRecord{},
+		TLS: TLSExpectation{Hostname: domain},
+	}
+	for _, rec := range all.DNS {
+		if rec.Name == domain || strings.HasSuffix(rec.Name, "."+domain) {
+			copyRec := rec
+			copyRec.Values = append([]string(nil), rec.Values...)
+			out.DNS = append(out.DNS, copyRec)
+		}
+	}
+	if all.TLS.Hostname == domain || strings.HasSuffix(all.TLS.Hostname, "."+domain) {
+		out.TLS = all.TLS
+	}
+	return out
 }
 
 func domainEndpoint(raw string) (string, int, bool) {

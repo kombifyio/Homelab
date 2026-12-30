@@ -4,10 +4,8 @@
   Displays wizard progress as an ordered list of steps and the navigation
   buttons (Back/Next/Create) on the same line.
 
-  A blocked "Next" or "Create" stays focusable and announces itself with
-  aria-disabled; the visible reason sits right under the button, so nobody has
-  to guess why it does nothing. Pressing it still reports to the wizard, which
-  then highlights what is missing.
+  A blocked forward control is focusable and explains its state to assistive
+  technology. Activating it takes the person to the actual question.
 
   Steps the person already reached are buttons (`reachableSteps`), so any of
   them is one click away; a step not reached yet names why it is locked.
@@ -26,7 +24,7 @@
     isDeploying?: boolean;
     deployLabel?: string;
     deployingLabel?: string;
-    /** Why the forward button is blocked right now; shown while it is. */
+    /** Accessible explanation while blocked. The visible message belongs to the field. */
     blockedReason?: string;
     /** A stage of the current step lies behind it, so Back shows even on
      * the first step (step 1 configuration returns to its choice). */
@@ -70,6 +68,7 @@
     dense = false,
   }: Props = $props();
 
+  const id = $props.id();
   const activeSteps = $derived(
     steps.filter((step) => !disabledStepReasons[step.id]),
   );
@@ -93,17 +92,24 @@
   const forwardBlocked = $derived(
     offersDeploy ? !canDeploy : !canGoNext,
   );
-  const reasonId = $derived(`${controlTestIdPrefix}-blocked-reason`);
+  const explanationId = $derived(
+    forwardBlocked && blockedReason ? `${id}-guidance` : undefined,
+  );
   const forwardClasses =
     "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
 </script>
 
 <div
   class="flex w-full min-w-0 gap-3 border-border sm:items-center sm:justify-between sm:gap-4 {navigationOnly
-    ? 'launcher-clear-controls mt-10 border-t pt-6 flex-row'
+    ? dense
+      ? 'launcher-clear-controls mt-3 border-t pt-3 flex-row'
+      : 'launcher-clear-controls mt-10 border-t pt-6 flex-row'
     : dense
       ? 'mb-3 shrink-0 flex-col border-b pb-3 sm:flex-row'
       : 'mb-6 flex-col border-b pb-4 sm:mb-8 sm:flex-row sm:pb-6'}"
+  class:wizard-progress={!navigationOnly}
+  class:compact-progress={!navigationOnly && dense}
+  class:with-submit={!navigationOnly && offersDeploy && showDeploy}
   data-testid={navigationOnly ? "wizard-footer" : "wizard-stepper"}
 >
   <!-- Back Button -->
@@ -112,11 +118,13 @@
       <button
         type="button"
         onclick={onprev}
+        aria-label={tr("wizard.navigation.back")}
         data-kx="control"
-        class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
+        class="direction inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
         data-testid={`${controlTestIdPrefix}-back`}
       >
-        ← {tr("wizard.navigation.back")}
+        <span class="rtl:rotate-180" aria-hidden="true">←</span>
+        <span class="word">{tr("wizard.navigation.back")}</span>
       </button>
     {/if}
   </div>
@@ -127,7 +135,7 @@
       class="@container min-w-0 flex-1 overflow-x-auto overscroll-contain px-0.5 py-1 sm:px-0"
       aria-label={tr("wizard.stepper.label")}
     >
-      <ol class="flex w-max min-w-full items-center justify-start gap-1 sm:justify-center sm:gap-2">
+      <ol class="flex min-w-0 items-center gap-1 sm:gap-2">
         {#each steps as step, idx (step.id)}
           {@const disabledReason = disabledStepReasons[step.id]}
           {@const state = disabledReason
@@ -140,7 +148,7 @@
           {@const reachable =
             Boolean(onselect) && !disabledReason && reachableSteps.includes(step.id)}
           <li
-            class="flex shrink-0 items-center gap-1 sm:gap-2 {disabledReason
+            class="flex min-w-0 items-center gap-1 sm:gap-2 {disabledReason
               ? 'opacity-45'
               : ''}"
             data-testid={`wizard-step-${step.id}`}
@@ -150,13 +158,16 @@
             title={disabledReason ||
               (state === "upcoming" && !reachable
                 ? tr("wizard.stepper.locked")
-                : undefined)}
+                : stepSummaries[step.id] || undefined)}
           >
             {#if reachable}
               <button
                 type="button"
-                class="flex items-center gap-1 rounded-full pe-1 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring sm:gap-2"
+                class="flex min-w-0 items-center gap-1 rounded-full pe-1 outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring sm:gap-2"
                 aria-label={tr("wizard.stepper.goTo", { step: step.label })}
+                aria-describedby={stepSummaries[step.id]
+                  ? `${id}-summary-${step.id}`
+                  : undefined}
                 data-testid={`wizard-step-${step.id}-select`}
                 onclick={() => onselect?.(step.id)}
               >
@@ -167,7 +178,7 @@
             {/if}
             {#if idx < steps.length - 1}
               <span
-                class="h-0.5 w-4 shrink-0 @2xl:w-8 {currentStep > step.id
+                class="connector h-0.5 w-4 shrink-0 @2xl:w-8 {currentStep > step.id
                   ? 'bg-primary'
                   : 'bg-muted'}"
                 aria-hidden="true"
@@ -176,7 +187,7 @@
           </li>
         {/each}
       </ol>
-      <p class="mt-1 text-xs text-muted-foreground sm:hidden" aria-hidden="true">
+      <p class="sr-only">
         {tr("wizard.stepper.position", {
           current: currentPosition,
           total: activeSteps.length,
@@ -192,7 +203,7 @@
     state: string,
   )}
     <span
-      class="flex h-7 w-7 items-center justify-center rounded-full text-sm font-bold transition-colors sm:h-8 sm:w-8 {!disabledReason &&
+      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold transition-colors sm:h-8 sm:w-8 {!disabledReason &&
       currentStep >= step.id
         ? 'bg-primary text-primary-foreground'
         : 'bg-muted text-muted-foreground'}"
@@ -204,16 +215,17 @@
          of the current step and keeps the others available to assistive
          technology; a wider one shows all. -->
     <span
-      class="text-sm {state === 'current'
-        ? 'max-w-[8rem] truncate font-medium sm:max-w-none'
-        : 'sr-only @2xl:not-sr-only'} {!disabledReason && currentStep >= step.id
+      class="step-caption text-sm {state === 'current'
+        ? 'font-medium'
+        : ''} {!disabledReason && currentStep >= step.id
         ? 'text-foreground'
         : 'text-muted-foreground'}"
     >
       {step.label}
       {#if stepSummaries[step.id] && !disabledReason}
         <span
-          class="hidden max-w-[9rem] truncate text-xs font-normal text-muted-foreground sm:block"
+          class="selection text-xs font-normal text-muted-foreground"
+          id={`${id}-summary-${step.id}`}
           data-testid={`wizard-step-${step.id}-summary`}
         >
           {stepSummaries[step.id]}
@@ -229,20 +241,25 @@
 
   <!-- Next/Deploy Button -->
   <div
-    class="flex min-h-8 w-full flex-col items-end gap-1 sm:w-auto sm:min-w-40 sm:shrink-0"
+    class="flex min-h-8 w-full flex-col items-end gap-1 sm:w-auto sm:min-w-24 sm:shrink-0"
   >
+    {#if explanationId}
+      <span hidden id={explanationId}>{blockedReason}</span>
+    {/if}
     {#if !offersDeploy}
       <button
         type="button"
         onclick={onnext}
+        aria-label={tr("wizard.navigation.next")}
         aria-disabled={forwardBlocked ? "true" : undefined}
-        aria-describedby={forwardBlocked && blockedReason ? reasonId : undefined}
+        aria-describedby={explanationId}
         data-kx="control"
         data-variant="primary"
-        class={forwardClasses}
+        class="direction {forwardClasses}"
         data-testid={`${controlTestIdPrefix}-next`}
       >
-        {tr("wizard.navigation.next")} →
+        <span class="word">{tr("wizard.navigation.next")}</span>
+        <span class="rtl:rotate-180" aria-hidden="true">→</span>
       </button>
     {:else if showDeploy}
       <button
@@ -251,7 +268,7 @@
         disabled={isDeploying}
         aria-disabled={forwardBlocked ? "true" : undefined}
         aria-busy={isDeploying ? "true" : undefined}
-        aria-describedby={forwardBlocked && blockedReason ? reasonId : undefined}
+        aria-describedby={explanationId}
         data-kx="control"
         data-variant="primary"
         class={forwardClasses}
@@ -280,14 +297,111 @@
         {/if}
       </button>
     {/if}
-    {#if forwardBlocked && blockedReason && (!isLastStep || showDeploy)}
-      <p
-        id={reasonId}
-        class="max-w-64 text-end text-xs text-muted-foreground"
-        data-testid={`${controlTestIdPrefix}-blocked-reason`}
-      >
-        {blockedReason}
-      </p>
-    {/if}
   </div>
 </div>
+
+<style>
+  /* Keep the first step reachable even if the labels exceed the row. */
+  ol {
+    justify-content: safe center;
+  }
+  /* Labels can give up space, but every position remains reachable. */
+  .step-caption {
+    min-width: 0;
+    max-width: 10rem;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    text-align: start;
+  }
+  .step-caption > .selection {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @container (max-width: 56rem) {
+    ol, li, li button {
+      gap: 5px;
+    }
+    .connector {
+      width: clamp(6px, 1.8cqi, 16px);
+    }
+  }
+  @container (min-width: 34.01rem) {
+    li:not(:has(.selection)) {
+      flex-shrink: 0;
+    }
+    li:has(.selection) {
+      flex: 0 1 13.5rem;
+      max-width: max-content;
+    }
+  }
+  @container (max-width: 42rem) {
+    li button {
+      padding-inline: 0;
+    }
+    .connector {
+      width: 7px;
+    }
+  }
+  @container (max-width: 34rem) {
+    ol, li, li button {
+      gap: 3px;
+    }
+    li:not([aria-current]) {
+      flex-shrink: 0;
+    }
+    li:not([aria-current]) .step-caption {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+    }
+  }
+  @media (min-width: 40rem) and (max-height: 48rem) {
+    .compact-progress {
+      padding-block-end: 6px;
+      margin-block-end: 8px;
+    }
+  }
+  /* Use labelled arrows beside the progress row on a phone. Keep the final
+     submission and navigation-only footer buttons fully written out. */
+  @media (max-width: 39.99rem) {
+    .wizard-progress {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 1fr) 38px;
+      align-items: center;
+      gap: 4px;
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+    }
+    .wizard-progress .direction {
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      font-size: 18px;
+    }
+    .wizard-progress .direction .word {
+      display: none;
+    }
+    .wizard-progress.with-submit {
+      grid-template-columns: 38px minmax(0, 1fr);
+    }
+    .with-submit > div:last-child {
+      grid-column: 1 / -1;
+    }
+  }
+  @media (max-width: 22.5rem) {
+    .wizard-progress {
+      grid-template-columns: 38px minmax(0, 1fr);
+    }
+    .wizard-progress nav {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+    .wizard-progress > div:last-child {
+      grid-row: 1;
+      grid-column: 2;
+    }
+  }
+</style>

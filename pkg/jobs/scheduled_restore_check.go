@@ -67,7 +67,7 @@ const (
 	RestoreCheckLeftovers = "leftovers"
 	// RestoreCheckNoAnswer: the server took the test and did not answer in time.
 	RestoreCheckNoAnswer = "no_answer"
-	// RestoreCheckInterrupted: the job ended without an account of the test.
+	// RestoreCheckInterrupted: the job or its snapshot check ended without a verdict.
 	RestoreCheckInterrupted = "interrupted"
 	RestoreCheckOther       = "other"
 )
@@ -137,8 +137,8 @@ var restoreDrillPhases = map[string]string{
 	"verify-runtime":        RestoreCheckAppsNotReady,
 	"verify-live-unchanged": RestoreCheckAppsNotReady,
 	"select-anchor":         RestoreCheckBackupUnreadable,
-	// Without a reason code the room was not the question: the snapshot is lost
-	// or differs from its signed record.
+	// A missing snapshot or a signed record mismatch is a failed read.
+	// An interruption and a lack of room have explicit reasons below.
 	"check-space":           RestoreCheckBackupUnreadable,
 	"stage-restore":         RestoreCheckBackupUnreadable,
 	"verify-staged-restore": RestoreCheckBackupUnreadable,
@@ -288,9 +288,10 @@ func restoreCheckOutcome(summary map[string]interface{}, err error) (status, cod
 
 // Closed reasons of the drill's own report (stackkit.restore-drill-report/v1).
 const (
-	restoreDrillNoSpace      = "restore_drill_no_space"
-	restoreDrillSpaceUnknown = "restore_drill_space_unknown"
-	restoreDrillLeftovers    = "restore_drill_leftovers"
+	restoreDrillCheckInterrupted = "restore_drill_check_interrupted"
+	restoreDrillNoSpace          = "restore_drill_no_space"
+	restoreDrillSpaceUnknown     = "restore_drill_space_unknown"
+	restoreDrillLeftovers        = "restore_drill_leftovers"
 )
 
 // failedDrill reads the drill's own report. A copy that does not fit was never
@@ -316,6 +317,8 @@ func failedDrill(commandResult interface{}) (status, code string) {
 		return RestoreCheckFailed, RestoreCheckOther
 	}
 	switch document.Data.ReasonCode {
+	case restoreDrillCheckInterrupted:
+		return RestoreCheckFailed, RestoreCheckInterrupted
 	case restoreDrillNoSpace:
 		return RestoreCheckWaiting, RestoreCheckNoRoom
 	case restoreDrillSpaceUnknown:

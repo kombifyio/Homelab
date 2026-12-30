@@ -2,9 +2,11 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/auth/stackkitdecision"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -25,7 +27,25 @@ type restoreActivationRun struct {
 	resume bool
 	// reconciliation is the journal's answer when it settled the activation.
 	reconciliation map[string]interface{}
+	// dispatched is set right before the activation or its recovery leaves, and
+	// notStarted when the server answered that it changed nothing.
+	dispatched, notStarted bool
+	// neverSent is why the activation never left Homelab.
+	neverSent error
+	// since is what the activation of an undo is bound to: it leaves only while
+	// nothing else changed the server.
+	since *agentcontrol.HostObservation
+	// stageOperationID is the restore operation of a copy that failed or whose
+	// answer never came, until it is closed.
+	stageOperationID string
 }
+
+// restoreActivationNeverJournaled is StackKits' positive answer that this home
+// has no journal for exactly this activation and that it can no longer begin. A
+// StackKits without this answer leaves the activation unresolved.
+const restoreActivationNeverJournaled = "restore_activation_never_journaled"
+
+func restoreActivationID(jobID string) string { return "restore-" + jobID }
 
 // restoreActivationDenial records that a failed restore activation never
 // started, as long as that is certain.
@@ -84,7 +104,7 @@ func (denial *restoreActivationDenial) record(job *Job, failure error) {
 // change while a newly paired Guard converges. Never activate under the retry
 // ID.
 func (run *stackKitLifecycleRun) identifyRestoreActivation() error {
-	run.req.ActivationOperationID = "restore-" + run.job.ID
+	run.req.ActivationOperationID = restoreActivationID(run.job.ID)
 	if !stackkitcommand.ValidRestoreActivationID(run.req.ActivationOperationID) {
 		return NewPermanentError(fmt.Errorf("durable activation job identity is invalid"))
 	}
@@ -114,6 +134,10 @@ func (run *stackKitLifecycleRun) resumeRestoreActivation(context.Context) error 
 	}
 	checkpoint, _ := retained.(map[string]interface{})
 	run.activation.checkpoint = checkpoint
+	if isServerRestore(run.req) {
+		// The copy this job staged before it was admitted.
+		run.req.RestoreResultID = stringFromInterface(checkpoint[restoreResultIDField])
+	}
 	if activates {
 		run.planHash = stringFromInterface(checkpoint[resultPlanHashField])
 	}
@@ -197,13 +221,25 @@ func (run *stackKitLifecycleRun) settleRestoreActivation(ctx context.Context, di
 		if !unverified {
 			return nil
 		}
+		if errors.Is(dispatchErr, agentcontrol.ErrCommandCancelledBeforeDispatch) {
+			if InterruptedByRestart(ctx) {
+				return dispatchErr // the next process goes on with the job
+			}
+			// No agent ever received it: there is no journal to ask.
+			run.activation.neverSent = dispatchErr
+			return run.settleNotStarted(dispatchErr)
+		}
+		run.activation.notStarted = restoreActivationNotStarted(run.result, dispatchErr)
 		return run.reconcileRestoreActivation(ctx)
 	}
 	if unverified {
+		if dispatchErr == nil && run.activationNeverBegan(ctx, run.result) {
+			return run.settleNotStarted(errRestoreNeverBegan)
+		}
 		if dispatchErr == nil {
 			dispatchErr = fmt.Errorf("original node journal returned no verified terminal outcome")
 		}
-		run.job.replaceResult(unresolvedRestoreActivation(run.req, run.planHash, run.activation.checkpoint))
+		run.job.replaceResult(openRestoreActivation(restoreModeUnresolved, run.req, run.planHash, run.activation.checkpoint))
 		return NewPermanentError(dispatchErr)
 	}
 	if run.activation.resume {
@@ -219,15 +255,53 @@ func (run *stackKitLifecycleRun) settleRestoreActivation(ctx context.Context, di
 func (run *stackKitLifecycleRun) reconcileRestoreActivation(ctx context.Context) error {
 	request, commandID := run.restoreRecoveryRequest()
 	command, recovered, err := sendStackKitLifecycleCommand(ctx, run.cfg.Sender, commandID, request, run.release, run.planHash)
+	if err == nil && run.activationNeverBegan(ctx, recovered) {
+		return run.settleNotStarted(errRestoreNeverBegan)
+	}
 	if err == nil {
 		_, err = stackkitcommand.ParseRestoreActivationEvidence(command, recovered)
 	}
 	if err != nil {
-		run.job.replaceResult(unresolvedRestoreActivation(run.req, run.planHash, run.activation.checkpoint))
+		run.job.replaceResult(openRestoreActivation(restoreModeUnresolved, run.req, run.planHash, run.activation.checkpoint))
 		return NewPermanentError(fmt.Errorf("restore activation outcome requires original-journal recovery: %w", err))
 	}
 	run.command, run.result = command, recovered
 	return run.normalizeReconciliation(request)
+}
+
+var errRestoreNeverBegan = errors.New("the server proved that this restore activation never began; its live data is unchanged")
+
+// hostActivityQueue is the durable command queue of a server.
+type hostActivityQueue interface {
+	HostActivitySinceForTenant(ctx context.Context, tenantID, agentID string, observation agentcontrol.HostObservation) (agentcontrol.HostActivity, error)
+}
+
+// activationNeverBegan reports the server's proof that the activation did not
+// begin and cannot begin any more. The answer comes from under the lock the
+// activation holds from before its journal to its end, and it retires the
+// operation ID, so an activation that arrives later is refused. The queue is asked
+// as well: while it still holds an activation that waits or runs, or cannot say,
+// the outcome stays open.
+func (run *stackKitLifecycleRun) activationNeverBegan(ctx context.Context, answer *agentpb.StackKitResult) bool {
+	if answer == nil || answer.Success || typedStackKitFailureFromResult(answer).ReasonCode != restoreActivationNeverJournaled {
+		return false
+	}
+	queue, ok := run.cfg.Sender.(hostActivityQueue)
+	if !ok {
+		return false
+	}
+	activity, err := queue.HostActivitySinceForTenant(ctx, run.req.TenantID, run.req.AgentID, agentcontrol.HostObservation{Ignore: func(command *agentpb.StackKitCommand) bool {
+		return command.GetOperation() != agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE
+	}})
+	return err == nil && !activity.Changing
+}
+
+// settleNotStarted ends an activation, or the owner's recovery of one, that left
+// the live data alone.
+func (run *stackKitLifecycleRun) settleNotStarted(cause error) error {
+	run.activation.notStarted = true
+	run.job.replaceResult(openRestoreActivation(RestoreModeNotStarted, run.req, run.planHash, run.activation.checkpoint))
+	return NewPermanentError(cause)
 }
 
 func (run *stackKitLifecycleRun) normalizeReconciliation(request StackKitLifecycleRequest) error {

@@ -6,6 +6,8 @@
   one of their running deployments as another server of it.
 -->
 <script lang="ts">
+  import { useWizardField } from "#lib/wizard/validation-context.js";
+  import WizardFieldError from "./WizardFieldError.svelte";
   import { Check, Layers, Plus, Server } from "@lucide/svelte";
   import type { HomelabServerSelection } from "#lib/creation/homelab-servers.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
@@ -26,7 +28,11 @@
   const chosen = $derived(
     homelab.servers.find((server) => server.id === homelab.selected),
   );
+  const newSelected = $derived(
+    !homelab.selected && !homelab.selectionRequired,
+  );
   // Only a connected server without a StackKit can join a deployment.
+  const homeField = useWizardField("server-home");
   const joinOffered = $derived(
     Boolean(chosen) &&
       chosen?.state === "ready" &&
@@ -46,6 +52,7 @@
     <p>{tr("wizard.server.homelab.lead")}</p>
   </div>
 
+  <WizardFieldError field={homeField} />
   {#if homelab.loading}
     <LoadingNote label={tr("wizard.server.homelab.loading")} />
   {:else}
@@ -62,7 +69,13 @@
         >
       </p>
     {/if}
-    <div class="server-grid" role="radiogroup" aria-labelledby="homelab-servers-heading">
+    <div
+      class="server-grid"
+      role="radiogroup"
+      aria-labelledby="homelab-servers-heading"
+      aria-invalid={homeField.invalid ? "true" : undefined}
+      aria-describedby={homeField.describedBy()}
+    >
       {#each homelab.servers as server (server.id)}
         {@const selected = homelab.selected === server.id}
         {@const ready = server.state === "ready"}
@@ -116,7 +129,7 @@
       {/each}
       <label
         class="server-card new"
-        class:selected={!homelab.selected}
+        class:selected={newSelected}
         data-testid="homelab-server-new"
       >
         <input
@@ -124,7 +137,7 @@
           name="homelab-server"
           class="sr-only"
           value=""
-          checked={!homelab.selected}
+          checked={newSelected}
           onchange={() => homelab.select("")}
         />
         <span class="server-icon"><Plus size={20} strokeWidth={1.6} aria-hidden="true" /></span>
@@ -133,7 +146,7 @@
           <small>{tr("wizard.server.homelab.newBody")}</small>
         </span>
         <span class="server-mark" aria-hidden="true"
-          >{#if !homelab.selected}<Check size={16} />{/if}</span
+          >{#if newSelected}<Check size={16} />{/if}</span
         >
       </label>
     </div>

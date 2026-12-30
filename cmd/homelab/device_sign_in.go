@@ -319,40 +319,75 @@ func newDeviceGatewayCall() *servicecall.Client {
 // server (v2 §6.2 steps 1 to 4). A Gateway refusal, nonce challenge included,
 // is returned for relaying unchanged (status, DPoP-Nonce, Retry-After and
 // body), so the client runs the nonce, clock and class rules itself; an error
-// is a transport or answer fault. The device sign-in and the one-click Home
-// Node pairing share it.
+// is a transport or answer fault.
 func forwardDeviceProof(ctx context.Context, call *servicecall.Client, deviceID, proof string) (deviceAssertion, *trust.DeviceGatewayRefusal, error) {
-	body, _ := json.Marshal(map[string]string{"client": deviceSignInAppID})
+	var answer deviceAssertion
+	refusal, err := postDeviceProof(ctx, call, deviceID, proof, map[string]string{"client": deviceSignInAppID}, &answer)
+	if err != nil || refusal != nil {
+		return deviceAssertion{}, refusal, err
+	}
+	if answer.Assertion == "" || answer.SubjectTokenType == "" {
+		return deviceAssertion{}, nil, errors.New("device sign-in answer invalid")
+	}
+	return answer, nil, nil
+}
+
+// deviceProofCheck is the Gateway's answer to a proof check: whose device
+// signed. It carries no assertion.
+type deviceProofCheck struct {
+	DeviceID string `json:"device_id"`
+	ClientID string `json:"client_id"`
+	Subject  string `json:"sub"`
+}
+
+// checkDeviceProof has the Gateway verify the proof without issuing anything
+// (v2 §6.2, proof check), so it holds no sign-in lease and the person's next
+// sign-in starts at once. Refusals and faults are those of forwardDeviceProof.
+func checkDeviceProof(ctx context.Context, call *servicecall.Client, deviceID, proof string) (deviceProofCheck, *trust.DeviceGatewayRefusal, error) {
+	var answer deviceProofCheck
+	refusal, err := postDeviceProof(ctx, call, deviceID, proof, map[string]string{"client": deviceSignInAppID, "purpose": "proof"}, &answer)
+	if err != nil || refusal != nil {
+		return deviceProofCheck{}, refusal, err
+	}
+	if answer.DeviceID == "" || answer.ClientID == "" || answer.Subject == "" {
+		return deviceProofCheck{}, nil, errors.New("device proof check answer invalid")
+	}
+	return answer, nil, nil
+}
+
+// postDeviceProof posts one proof to the device's Gateway sign-in route and
+// reads a 200 answer into answer.
+func postDeviceProof(ctx context.Context, call *servicecall.Client, deviceID, proof string, fields map[string]string, answer any) (*trust.DeviceGatewayRefusal, error) {
+	body, _ := json.Marshal(fields)
 	target := deviceSignInGatewayOrigin + "/v1/devices/" + url.PathEscape(deviceID) + "/sign-in"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return deviceAssertion{}, nil, err
+		return nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("DPoP", proof)
 	response, err := call.Do(ctx, request, nil)
 	if err != nil {
-		return deviceAssertion{}, nil, err
+		return nil, err
 	}
 	defer response.Body.Close() //nolint:errcheck // read side
 	raw, err := io.ReadAll(io.LimitReader(response.Body, deviceAnswerLimit))
 	if err != nil {
-		return deviceAssertion{}, nil, err
+		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return deviceAssertion{}, &trust.DeviceGatewayRefusal{
+		return &trust.DeviceGatewayRefusal{
 			Status:     response.StatusCode,
 			DPoPNonce:  response.Header.Get("DPoP-Nonce"),
 			RetryAfter: response.Header.Get("Retry-After"),
 			Body:       raw,
 		}, nil
 	}
-	var answer deviceAssertion
-	if json.Unmarshal(raw, &answer) != nil || answer.Assertion == "" || answer.SubjectTokenType == "" {
-		return deviceAssertion{}, nil, errors.New("device sign-in answer invalid")
+	if json.Unmarshal(raw, answer) != nil {
+		return nil, errors.New("device sign-in answer invalid")
 	}
-	return answer, nil, nil
+	return nil, nil
 }
 
 // forward relays forwardDeviceProof's refusal or fault to the client; relayed

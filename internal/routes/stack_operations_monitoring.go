@@ -57,6 +57,11 @@ func buildStackKPIs(servers []stackOperationServer, services []stackOperationSer
 		}
 	}
 	for _, service := range services {
+		// The server's own Linux units are no app of the home: they do not
+		// count as running services.
+		if service.HostUnit {
+			continue
+		}
 		if service.Status == "healthy" || service.Status == "running" ||
 			(service.ObservedState == "running" && (service.Status == "" || service.Status == "unknown" || service.Status == "not-required")) {
 			kpis.RunningServices++

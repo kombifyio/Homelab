@@ -94,6 +94,7 @@ type View struct {
 	Security  Security         `json:"security"`
 	Recovery  Recovery         `json:"recovery"`
 	Updates   Updates          `json:"updates"`
+	Connector ConnectorView    `json:"connector"`
 	Power     *guardpower.View `json:"power,omitempty"`
 }
 
@@ -162,6 +163,7 @@ func (p Policy) Project(posture *Posture, now time.Time) View {
 		Security:  p.projectSecurity(posture, now),
 		Recovery:  p.projectRecovery(posture, now),
 		Updates:   p.projectUpdates(posture, now),
+		Connector: p.projectConnector(posture, now),
 		Power:     p.projectPower(posture, now),
 	}
 	if posture != nil {

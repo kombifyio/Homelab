@@ -100,7 +100,7 @@ type ClientCredentials struct {
 var ErrNotConfigured = fmt.Errorf("fga: not configured (AUTH0_FGA_STORE_ID / FGA_STORE_ID missing)")
 
 // FromEnv builds a KombifyFga client from environment variables.
-// Supports both the AUTH0_FGA_* names and the OpenFGA standard
+// Supports both the kombify names (AUTH0_FGA_*) and the OpenFGA standard
 // names (FGA_*) — mirrors fgaConfigFromEnv in @kombify/fga.
 // Returns ErrNotConfigured when the mandatory fields are absent; callers must
 // treat this as a DENY.

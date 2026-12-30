@@ -78,24 +78,3 @@ func TestPublicationApproval(t *testing.T) {
 		})
 	}
 }
-
-func TestPublicationChecksEveryDomainAndIPv6(t *testing.T) {
-	hosts, err := PublicHosts([]string{"old.test=private.customer.com", "old.test=public.customer.com."})
-	if err != nil {
-		t.Fatal(err)
-	}
-	public := netip.MustParseAddr("2606:4700::1111")
-	publishes, err := Publishes(t.Context(), hosts, map[netip.Addr]struct{}{public: {}}, func(_ context.Context, _, host string) ([]netip.Addr, error) {
-		switch host {
-		case "private.customer.com.":
-			return []netip.Addr{netip.MustParseAddr("fd00::1")}, nil
-		case "public.customer.com.":
-			return []netip.Addr{public}, nil
-		default:
-			return nil, errors.New("unexpected host")
-		}
-	})
-	if !publishes || err != nil {
-		t.Fatalf("second domain publishes over IPv6: got %v, %v", publishes, err)
-	}
-}

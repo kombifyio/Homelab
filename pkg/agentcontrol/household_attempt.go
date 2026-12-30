@@ -165,11 +165,14 @@ func (s *HouseholdCommandSender) SendStackKitCommandForTenant(ctx context.Contex
 }
 
 // settledWithoutResult names the failed states that end with no result to
-// validate: withdrawn before dispatch, or an outcome_unknown the Guard (or an
-// operator) resolved through nextCommandState or the operator path. Both are
-// known outcomes, so they release the attempt instead of fencing it forever.
+// validate: withdrawn before dispatch, refused by the Guard before any effect
+// (for example a command with a field its release does not know), or an
+// outcome_unknown the Guard (or an operator) resolved through nextCommandState
+// or the operator path. All are known outcomes, so they release the attempt
+// instead of fencing it forever.
 func settledWithoutResult(failure string) bool {
-	return strings.HasPrefix(failure, cancelledBeforeDispatchPrefix) || strings.HasPrefix(failure, "outcome_resolved_")
+	return strings.HasPrefix(failure, cancelledBeforeDispatchPrefix) || strings.HasPrefix(failure, "guard_rejected: ") ||
+		strings.HasPrefix(failure, "outcome_resolved_")
 }
 
 // Runs inside the Hub's ORIGINAL enqueue transaction, not a second command

@@ -49,7 +49,11 @@ type Request struct {
 	ControlPlaneURL string
 	// LANPin is set when ControlPlaneURL is the private-LAN bridge of a
 	// Homelab at home, whose self-signed key only this pin makes trustworthy.
-	LANPin       string
+	LANPin string
+	// BinaryPins carries the verified HOMELAB_BINARY_SHA256 pin string
+	// ("amd64=<sha256>,arm64=<sha256>") so install.sh refuses any unpinned
+	// Guard binary on the remote host.
+	BinaryPins   string
 	PairingToken string
 }
 
@@ -113,6 +117,18 @@ func (e *Enroller) Enroll(ctx context.Context, tenantID string, req Request, pro
 		port = 22
 	}
 
+	installCommand, err := guardbootstrap.RenderInstallerCommandWithPins(req.ControlPlaneURL, req.LANPin, req.BinaryPins)
+	if err != nil {
+		return err
+	}
+	// The pairing capability travels on the session's standard input, never in
+	// the remote command line.
+	capability, err := guardbootstrap.InstallerStdin(req.PairingToken)
+	if err != nil {
+		return err
+	}
+	remoteCommand := wrapRemoteCommand(installCommand, user, req.Password != "")
+
 	emit(StepConnectSSH, "Connecting to your Node over SSH…", 10)
 
 	authMethods, err := sshAuthMethods(req.Credentials)
@@ -141,18 +157,6 @@ func (e *Enroller) Enroll(ctx context.Context, tenantID string, req Request, pro
 		return fmt.Errorf("%w: %v", errSSHNotReady, err)
 	}
 	defer client.Close()
-
-	installCommand, err := guardbootstrap.RenderInstallerCommand(req.ControlPlaneURL, req.LANPin)
-	if err != nil {
-		return err
-	}
-	// The pairing capability travels on the session's standard input, never in
-	// the remote command line.
-	capability, err := guardbootstrap.InstallerStdin(req.PairingToken)
-	if err != nil {
-		return err
-	}
-	remoteCommand := wrapRemoteCommand(installCommand, user, req.Password != "")
 
 	emit(StepRunInstaller, "Installing and enrolling the Guard over SSH…", 35)
 

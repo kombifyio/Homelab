@@ -26,6 +26,12 @@ func NormalizeStackKitLifecycleRequest(req StackKitLifecycleRequest) (StackKitLi
 	if err := validateDurableStackKitServiceAction(req); err != nil {
 		return req, err
 	}
+	if err := validateChangeUndo(req); err != nil {
+		return req, err
+	}
+	if err := validateServerRestore(req); err != nil {
+		return req, err
+	}
 	return req, nil
 }
 
@@ -106,6 +112,9 @@ var lifecycleInputFamilies = []lifecycleInputFamily{
 // unknown, misses one of its own inputs or carries another operation's. The
 // rule of one operation is its entry in lifecycleOperationRules.
 func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
+	if req.DryRun && !hasTrialRun(req.Operation) {
+		return fmt.Errorf("%s has no dry run", req.Operation)
+	}
 	for _, family := range lifecycleInputFamilies {
 		if family.owns(req.Operation) {
 			if family.validate != nil {
@@ -125,6 +134,13 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 		return fmt.Errorf("unsupported StackKit lifecycle operation %q", req.Operation)
 	}
 	return rule(req)
+}
+
+// hasTrialRun reports an operation that may carry dry_run: the Guard passes the
+// flag on for an upgrade, and an observation changes nothing. For every other one
+// the Guard ignores it, so the server would carry the operation out for real.
+func hasTrialRun(operation string) bool {
+	return operation == StackKitLifecycleUpgrade || IsStackKitObservationOperation(operation)
 }
 
 func isLifecycleOperation(operations ...string) func(string) bool {

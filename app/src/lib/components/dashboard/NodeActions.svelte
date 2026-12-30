@@ -69,6 +69,7 @@
   const showAssign = $derived(
     Boolean(
       !ownHome &&
+        onAssign &&
         server &&
         server.assignment === "unassigned" &&
         server.approved &&
@@ -147,7 +148,7 @@
         <RefreshCw class="h-4 w-4 {retrying ? 'animate-spin' : ''}" />
         {retrying ? tr("ui.guidance.retrying") : retryLabel}
       </Button>
-    {:else}
+    {:else if onDeploy}
       <Button
         variant="primary"
         size="sm"

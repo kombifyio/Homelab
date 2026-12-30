@@ -136,6 +136,8 @@ func actionFailureReason(err error) string {
 		return "connector_binding_required"
 	case errors.Is(err, actions.ErrConnectorGrantInsufficient):
 		return "connector_grant_insufficient"
+	case errors.Is(err, actions.ErrOutcomeUnresolved):
+		return "outcome_unresolved"
 	case errors.Is(err, actions.ErrExecutionAdmission):
 		return "execution_admission_rejected"
 	case errors.Is(err, actions.ErrExecutionInProgress):

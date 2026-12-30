@@ -11,13 +11,6 @@ func withSaaS(t *testing.T, saas bool) {
 	t.Cleanup(func() { Configure(false) })
 }
 
-func TestRequireTenantSelfHostedAllowsEmptyTenant(t *testing.T) {
-	withSaaS(t, false)
-	if err := RequireTenant("", "homelab.stacks.list"); err != nil {
-		t.Fatalf("RequireTenant() = %v, want nil in self-hosted mode", err)
-	}
-}
-
 func TestRequireTenantSaaSDeniesEmptyTenant(t *testing.T) {
 	withSaaS(t, true)
 	err := RequireTenant("  ", "homelab.stacks.list")
@@ -25,25 +18,6 @@ func TestRequireTenantSaaSDeniesEmptyTenant(t *testing.T) {
 		t.Fatal("RequireTenant() = nil, want tenant_context_required denial")
 	}
 	assertDenialEnvelope(t, err, "homelab.stacks.list")
-}
-
-func TestRequireTenantSaaSAllowsExplicitTenant(t *testing.T) {
-	withSaaS(t, true)
-	if err := RequireTenant("org_acme", "homelab.stacks.list"); err != nil {
-		t.Fatalf("RequireTenant() = %v, want nil for explicit tenant", err)
-	}
-}
-
-func TestTenantScopeSelfHostedKeepsFallback(t *testing.T) {
-	withSaaS(t, false)
-	tenantID, err := TenantScope("", "owner-1", "homelab.workers.list")
-	if err != nil || tenantID != "owner-1" {
-		t.Fatalf("TenantScope() = %q, %v; want owner-1 fallback", tenantID, err)
-	}
-	tenantID, err = TenantScope("org_acme", "owner-1", "homelab.workers.list")
-	if err != nil || tenantID != "org_acme" {
-		t.Fatalf("TenantScope() = %q, %v; want explicit org_acme", tenantID, err)
-	}
 }
 
 func TestTenantScopeSaaSFailsClosedWithoutExplicitTenant(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 )
 
 // ListenMDNS registers a browser for common mDNS service types (workstation/ssh/_http) and
-// invokes onEntry for each discovered ServiceEntry. It returns when ctx is done or an error occurs
-// starting the resolver. The caller is responsible for canceling ctx when done.
+// invokes onEntry for each discovered ServiceEntry. After warm-up it returns
+// while browsing continues. The caller must cancel ctx to stop the browsers.
 func ListenMDNS(ctx context.Context, onEntry func(*zeroconf.ServiceEntry)) error {
 	resolver, err := zeroconf.NewResolver(nil)
 	if err != nil {
@@ -42,20 +42,14 @@ func ListenMDNS(ctx context.Context, onEntry func(*zeroconf.ServiceEntry)) error
 			_ = resolver.Browse(ctx, svc, "local.", ch)
 		}(t, temp)
 
-		go func(ch chan *zeroconf.ServiceEntry) {
-			for {
+		go func(ch <-chan *zeroconf.ServiceEntry) {
+			// Browse sends synchronously and closes ch on shutdown. Keep draining
+			// until then so cancellation cannot strand it on a full channel.
+			for e := range ch {
 				select {
-				case e := <-ch:
-					if e == nil {
-						continue
-					}
-					select {
-					case agg <- e:
-					default:
-						// drop if consumer is behind
-					}
-				case <-ctx.Done():
-					return
+				case agg <- e:
+				default:
+					// drop if consumer is behind
 				}
 			}
 		}(temp)

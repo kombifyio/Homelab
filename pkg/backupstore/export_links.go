@@ -305,6 +305,12 @@ func (s *ExportSigner) ListObjects(ctx context.Context, stackID string, opts Exp
 	return page, nil
 }
 func (s *ExportSigner) PresignDownload(ctx context.Context, stackID, key string, ttl time.Duration) (SignedDownload, error) {
+	return s.presignDownload(ctx, stackID, key, ttl, time.Time{})
+}
+
+// An archive can have less than one minute left. Keep the public TTL limits
+// for export requests and only shorten an already valid TTL here.
+func (s *ExportSigner) presignDownload(ctx context.Context, stackID, key string, ttl time.Duration, until time.Time) (SignedDownload, error) {
 	if s == nil || s.presigner == nil || s.now == nil {
 		return SignedDownload{}, ErrInvalidExportRequest
 	}
@@ -320,25 +326,57 @@ func (s *ExportSigner) PresignDownload(ctx context.Context, stackID, key string,
 		return SignedDownload{}, err
 	}
 	now := s.now().UTC()
+	if !until.IsZero() {
+		ttl = min(ttl, until.Truncate(time.Second).Sub(now.Truncate(time.Second)))
+	}
+	// The SDK timestamps the signature itself. If it crossed a second
+	// boundary, sign once more with the actual remaining time.
+	for attempt := 0; attempt < 2 && ttl > 0; attempt++ {
+		signed, err := s.signedObject(ctx, bucket, key, ttl)
+		if err != nil {
+			return SignedDownload{}, err
+		}
+		expires := now.Add(ttl)
+		if !until.IsZero() {
+			issued, err := time.Parse("20060102T150405Z", signed.Query().Get("X-Amz-Date"))
+			if err != nil {
+				return SignedDownload{}, ErrNotRetained
+			}
+			expires = issued.Add(ttl)
+			if expires.After(until) {
+				ttl = until.Truncate(time.Second).Sub(issued)
+				continue
+			}
+			if !expires.After(s.now()) {
+				return SignedDownload{}, ErrNotRetained
+			}
+		}
+		return SignedDownload{Key: key, Method: http.MethodGet, URL: signed.String(), ExpiresAt: expires}, nil
+	}
+	return SignedDownload{}, ErrNotRetained
+}
+
+func (s *ExportSigner) signedObject(ctx context.Context, bucket, key string, ttl time.Duration) (*url.URL, error) {
 	signed, err := s.presigner.PresignGetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), ResponseContentDisposition: aws.String(attachmentDisposition(key))}, func(o *s3.PresignOptions) { o.Expires = ttl })
 	if err != nil {
-		return SignedDownload{}, errors.New("presign backup export object failed")
+		return nil, errors.New("presign backup export object failed")
 	}
 	if signed == nil || !strings.EqualFold(signed.Method, http.MethodGet) {
-		return SignedDownload{}, errors.New("presign backup export object: invalid presigned method")
+		return nil, errors.New("presign backup export object: invalid presigned method")
 	}
 	parsed, err := url.Parse(signed.URL)
 	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
-		return SignedDownload{}, errors.New("presign backup export object: invalid URL")
+		return nil, errors.New("presign backup export object: invalid URL")
 	}
 	if s.endpointHost != "" && !strings.EqualFold(parsed.Host, s.endpointHost) {
-		return SignedDownload{}, errors.New("presign backup export object: unexpected host")
+		return nil, errors.New("presign backup export object: unexpected host")
 	}
 	if !strings.HasPrefix(parsed.Path, "/"+bucket+"/") {
-		return SignedDownload{}, errors.New("presign backup export object: unexpected bucket path")
+		return nil, errors.New("presign backup export object: unexpected bucket path")
 	}
-	return SignedDownload{Key: key, Method: http.MethodGet, URL: signed.URL, ExpiresAt: now.Add(ttl)}, nil
+	return parsed, nil
 }
+
 func (s *ExportSigner) PresignExportPage(ctx context.Context, stackID string, opts ExportListOptions, ttl time.Duration) (SignedExportPage, error) {
 	ttl, err := validateExportTTL(ttl)
 	if err != nil {

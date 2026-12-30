@@ -22,6 +22,8 @@ type retryStackRolloutRequest struct {
 	CandidateSpec   map[string]any `json:"candidate_spec,omitempty"`
 	OwnerApproved   bool           `json:"owner_approved,omitempty"`
 	CurrentSpecHash *string        `json:"current_spec_hash,omitempty"`
+	// FirstSetupApproval answers a first_setup_approval_required refusal.
+	FirstSetupApproval *firstSetupAnswer `json:"first_setup_approval,omitempty"`
 }
 
 //nolint:dupl // Keep the typed retry contract explicit; authorization, bootstrap, and response projection are shared with enrollment recovery.
@@ -70,6 +72,10 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 			return decisionErr
 		}
 	}
+	firstSetup, approvalErr := h.readFirstSetupAnswer(e, stack, req.FirstSetupApproval)
+	if approvalErr != nil {
+		return approvalErr
+	}
 	var ownerSpecAccess ownerSpecBootstrapAccess
 	result, retryErr := h.orch.RetryRollout(orchestrator.RolloutRetryRequest{
 		RequestContext: wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), StackID: stack.ID, TenantID: stack.TenantID,
@@ -78,8 +84,13 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 		CandidateSpec: req.CandidateSpec, OwnerApproved: req.OwnerApproved,
 		CurrentSpecHash:         currentSpecHash,
 		IssueOwnerSpecBootstrap: h.recoveryOwnerSpecIssuer(e.Request.Context(), stack, &ownerSpecAccess),
+		FirstSetupApproval:      firstSetup,
 	})
 	if retryErr != nil {
+		var refusal *jobs.FirstSetupRefusal
+		if errors.As(retryErr, &refusal) {
+			return firstSetupRefused(e, stack.ID, refusal)
+		}
 		return writeRolloutRetryError(e, retryErr)
 	}
 	return writeRecoveryAccepted(e, recoveryAcceptedResponse{

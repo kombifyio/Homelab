@@ -12,10 +12,27 @@ type Change struct {
 // Change compares two versions of the application this image belongs to. An
 // unverified feed or an unknown application states nothing.
 func (s Status) Change(image, from, to string) Change {
-	application, ok := s.Application(image)
-	if !s.Verified || !ok || application.Status != EvidenceVerified || from == "" || to == "" {
+	if !s.Verified || from == "" || to == "" {
 		return Change{}
 	}
+	if application, ok := s.Application(image); ok {
+		if application.Status != EvidenceVerified {
+			return Change{}
+		}
+		return changeOf(application, from, to)
+	}
+	var out Change
+	for i, app := range s.sharedApplications(image) {
+		change := changeOf(app, from, to)
+		if i > 0 && out != change {
+			return Change{}
+		}
+		out = change
+	}
+	return out
+}
+
+func changeOf(application *Application, from, to string) Change {
 	var out Change
 	for _, candidate := range application.Candidates {
 		if sameVersion(candidate.Version, to) {

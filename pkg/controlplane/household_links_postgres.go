@@ -99,5 +99,4 @@ func (s *PostgresStore) ListHouseholdRefsByOwner(ctx context.Context, tenantID, 
 
 var (
 	_ HouseholdLinkStore = (*PostgresStore)(nil)
-	_ HouseholdLinkStore = (*MemoryHouseholdLinkStore)(nil)
 )

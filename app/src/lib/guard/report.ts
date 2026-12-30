@@ -198,7 +198,7 @@ export async function buildGuardReport(
       details: fact.details.map(say),
       next_action: fact.next ? say(fact.next) : undefined,
     })),
-    protection_notices: protectionNotices(evidence).map(say),
+    protection_notices: protectionNotices(assessment).map(say),
     findings: evidence.extension.security?.findings ?? [],
     evidence: evidenceSection(evidence),
   };

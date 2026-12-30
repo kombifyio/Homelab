@@ -58,6 +58,17 @@ const GuardTerminalRelay = "guard_terminal_relay"
 // out by the next deploy, because an empty home would be the alternative.
 const HomeRestore = "home_restore"
 
+// MemoryUpgrade gates accepting the free move of a managed server to more
+// memory (D-2026-12-27-05). Default off in every edition until the live
+// provider run of the move has passed; offers stay readable and declinable.
+const MemoryUpgrade = "homelab_memory_upgrade"
+
+// OwnApplicationCreation gates creating an application no use case offers from
+// its own document. Default off in every edition until one creation on a real
+// server has been shown; off refuses the review and the creation. Applications
+// that already run are operated as before.
+const OwnApplicationCreation = "own_application_creation"
+
 const (
 	CategorySecurity Category = "security"
 	CategoryBeta     Category = "beta"
@@ -192,6 +203,16 @@ var betaFeatures = map[string]FeatureDefinition{
 		Key: HomeRestore, Name: "Bring a lost homelab back", DefaultValue: false,
 		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
 		Description: "Bring a homelab back onto a new server from its remote copy when the server kombify operated is gone.",
+	},
+	MemoryUpgrade: {
+		Key: MemoryUpgrade, Name: "Free memory upgrade", DefaultValue: false,
+		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
+		Description: "Accept the free move of a managed server from 4 to 8 GB of memory that support offered.",
+	},
+	OwnApplicationCreation: {
+		Key: OwnApplicationCreation, Name: "Create your own applications", DefaultValue: false,
+		RiskLevel: RiskLevelMedium, Category: CategoryBeta,
+		Description: "Create a self-hosted application no use case offers on a server, behind the homelab's sign-in.",
 	},
 	ModernHomelabFounding: {
 		Key: ModernHomelabFounding, Name: "Modern Homelab founding", DefaultValue: false,
@@ -460,7 +481,7 @@ func (s *Service) flagDecision(ctx context.Context, def FeatureDefinition) (bool
 		return false, true
 	}
 	switch def.Key {
-	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, edgeFlagHomelabDecisionReceipt, SecurityAdvisories, ModernHomelabFounding, GuardTerminalRelay, HomeRestore:
+	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, edgeFlagHomelabDecisionReceipt, SecurityAdvisories, ModernHomelabFounding, GuardTerminalRelay, HomeRestore, MemoryUpgrade, OwnApplicationCreation:
 		return false, false
 	}
 	if s.edition == config.EditionSelfHostOSS {

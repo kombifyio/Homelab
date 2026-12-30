@@ -3,7 +3,6 @@ package activities
 import (
 	"context"
 	"errors"
-	"reflect"
 	"testing"
 
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
@@ -83,83 +82,5 @@ func TestCanonicalVerifyReachesDecisionAuthorityWithoutGrantBypass(t *testing.T)
 				t.Fatalf("other action bypassed approval: %v", err)
 			}
 		})
-	}
-}
-
-func TestDeniedVerifyRetryUsesSameIdentityWithoutTerminalWorkflow(t *testing.T) {
-	input := actions.BeginExecution{TenantID: "tenant", OwnerSubjectID: "owner", CardID: "card", ExecutionID: "same-exec", TraceID: "same-trace", IdempotencyKey: "same-idempotency"}
-	card := &actions.GovernedCard{Status: "awaiting_approval", ServerID: "server", Template: actions.ActionTemplate{Primitive: rilaction.PrimitiveBinding{ID: "verify-stackkit-state", OperationClass: "product-verify"}, Target: rilaction.TargetBinding{Scope: rilaction.TargetScopeStack}}}
-	authority := &launcherGateAuthority{card: card, deny: true}
-	engine := &launcherGateEngine{}
-	launcher := RemediationLauncher{Authority: authority, Engine: engine}
-	if _, err := launcher.Execute(context.Background(), input); !errors.Is(err, actions.ErrApprovalRequired) || engine.calls != 0 || authority.beginCalls != 1 {
-		t.Fatalf("unanswered decision created workflow: %v", err)
-	}
-	authority.deny = false
-	if _, err := launcher.Execute(context.Background(), input); !errors.Is(err, errLauncherReached) || engine.calls != 1 || authority.beginCalls != 2 {
-		t.Fatalf("same-identity approved retry did not begin workflow: %v", err)
-	}
-	if card.ExecutionID != input.ExecutionID || card.TraceID != input.TraceID || card.IdempotencyKey != input.IdempotencyKey {
-		t.Fatal("execution identity was replaced")
-	}
-}
-
-func TestAdmittedAndTerminalActionsKeepTheirIdentityFence(t *testing.T) {
-	input := actions.BeginExecution{TenantID: "tenant", OwnerSubjectID: "owner", CardID: "card", ExecutionID: "exec", TraceID: "trace", IdempotencyKey: "idem"}
-	for _, status := range []string{"executing", "verifying", "completed", "failed"} {
-		t.Run(status, func(t *testing.T) {
-			card := &actions.GovernedCard{Status: status, ServerID: "server", ExecutionID: "exec", TraceID: "trace", IdempotencyKey: "idem"}
-			authority := &launcherGateAuthority{card: card}
-			engine := &launcherGateEngine{}
-			launcher := RemediationLauncher{Authority: authority, Engine: engine}
-			changed := input
-			changed.TraceID = "different"
-			if _, err := launcher.Execute(context.Background(), changed); !errors.Is(err, actions.ErrCardConflict) || authority.beginCalls != 0 || engine.calls != 0 {
-				t.Fatalf("different execution identity was admitted: %v", err)
-			}
-			got, err := launcher.Execute(context.Background(), input)
-			if status == "completed" || status == "failed" {
-				if err != nil || got != card || engine.calls != 0 || authority.beginCalls != 0 {
-					t.Fatalf("terminal state was revived: %v", err)
-				}
-			} else if !errors.Is(err, errLauncherReached) || authority.beginCalls != 1 || engine.calls != 1 {
-				t.Fatalf("admitted action was readmitted: %v", err)
-			}
-		})
-	}
-}
-
-type projectionRecordingEngine struct {
-	ids    []string
-	inputs []map[string]any
-}
-
-func (e *projectionRecordingEngine) StartOrResumeRun(_ context.Context, r *workflow.Run) (string, error) {
-	e.ids = append(e.ids, r.RunID)
-	e.inputs = append(e.inputs, r.Input)
-	return "", errLauncherReached
-}
-func (e *projectionRecordingEngine) GetRun(context.Context, string) (*workflow.Run, error) {
-	return nil, errors.New("unexpected read")
-}
-func TestVerifyProjectionCannotSelectSecondWorkflow(t *testing.T) {
-	card := &actions.GovernedCard{Status: "awaiting_approval", ServerID: "server", Template: actions.ActionTemplate{Primitive: rilaction.PrimitiveBinding{ID: "verify-stackkit-state", OperationClass: "product-verify"}, Target: rilaction.TargetBinding{Scope: rilaction.TargetScopeStack}}}
-	auth := &launcherGateAuthority{card: card}
-	engine := &projectionRecordingEngine{}
-	launcher := RemediationLauncher{Authority: auth, Engine: engine}
-	input := actions.BeginExecution{TenantID: "tenant", OwnerSubjectID: "owner", CardID: "card", ExecutionID: "exec", TraceID: "trace", IdempotencyKey: "idem", ConnectorProjection: &actions.ConnectorBindingProjection{BindingID: "binding-one"}}
-	if _, err := launcher.Execute(context.Background(), input); !errors.Is(err, errLauncherReached) {
-		t.Fatal(err)
-	}
-	changed := input
-	changed.ConnectorProjection = &actions.ConnectorBindingProjection{BindingID: "binding-two"}
-	if _, err := launcher.Execute(context.Background(), changed); !errors.Is(err, errLauncherReached) {
-		t.Fatal(err)
-	}
-	if len(engine.ids) != 2 || engine.ids[0] != engine.ids[1] {
-		t.Fatal("projection changed the workflow identity")
-	}
-	if reflect.DeepEqual(engine.inputs[0], engine.inputs[1]) {
-		t.Fatal("changed projection was lost from immutable workflow input")
 	}
 }

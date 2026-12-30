@@ -25,6 +25,14 @@ const rilPrimitiveManifest = `stackkit.binary-capabilities/v1:{"capabilities":["
 const serviceOwnerStopManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.service.restart-respects-stop.v1"]}:end-stackkit.binary-capabilities`
 const adoptedOwnerStopManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.adoption.restart-respects-stop.v1"]}:end-stackkit.binary-capabilities`
 
+// Candidate result v2 applies the full compiler to unbound imports and reports
+// compiler provenance for safely refreshing an unqueued import.
+const candidateValidationManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.resolve.candidate-result.v2"]}:end-stackkit.binary-capabilities`
+
+// The owner proves a login of their own with a command on the server. Only an
+// executable that knows this command may be named to them.
+const confirmAccessManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.host.confirm-access.v1"]}:end-stackkit.binary-capabilities`
+
 // One marker per executor-bound primitive carries its catalog contract hash.
 var rilPrimitiveHashPattern = regexp.MustCompile(`stackkit\.ril-primitive-contract/v2:([a-z0-9][a-z0-9-]{0,63}):(sha256:[a-f0-9]{64}):end-stackkit\.ril-primitive-contract`)
 
@@ -36,6 +44,8 @@ type capabilityScanner struct {
 	rilMatches   int
 	serviceStops int
 	adoptedStops int
+	candidates   int
+	ownAccess    int
 	rilCounts    map[string]int
 	rilHashes    map[string]string
 }
@@ -62,6 +72,8 @@ func (s *capabilityScanner) Write(p []byte) (int, error) {
 	s.rilMatches += countNew([]byte(rilPrimitiveManifest))
 	s.serviceStops += countNew([]byte(serviceOwnerStopManifest))
 	s.adoptedStops += countNew([]byte(adoptedOwnerStopManifest))
+	s.candidates += countNew([]byte(candidateValidationManifest))
+	s.ownAccess += countNew([]byte(confirmAccessManifest))
 	for _, loc := range rilPrimitiveHashPattern.FindAllSubmatchIndex(data, -1) {
 		if loc[1] > len(s.tail) {
 			if s.rilCounts == nil {
@@ -73,7 +85,7 @@ func (s *capabilityScanner) Write(p []byte) (int, error) {
 		}
 	}
 	keep := max(len(verifyPlanManifest), len(rilPrimitiveManifest), len(serviceOwnerStopManifest),
-		len(adoptedOwnerStopManifest), rilPrimitiveHashMarkerMaxLength) - 1
+		len(adoptedOwnerStopManifest), len(candidateValidationManifest), len(confirmAccessManifest), rilPrimitiveHashMarkerMaxLength) - 1
 	if len(data) > keep {
 		data = data[len(data)-keep:]
 	}
@@ -101,14 +113,24 @@ func (s *capabilityScanner) qualifiedRILHashes() map[string]string {
 func (s *capabilityScanner) fileDigest(sum []byte, size int64) fileDigest {
 	return fileDigest{
 		sha256: hex.EncodeToString(sum), size: size, verifyExpectedPlan: s.matches == 1,
-		restartOwnerStop:   s.serviceStops == 1 && s.adoptedStops == 1,
-		rilPrimitiveHashes: s.qualifiedRILHashes(),
+		restartOwnerStop:    s.serviceStops == 1 && s.adoptedStops == 1,
+		candidateValidation: s.candidates == 1,
+		confirmAccess:       s.ownAccess == 1,
+		rilPrimitiveHashes:  s.qualifiedRILHashes(),
 	}
 }
 
 // VerifyExpectedPlanSupported is true only when authenticated executable bytes
 // from this resolved release carry the source-bound capability declaration.
 func (release Release) VerifyExpectedPlanSupported() bool { return release.verifyExpectedPlan }
+
+// CandidateValidationSupported reports whether the pinned executable implements
+// the complete candidate validation contract.
+func (release Release) CandidateValidationSupported() bool { return release.candidateValidation }
+
+// ConfirmAccessSupported reports whether the authenticated executable knows the
+// command with which the owner proves a login of their own.
+func (release Release) ConfirmAccessSupported() bool { return release.confirmAccess }
 
 // ManagedRestartSupported is deliberately stricter than explicit service
 // control. Only the authenticated executable supplies these declarations.

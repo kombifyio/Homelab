@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { Rocket, FolderOpen, Briefcase, House } from "@lucide/svelte";
-  import type {
-    CreationTemplate,
-    CreationTemplateIcon,
-    CreationTemplateId,
-    TemplateSelection,
+  import { Check } from "@lucide/svelte";
+  import {
+    templateColors,
+    type CreationTemplate,
+    type CreationTemplateId,
+    type TemplateSelection,
   } from "#lib/wizard/creationTemplates.js";
+  import { useCreationContext } from "#lib/creation/context.js";
+  import { TEMPLATE_ICONS } from "./template-icons.js";
   import type {
     ProStarterAlternative,
     ProStarterEvaluation,
   } from "#lib/api/unifier.js";
   import type { CreationGoal } from "#lib/wizard/creationGoals.js";
+  import type { GoalsSlice } from "#lib/creation/core/index.js";
   import { isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
   import { managedProviderLabel } from "#lib/wizard/managed-providers.js";
 
@@ -22,20 +25,22 @@
    */
   let {
     templates,
+    selected,
+    wishes,
     live,
     ontoggle,
     standardStart,
-    expansion,
     proStarters,
     cards,
     onalternative,
   }: {
     templates: { template: CreationTemplate; selection: TemplateSelection }[];
+    selected: readonly string[];
+    wishes: GoalsSlice["creationProfiles"];
     /** The profiles that are on. */
     live: readonly CreationTemplateId[];
     ontoggle: (id: CreationTemplateId) => void;
     standardStart: boolean;
-    expansion: Record<CreationTemplateId, { expansion: readonly string[] }>;
     proStarters?: Record<string, ProStarterEvaluation>;
     cards: CreationGoal[];
     onalternative?: (alt: ProStarterAlternative) => void;
@@ -91,14 +96,7 @@
     return isMessageKey(key) ? tr(key) : id;
   }
 
-
-  // Templates name their icon in data, so a new template needs no change here.
-  const icons = {
-    house: House,
-    folder: FolderOpen,
-    briefcase: Briefcase,
-    rocket: Rocket,
-  } satisfies Record<CreationTemplateIcon, unknown>;
+  const appearance = useCreationContext().appearance;
 </script>
 
 {#if templates.length > 0}
@@ -109,12 +107,16 @@
     data-testid="creation-templates"
   >
     {#each templates as { template, selection } (template.id)}
-      {@const Icon = icons[template.icon]}
+      {@const Icon = TEMPLATE_ICONS[template.icon]}
+      {@const colors = templateColors(template, $appearance === "dark")}
+      {@const on = live.includes(template.id)}
       <button
         type="button"
         class="template"
-        style:--template-color={template.color}
-        aria-pressed={live.includes(template.id)}
+        style:--template-color={colors.accent}
+        style:--template-surface={colors.surface}
+        style:--template-on={colors.onSurface}
+        aria-pressed={on}
         title={selection.skipped.length > 0
           ? `${tr(template.descriptionKey)} · ${tr("wizard.templates.notYetAvailable", { count: selection.skipped.length })}`
           : tr(template.descriptionKey)}
@@ -123,21 +125,21 @@
       >
         <Icon size={15} aria-hidden="true" />
         <span>{tr(template.titleKey)}</span>
+        <!-- Not colour alone: a profile that is on carries a check. -->
+        {#if on}<Check size={14} aria-hidden="true" class="template-check" />{/if}
       </button>
     {/each}
     {#if standardStart}
       {#each templates.filter( ({ template }) => live.includes(template.id) ) as { template, selection } (template.id)}
         {@const starter = proStarters?.[template.id]}
-        {@const deferred = starter
-          ? (starter.deferred_goals ?? [])
-          : expansion[template.id].expansion}
-        {@const selectedGoals = new Set<string>(selection.goals)}
+        {@const deferred = wishes?.[template.id]?.allowedExpansion ??
+          template.profile.allowedExpansion}
         {@const later = [
           ...new Set([
             ...deferred,
             ...selection.skipped,
           ]),
-        ].filter((id) => !selectedGoals.has(id))}
+        ].filter((id) => !selected.includes(id))}
         <p
           class="expansion"
           data-testid={`creation-template-start-${template.id}`}
@@ -315,7 +317,9 @@
     color: var(--muted-foreground);
     font-size: 13px;
     font-weight: 550;
-    white-space: nowrap;
+    max-width: 100%;
+    white-space: normal;
+    text-align: center;
     transition:
       color 120ms ease,
       border-color 120ms ease,
@@ -334,9 +338,10 @@
     outline-offset: 2px;
   }
   .template[aria-pressed="true"] {
-    color: #fff;
+    color: var(--template-on);
     border-color: var(--template-color);
-    background: var(--template-color);
+    background: var(--template-surface);
+    box-shadow: inset 0 0 0 1px var(--template-color);
   }
   .template[aria-pressed="true"] :global(svg) {
     color: currentColor;

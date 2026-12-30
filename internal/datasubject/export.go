@@ -62,7 +62,7 @@ func exportTechnical(table string) bool {
 	return exportTechnicalTables[table] || strings.HasPrefix(table, "provider_")
 }
 
-// exportSealedTables hold keys. The login cannot read them, so the person is
+// exportSealedTables hold keys. The export never reads them, so the person is
 // told that they exist instead of an account that looks complete.
 var exportSealedTables = map[string]bool{
 	"guard_key_custody":            true,

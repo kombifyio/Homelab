@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="NoInternetTitle" xml:space="preserve"><value>No tienes conexión a internet</value></data>
+  <data name="NoInternetText" xml:space="preserve"><value>Homelab Runtime necesita internet. Comprueba tu wifi o el cable de red. En cuanto vuelva la conexión, continuará solo.</value></data>
+  <data name="NoAnswerTitle" xml:space="preserve"><value>kombify no responde en este momento</value></data>
+  <data name="NoAnswerText" xml:space="preserve"><value>Homelab Runtime lo sigue intentando. En cuanto kombify responda, continuará solo.</value></data>
+  <data name="ServerNoAnswerTitle" xml:space="preserve"><value>Tu servidor no responde en este momento</value></data>
+  <data name="ServerNoAnswerText" xml:space="preserve"><value>Comprueba que tu servidor esté encendido y que este equipo esté conectado a la red. En cuanto el servidor responda, continuará solo.</value></data>
+  <data name="LocalNoAnswerTitle" xml:space="preserve"><value>Homelab Runtime no responde en este equipo</value></data>
+  <data name="LocalNoAnswerText" xml:space="preserve"><value>Elige «Reintentar» para volver a iniciarlo.</value></data>
+  <data name="TryAgain" xml:space="preserve"><value>Reintentar</value></data>
+  <data name="Trying" xml:space="preserve"><value>Intentando…</value></data>
+  <data name="WhatHappened" xml:space="preserve"><value>Qué ha pasado</value></data>
+  <data name="MaybeSignIn" xml:space="preserve"><value>Algunas redes, por ejemplo en un hotel, piden primero iniciar sesión en el navegador.</value></data>
+  <data name="NetworkSignInTitle" xml:space="preserve"><value>Puede que esta red pida iniciar sesión</value></data>
+  <data name="NetworkSignInText" xml:space="preserve"><value>Abre el navegador e inicia sesión en la red. Después, aquí continuará solo.</value></data>
+  <data name="NotSecureTitle" xml:space="preserve"><value>La conexión con kombify no es segura</value></data>
+  <data name="NotSecureText" xml:space="preserve"><value>Alguien podría estar en medio. Por eso Homelab Runtime se detiene aquí. Comprueba la fecha y la hora de este equipo. En un hotel o una cafetería, inicia sesión primero en la red desde el navegador.</value></data>
+  <data name="ServerNotSecureTitle" xml:space="preserve"><value>La conexión con tu servidor no es segura</value></data>
+  <data name="ServerNotSecureText" xml:space="preserve"><value>Alguien podría estar en medio, o el certificado de tu servidor no es válido. Por eso Homelab Runtime se detiene aquí. Comprueba la fecha y la hora de este equipo y de tu servidor.</value></data>
+  <data name="OpenBrowser" xml:space="preserve"><value>Abrir el navegador</value></data>
+  <data name="GetHelp" xml:space="preserve"><value>Obtener ayuda</value></data>
+  <data name="ReasonDisconnected" xml:space="preserve"><value>Este equipo no tiene conexión de red.</value></data>
+  <data name="ReasonNoInternet" xml:space="preserve"><value>Windows indica que no hay acceso a internet.</value></data>
+  <data name="ReasonPortal" xml:space="preserve"><value>Windows indica un acceso limitado a internet. La red tiene su propia página de inicio de sesión.</value></data>
+  <data name="ReasonProxy" xml:space="preserve"><value>La red pide iniciar sesión antes de permitir la conexión (proxy).</value></data>
+  <data name="ReasonRedirect" xml:space="preserve"><value>La respuesta llevó a otra dirección en lugar de Homelab Runtime.</value></data>
+  <data name="ReasonName" xml:space="preserve"><value>No se encontró el nombre del servidor (DNS).</value></data>
+  <data name="ReasonNoReply" xml:space="preserve"><value>El servidor no respondió a tiempo.</value></data>
+  <data name="ReasonBroken" xml:space="preserve"><value>La conexión con el servidor falló o se interrumpió.</value></data>
+  <data name="ReasonHttp" xml:space="preserve"><value>El servicio que está delante del servidor indica que este no está disponible.</value></data>
+  <data name="ReasonCertName" xml:space="preserve"><value>El certificado pertenece a otra dirección.</value></data>
+  <data name="ReasonCertDate" xml:space="preserve"><value>El certificado ha caducado o aún no es válido. La causa puede ser el reloj de este equipo.</value></data>
+  <data name="ReasonCertRevoked" xml:space="preserve"><value>El certificado fue revocado.</value></data>
+  <data name="ReasonCertInvalid" xml:space="preserve"><value>El certificado no es de confianza.</value></data>
+</root>

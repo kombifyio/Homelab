@@ -21,6 +21,7 @@
   import type { OwnerSlice } from "#lib/creation/core/index.js";
   import type { OwnerStepState } from "#lib/wizard/owner-state.svelte.js";
   import { ownerUsernameFromEmail } from "#lib/wizard/session-owner.js";
+  import { revealWizardFields } from "#lib/wizard/validation-context.js";
   import { revealWizardDetails } from "#lib/wizard/reveal-details.js";
   import { tr, type MessageKey } from "#lib/i18n.svelte.js";
   import BrandLogoScope from "#lib/components/BrandLogoScope.svelte";
@@ -34,6 +35,12 @@
     owner: OwnerStepState;
   } = $props();
   let advancedElement = $state<HTMLDivElement>();
+  let open = $state(false);
+  let openGroups = $state<string[]>([]);
+  revealWizardFields(["owner-recovery", "owner-confirm"], () => {
+    open = true;
+    openGroups = ["recovery"];
+  });
   const groups = $derived([
     {
       id: "signin",
@@ -158,6 +165,8 @@
 </section>
 <div bind:this={advancedElement} class="login-details">
   <UseCaseAdvanced
+    bind:open
+    bind:openGroups
     {groups}
     label={tr("wizard.login.details.title")}
     subtitle={tr("wizard.login.details.subtitle")}

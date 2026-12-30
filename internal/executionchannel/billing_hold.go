@@ -68,12 +68,13 @@ func billingHoldFromMetadata(metadata map[string]any) monthlyruntime.BillingHold
 		// an unparseable one and fails closed the same way.
 		return monthlyruntime.BillingHoldRecord{State: monthlyruntime.BillingHoldStateSuspended}
 	}
+	contractEnded, _ := fields["contract_ended"].(bool)
 	return monthlyruntime.BillingHoldRecord{
 		State: state, Reason: text("reason"), Reference: text("reference"),
 		ResourceGenerationID: text("resource_generation_id"),
 		SuspendedAt:          text("suspended_at"), EndedAt: text("ended_at"),
-		ExportWindowEndsAt: text("export_window_ends_at"),
-		ChangedAt:          text("changed_at"), ChangedBy: text("changed_by"),
+		ExportWindowEndsAt: text("export_window_ends_at"), ContractEnded: contractEnded,
+		ChangedAt: text("changed_at"), ChangedBy: text("changed_by"),
 		ExportRequestedAt: text("export_requested_at"), ExportRequestedBy: text("export_requested_by"),
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
@@ -16,6 +17,8 @@ import (
 )
 
 const householdHomeGraphAdoptionPath = "/api/v1/internal/household/home-graph/adoption"
+
+var homeGraphSpace = regexp.MustCompile(`^spc_[a-f0-9]{24}$`)
 
 type HomeGraphAdopter interface {
 	EnqueueHomeGraphAdoption(context.Context, string, string, string, string, json.RawMessage) (string, error)
@@ -59,8 +62,12 @@ func (h householdHandlers) homeGraphAdoptionStart(e *httpx.Event) error {
 			_ = householdSurface.deny(e, 409, "home_graph_adoption_stale", false, "Inventory the current graph again.")
 		case errors.Is(err, orchestrator.ErrHomeGraphNoConnector):
 			_ = householdSurface.deny(e, 409, "home_graph_no_connector", false, "Activate a Home Assistant connector first.")
-		case errors.Is(err, orchestrator.ErrHomeGraphFenced):
+		case errors.Is(err, orchestrator.ErrHomeGraphFenced), errors.Is(err, controlplane.ErrServiceOperationBusy):
 			_ = householdSurface.deny(e, 409, "home_graph_node_busy", true, "Retry when the node is idle.")
+		case errors.Is(err, controlplane.ErrNotFound):
+			_ = householdSurface.deny(e, 404, "home_graph_no_connector", false, "Check the selected Home Assistant connection.")
+		case errors.Is(err, controlplane.ErrConflict):
+			_ = householdSurface.deny(e, 409, "home_graph_adoption_stale", false, "Compare the current home again.")
 		default:
 			h.writeError(e, err)
 		}
@@ -71,7 +78,7 @@ func (h householdHandlers) homeGraphAdoptionGet(e *httpx.Event) error {
 	return h.serve(e, HouseholdHomeGraphScope, func(e *httpx.Event, caller *servicecall.Caller) {
 		q := e.Request.URL.Query()
 		owner, space, job := q.Get("owner_subject"), q.Get("space_id"), q.Get("job_id")
-		if len(q) != 3 || len(q["owner_subject"]) != 1 || len(q["space_id"]) != 1 || len(q["job_id"]) != 1 || !homeGraphLoxoneSpace.MatchString(space) || job == "" || len(job) > 256 {
+		if len(q) != 3 || len(q["owner_subject"]) != 1 || len(q["space_id"]) != 1 || len(q["job_id"]) != 1 || !homeGraphSpace.MatchString(space) || job == "" || len(job) > 256 {
 			_ = householdSurface.deny(e, 400, "home_graph_query_invalid", false, "Send exactly owner_subject, space_id and job_id.")
 			return
 		}

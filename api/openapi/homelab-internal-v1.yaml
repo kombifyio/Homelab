@@ -146,6 +146,89 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
 
+  /api/internal/stacks/domain-detach:
+    post:
+      operationId: detachInternalStackDomainRouting
+      tags: [DomainRouting]
+      summary: Detach one additional custom domain from a stack runtime
+      description: >-
+        Cloud-only delegate for removing an additional custom domain from one
+        exact stack runtime without disturbing its primary address or node-local
+        routes.*.addresses entries outside the detached domain (exact host or
+        subdomains). Refuses detaching the primary domain with 409
+        (home_address_fixed), returns 404 for a domain never attached, and treats
+        re-detaching an already detached domain as an idempotent 200 no-op.
+      security:
+        - cloudServiceBearer: []
+      parameters:
+        - $ref: "#/components/parameters/RoutingIdempotencyKey"
+        - $ref: "#/components/parameters/RoutingIfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InternalDomainDetachRequest"
+      responses:
+        "200":
+          description: Additional domain detached without a pending rollout request.
+          headers:
+            ETag:
+              description: Persisted routing revision.
+              schema: { type: string, example: '"3"' }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalDomainDetachSuccess"
+        "202":
+          description: Additional domain detached; rollout is honestly pending.
+          headers:
+            ETag:
+              description: Persisted routing revision.
+              schema: { type: string, example: '"3"' }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InternalDomainDetachSuccess"
+        "400":
+          description: Invalid body, revision header, or mismatched revision inputs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "403":
+          description: Invalid Cloud service identity or wrong stack owner.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "404":
+          description: Exact stack or additional domain attachment was not found.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "409":
+          description: >-
+            Idempotency-Key was already used for a different request, another
+            rollout or change is unfinished, or the caller attempted to detach
+            the fixed primary address (reason_code=home_address_fixed).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "412":
+          description: Expected routing revision does not match current state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "422":
+          description: Exact stack_id, tenant authority, or domain is invalid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+        "503":
+          description: Routing persistence or service authentication is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HTTPErrorEnvelope" }
+
   /api/internal/stacks/domain-target:
     get:
       operationId: findInternalStackDomainTarget
@@ -684,13 +767,21 @@ paths:
       description: >-
         Scope `household:home_graph`, called on behalf of the owner (`owner_subject`
         equals `on_behalf_of.sub`). Stores the latest `kombify.home_graph.v1` document
-        per owner and space (at most 512 KiB). A lower revision than the stored one is
-        ignored (200 with the stored revision); the same revision again stores nothing,
+        per owner and space (at most 512 KiB). Send installation and service_id
+        together, or explicitly send installation `unbound` without a service_id
+        before binding. Only a higher revision with no actions can change them. A change
+        clears old actions and results. An action needs the exact stored pair and
+        revision. A lower revision without actions to the same target is
+        ignored (202 with the stored revision). The same revision again stores nothing,
         enqueues nothing unless restore items were added, and answers 202 with the
         stored revision. `restore` is cumulative and sticky: its items merge into the
         stored pending set (dedupe by kind, id and field, 256 newest kept), an empty or
         absent list never clears it, and only the items a successful sync run carried
-        are removed. A higher revision replaces the graph and enqueues the lifecycle job
+        are removed. `remove_area_refs` accepts opaque references from the current
+        report for a bound installation while kombify leads. The node rechecks
+        ownership, identity, lack of use and a maximum age of 45 minutes before
+        removal. A higher revision discards the selection. Unsupported nodes
+        continue ordinary projections. A higher revision replaces the graph and enqueues the lifecycle job
         `application_home_graph_sync` on the owner's node with an active Home
         Assistant connector, only when the pinned StackKits release lists catalog
         operation `application.home-graph.sync`. `{"status":"none"}` means the owner has
@@ -702,11 +793,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [owner_subject, space_id, graph]
+              required: [owner_subject, space_id, graph, installation]
               properties:
                 owner_subject: { type: string }
                 space_id: { type: string, pattern: "^spc_[a-f0-9]{24}$" }
                 graph: { type: object, description: "kombify.home_graph.v1" }
+                installation: { type: string, pattern: "^(unbound|home-assistant-[0-9a-f]{32})$" }
+                service_id: { type: string, minLength: 1, maxLength: 256 }
+                adoption_digest: { type: string, pattern: "^sha256:[a-f0-9]{64}$", description: "Previously committed approval, absent for unbound or first automatic projections." }
                 restore:
                   type: array
                   maxItems: 256
@@ -718,9 +812,16 @@ paths:
                       kind: { type: string, enum: [floor, area, device] }
                       kombifyId: { type: string }
                       field: { type: string, enum: [name, level, floor, area] }
+                remove_area_refs:
+                  type: array
+                  maxItems: 256
+                  uniqueItems: true
+                  items: { type: string, pattern: "^ar1:[0-9a-f]{32}$" }
       responses:
         "200":
-          description: Ignored (older revision) or no active connector
+          description: No active connector
+        "409":
+          description: The target or revision of a requested action changed
         "202":
           description: Accepted; the sync runs on the node
         "400":
@@ -740,7 +841,17 @@ paths:
         (error_code set; the reconcile loop retries). `graph_revision` is the stored
         revision whenever a graph is stored, also for status none, and null only
         without a stored graph. Drift and inventory are the validated answer of the
-        node; the device list never leaves the node.
+        node. The device list stays on the node. `inventory.installation`
+        (`home-assistant-` and 32 lowercase hex digits) names the installation
+        read at `synced_at`. Only a synced result with a confirmed installation
+        includes this field and the responding `service_id`. A bound space also
+        reports `stored_target` with `installation` and `service_id`, even when
+        offline or failed. It identifies the expected destination and never
+        authorizes an action. Old results supply no actions. The optional `unused_areas`
+        (at most 256 `{haId, name, removalRef}`) lists empty areas kombify created
+        only while kombify leads. The list is absent without proven choices.
+        A removal attempt reports counts in `area_removal` as `removed` and
+        `unconfirmed`. Cloud keeps the references on the server.
       parameters:
         - { name: owner_subject, in: query, required: true, schema: { type: string } }
         - { name: space_id, in: query, required: true, schema: { type: string } }
@@ -753,75 +864,6 @@ paths:
           $ref: "#/components/responses/RuntimeLeaseDenied"
         "503":
           $ref: "#/components/responses/RuntimeLeaseDenied"
-  /api/v1/internal/household/home-graph/loxone-import:
-    post:
-      operationId: startInternalHouseholdHomeGraphLoxoneImport
-      tags: [Household]
-      summary: Run the read-only Loxone import on the owner's node
-      description: >-
-        Scope `household:home_graph`, called on behalf of the owner (`owner_subject`
-        equals `on_behalf_of.sub`). Enqueues the lifecycle job
-        `application_home_graph_loxone_import` on the node of the home graph sync (the
-        owner's smart-home service with an active Home Assistant connector), only when
-        the pinned StackKits release lists catalog operation
-        `application.home-graph.loxone-import`. The node reads the Miniserver structure
-        file read-only with the credential in its own workspace
-        (`.stackkit/loxone-credential.json`, never sent) and merges its rooms and
-        controls into the stored home graph of the space. `{"status":"none"}` means the
-        owner has no such node.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [owner_subject, space_id]
-              properties:
-                owner_subject: { type: string }
-                space_id: { type: string, pattern: "^spc_[a-f0-9]{24}$" }
-      responses:
-        "200":
-          description: No node with an active Home Assistant connector
-        "202":
-          description: Accepted; `job_id` names the run
-        "400":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "403":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "404":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "409":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "503":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-    get:
-      operationId: getInternalHouseholdHomeGraphLoxoneImport
-      tags: [Household]
-      summary: Read one Loxone import run and its merged home graph proposal
-      description: >-
-        Scope `household:home_graph`. Answers `kombify.home_graph.loxone_import.v1`:
-        `status` is pending, running, completed or failed (`error_code` set, for
-        example loxone_miniserver_unavailable or loxone_import_request_invalid). A
-        completed run carries `graph`, the stored `kombify.home_graph.v1` of
-        `graph_revision` merged with the Loxone rooms and controls, and the counts
-        `rooms_added` and `devices_added`. The graph is a proposal: Cloud stores it in
-        the household home graph with its own new revision; Homelab does not.
-      parameters:
-        - { name: owner_subject, in: query, required: true, schema: { type: string } }
-        - { name: space_id, in: query, required: true, schema: { type: string } }
-        - { name: job_id, in: query, required: true, schema: { type: string } }
-      responses:
-        "200":
-          description: Import run state
-        "400":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "403":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "404":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
-        "503":
-          $ref: "#/components/responses/RuntimeLeaseDenied"
   /api/v1/internal/household/home-graph/adoption:
     post:
       operationId: startInternalHouseholdHomeGraphAdoption
@@ -829,9 +871,24 @@ paths:
       summary: Inventory or apply a confirmed Home Assistant adoption or leader change
       description: >-
         Scope household:home_graph, on behalf of owner_subject. The request is a
-        stackkit.home-graph-adoption-request/v1 document at the stored graph revision.
+        stackkit.home-graph-adoption-request/v2 document at the stored graph revision.
+        `request.installation` names the installation of its references or `unbound`.
+        `request.adoptionDigest` refers only to the last adoption Cloud committed.
+        The plan digest covers the installation actually inventoried, the
+        revision and the previous unacknowledged apply. After a lost response
+        obtain and confirm a fresh inventory before applying again.
         Only leading_system may differ from the stored graph. Inventory reads HA;
-        apply rechecks the plan digest and backs up registries before writing.
+        apply rechecks the plan digest and verifies a native backup before writing.
+        A failed job with home_graph_backup_pending made no room changes.
+        After explicit confirmation, submit the same apply document and poll
+        the newly returned job_id. Its backup reservation remains the same.
+        For any other terminal outcome, including home_graph_backup_failed,
+        cancelled and completed, an identical apply returns 202 with the
+        existing job_id. A 202 response alone does not mean a new run started.
+        Never resend automatically or on an uncertain outcome.
+        On 409 inspect reason_code. home_graph_node_busy leaves the comparison
+        valid, home_graph_adoption_stale requires another comparison and
+        home_graph_no_connector (also 404) requires a connected service.
         service_id optionally selects another active smart-home connector owned by
         this owner. A completed result is a proposal; only Cloud commits it.
       requestBody:
@@ -846,7 +903,7 @@ paths:
                 owner_subject: {type: string}
                 space_id: {type: string, pattern: "^spc_[a-f0-9]{24}$"}
                 service_id: {type: string, maxLength: 256}
-                request: {type: object, description: stackkit.home-graph-adoption-request/v1}
+                request: {type: object, description: stackkit.home-graph-adoption-request/v2}
       responses:
         "202": {description: Accepted with status accepted and job_id}
         "400": {$ref: "#/components/responses/RuntimeLeaseDenied"}
@@ -862,7 +919,9 @@ paths:
         Scope household:home_graph. Returns kombify.home_graph.adoption.v1 with
         job_id, service_id (the pinned connector), status (pending, running, completed, failed), error_code and nullable
         result (stackkit.home-graph-adoption-result/v1). Pending and failed jobs are
-        bound to both owner and space, as well as completed jobs.
+        bound to both owner and space, as well as completed jobs. A network
+        lookup for a bound home echoes its verified inventory.installation.
+        Unbound lookups omit the installation and cannot confirm a device link.
       parameters:
         - {name: owner_subject, in: query, required: true, schema: {type: string}}
         - {name: space_id, in: query, required: true, schema: {type: string}}
@@ -918,9 +977,13 @@ paths:
       summary: Staff-authorize a free IONOS Memory Cube S replacement for an eligible Basic Cube S runtime
       description: >-
         Caller homelab-operations only, Ed25519 service token bound to this request,
-        scope homelab:support-replacement-authorize. Creates or replays a durable
-        no-charge Memory Cube S replacement authorization record without altering
-        public flags or customer self-scheduling.
+        scope homelab:support-replacement-authorize. Creates or replays a no-charge
+        offer of the move from 4 to 8 GB. The body names reasonCategory
+        (out_of_memory, memory_pressure, too_small_for_apps). Four moves are open
+        or paid for at a time across all accounts; one more needs ownerDecisionRef,
+        else 409 code owner_decision_required. Closed until the deployment sets
+        HOMELAB_MEMORY_UPGRADE_OPERATIONS_ENABLED (409 memory_upgrade_not_open).
+        An unanswered offer expires after 14 days.
       responses:
         "200": {description: Idempotent replay of an existing authorization record}
         "201": {description: Created durable support replacement authorization}
@@ -930,21 +993,38 @@ paths:
         "409": {description: Conflicting authorization or ineligible source runtime}
         "503": {description: Support replacement controller unavailable}
 
-  /api/v1/internal/managed-runtime/support-replacements/accept:
+  /api/v1/internal/managed-runtime/support-replacements/withdraw:
     post:
-      operationId: acceptInternalSupportMemoryReplacement
+      operationId: withdrawInternalSupportMemoryReplacement
       tags: [ManagedRuntime]
-      summary: Record customer acceptance for an existing staff-authorized free Memory Cube S replacement
+      summary: Withdraw an offer of a free memory move before a destination exists
       description: >-
-        Ed25519 service token (homelab-operations or gateway), scope homelab:support-replacement-accept.
-        Strictly requires an existing staff-authorized no-charge replacement record.
+        Ed25519 service token (homelab-operations only), scope homelab:support-replacement-operate.
+        Body tenantId and replacementId. Only the owner accepts or declines, through
+        /api/v1/stacks/{id}/memory-upgrade.
       responses:
-        "200": {description: Acceptance recorded}
-        "400": {description: Invalid acceptance request}
+        "200": {description: Offer withdrawn}
+        "400": {description: Invalid request}
         "401": {description: Missing or invalid service token}
         "403": {description: Caller or scope not admitted}
-        "404": {description: Authorization record not found}
-        "409": {description: Invalid state transition or owner mismatch}
+        "404": {description: Support replacement record not found}
+        "409": {description: The move can no longer be withdrawn}
+        "503": {description: Support replacement controller unavailable}
+
+  /api/v1/internal/managed-runtime/support-replacements/counts:
+    get:
+      operationId: countInternalSupportMemoryReplacements
+      tags: [ManagedRuntime]
+      summary: Count free memory moves across all accounts for the weekly report
+      description: >-
+        Ed25519 service token (homelab-operations only), scope homelab:support-replacement-read.
+        Query from and to (RFC 3339, default the last seven days). Returns offered, accepted,
+        finished, open_now, servers_counted, limit and reasons by category; no names or ids.
+      responses:
+        "200": {description: Counts}
+        "400": {description: Invalid period}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
         "503": {description: Support replacement controller unavailable}
 
   /api/v1/internal/managed-runtime/support-replacements/run:
@@ -954,7 +1034,7 @@ paths:
       summary: Enqueue, pre-write roll back, or operator-reconcile a Memory Cube S support replacement
       description: >-
         Ed25519 service token (homelab-operations only), scope homelab:support-replacement-operate.
-        Customer scheduling via gateway remains disabled until provider test-window observations pass.
+        Without HOMELAB_MEMORY_UPGRADE_OPERATIONS_ENABLED only a pre-write rollback is admitted.
       responses:
         "200": {description: Conflict reconciled}
         "202": {description: Support replacement workflow job enqueued}
@@ -971,12 +1051,12 @@ paths:
       tags: [ManagedRuntime]
       summary: Inspect one or list durable Memory Cube S support replacement records
       description: >-
-        Ed25519 service token (homelab-operations or gateway), scope homelab:support-replacement-read.
+        Ed25519 service token (homelab-operations only), scope homelab:support-replacement-read.
       responses:
         "200": {description: Support replacement record or list}
         "400": {description: Missing tenantId}
         "401": {description: Missing or invalid service token}
-        "403": {description: Caller, scope, or ownerSubjectId denied}
+        "403": {description: Caller or scope denied}
         "404": {description: Support replacement record not found}
         "503": {description: Support replacement controller unavailable}
 
@@ -1032,7 +1112,8 @@ paths:
         this request, scope homelab:managed-runtime-billing-suspend. The body names tenantId,
         reason (payment_failed when dunning ended, chargeback_dispute for an open or lost
         dispute, contract_ended for any other contract end), optional endedAt (RFC 3339; the
-        contract end from Stripe's own clock, default now, at most 10 minutes ahead), an optional
+        contract end from Stripe's own clock, at most 10 minutes ahead; without it a dispute has no
+        deadline until a call names the contract end, and any other reason counts from now), an optional
         opaque reference (Stripe subscription or dispute id) and exactly one of leaseId (server)
         or ownerSubjectId (account). For each active managed server the runtime journals the
         request strictly, records a durable billing hold on the canonical server (the owner can
@@ -1040,7 +1121,8 @@ paths:
         17.2), then stops the server in place. Nothing is deleted: the server, its disk and its
         backups stay for the window. A repeat keeps the first suspension and never shortens the
         window; a repeat without endedAt keeps the recorded window, and only a later explicit
-        contract end extends it. An account without managed servers is handled (empty servers).
+        contract end extends it. Only a dispute without endedAt drops a recorded date: the contract
+        runs, so the server and its backups stay until it ends or the hold is lifted. An account without managed servers is handled (empty servers).
       responses:
         "200": {description: "ok true; every server is held and its stop admitted"}
         "207": {description: "ok false; at least one server is only partly handled (result.servers[].error names the first failed step: audit_unavailable, hold_unreadable, hold_not_recorded, stop_not_admitted, stop_failed); the hold stands wherever it was recorded and a repeat call resumes"}
@@ -1272,8 +1354,8 @@ components:
             Owner-confirmed goals from Homelab intent, reconciled with the owner's current canonical desired StackSpecs
             when all needed authorities are available. The field is always sent. Null means intent could not be read:
             the homelab authority is not configured or failed, or the saved intent is malformed. An empty list means
-            the owner has no homelab, saved no goals, or every saved goal is established as no longer desired. Blocked
-            indicates an unmapped or blocked goal. Pending or failed is attributed only to the exact latest run's
+            the owner has no homelab, saved no goals, removed the homelab they were set up on and has no other, or every
+            saved goal is established as no longer desired. Blocked indicates an unmapped or blocked goal. Pending or failed is attributed only to the exact latest run's
             requested goals and correlated operation. Unknown has no sufficiently correlated runtime evidence; a goal
             whose rollout completed is unknown too, because a completed job does not prove its apps run (the
             `services` list reports what runs).
@@ -1977,6 +2059,60 @@ components:
         server_id: { type: string }
         lease_id: { type: string }
         domain: { type: string }
+        revision: { type: integer, format: int64, minimum: 1 }
+        applied: { type: boolean }
+        reason_code: { type: string, description: Optional explicit rollout reason code. }
+        routing:
+          $ref: "#/components/schemas/StackRoutingView"
+
+    InternalDomainDetachRequest:
+      type: object
+      required: [stack_id, domain]
+      properties:
+        stack_id:
+          type: string
+          minLength: 1
+        domain:
+          type: string
+          minLength: 1
+        expected_revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Body compatibility alias for If-Match; both must agree when supplied.
+        ensure_rollout:
+          type: boolean
+          default: true
+
+    InternalDomainDetachSuccess:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          $ref: "#/components/schemas/InternalDomainDetachResult"
+        meta:
+          $ref: "#/components/schemas/HTTPResponseMeta"
+
+    InternalDomainDetachResult:
+      type: object
+      required: [detachId, status, stack_id, server_id, lease_id, domain, revision, applied, routing]
+      properties:
+        detachId:
+          type: string
+          description: Real exact-target deploy job ID for a 202 response.
+        status: { type: string, enum: [not_requested, pending, completed, failed] }
+        stack_id: { type: string }
+        server_id: { type: string }
+        lease_id: { type: string }
+        domain:
+          type: string
+          description: The homelab's fixed primary domain.
+        additional_domains:
+          type: array
+          items: { type: string }
+        removed_additional_domains:
+          type: array
+          items: { type: string }
         revision: { type: integer, format: int64, minimum: 1 }
         applied: { type: boolean }
         reason_code: { type: string, description: Optional explicit rollout reason code. }

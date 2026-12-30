@@ -54,13 +54,22 @@ var ReleaseCapabilities = []ReleaseCapability{
 		allowed: func(installedRelease) bool { return true }},
 	{Name: InstalledReleaseRestartCapability,
 		allowed: func(i installedRelease) bool { return i.release.ManagedRestartSupported() }},
+	{Name: ConfirmAccessCapability,
+		allowed: func(i installedRelease) bool { return i.release.ConfirmAccessSupported() }},
 	{Name: ApplicationAdoptionCapability, allowed: func(i installedRelease) bool {
-		return i.dispatchable("application.inspect", "application.adopt", "application.verify", "application.release", "application.control")
+		return i.dispatchable("application.inspect", "application.adopt", "application.verify", "application.release", "application.control") &&
+			RequireApplicationAdoptionRelease(i.catalog) == nil
 	}},
 	{Name: ApplicationStackCapability, allowed: applicationStackAllowed},
 	{Name: OwnApplicationCapability, allowed: func(i installedRelease) bool {
 		return applicationStackAllowed(i) && i.dispatchable(OwnApplicationOperations()...)
 	}},
+	{Name: OwnApplicationCreateCapability, allowed: func(i installedRelease) bool {
+		return i.dispatchable(OwnApplicationCreateOperations()...)
+	}},
+	// The unprivileged process settles an interrupted trial itself.
+	{Name: OwnApplicationTrialCapability, ExecutorName: "guardexec.own-application-trial.v1",
+		allowed: func(i installedRelease) bool { return i.dispatchable(OwnApplicationTrialOperation) }},
 	{Name: ReleaseObservationCapability, ExecutorName: "guardexec.application-release.observe.v1",
 		allowed: func(i installedRelease) bool { return RequireReleaseObservation(i.catalog) == nil }},
 	{Name: AutomaticApplicationUpdateCapability, ExecutorName: "guardexec.application-update.automatic.v2",
@@ -74,13 +83,32 @@ var ReleaseCapabilities = []ReleaseCapability{
 	// The time limit is the Guard's own; the name says that this one admits it.
 	{Name: LongAdvancedChangeCapability, ExecutorName: "guardexec.advanced-change.long.v1",
 		allowed: func(installedRelease) bool { return true }},
+	{Name: HomeGraphInstallationCapability, ExecutorName: "guardexec.home-graph-installation.v1",
+		allowed: func(i installedRelease) bool {
+			return i.catalog.DeclaresInput(HomeGraphSyncOperationName, "homeGraphFile", HomeGraphSyncRequestSchema) &&
+				i.catalog.DeclaresInput(HomeGraphAdoptionOperationName, "homeGraphAdoptionFile", HomeGraphAdoptionRequestSchema)
+		}},
+	{Name: HomeGraphAreaRemovalCapability, ExecutorName: "guardexec.home-graph-area-removal.v1",
+		allowed: func(i installedRelease) bool {
+			return SupportsHomeGraphAreaRemoval(i.catalog)
+		}},
 	{Name: UpdateInspectionCapability, ExecutorName: "guardexec.application-release.inspect.v1",
 		allowed: func(i installedRelease) bool { return RequireUpdateInspection(i.catalog) == nil && i.admitted() }},
+	{Name: ApplicationTailoringCapability, ExecutorName: "guardexec.application-tailoring.v1",
+		allowed: func(i installedRelease) bool {
+			return i.dispatchable(ApplicationTailorPreviewOperation, ApplicationTailorOperation)
+		}},
 	{Name: ApplicationRelocationCapability, ExecutorName: "guardexec.application-relocation.v1",
 		allowed: func(i installedRelease) bool { return i.dispatchable(ApplicationRelocationOperations...) }},
 	{Name: ApplicationConnectorCapability, allowed: applicationConnectorAllowed},
 	{Name: ReviewedConnectorCapability,
 		allowed: func(i installedRelease) bool { return applicationConnectorAllowed(i) && i.catalog.ReviewedConnector() }},
+}
+
+// SupportsHomeGraphAreaRemoval checks the exact release at both ends of
+// dispatch. A previously advertised capability can outlive a rollback.
+func SupportsHomeGraphAreaRemoval(catalog stackkitrelease.AdvancedOperationsCatalog) bool {
+	return catalog.DeclaresInput(HomeGraphSyncOperationName, "homeGraphFile", HomeGraphSyncRequestSchema, "area-removal-refs")
 }
 
 func applicationStackAllowed(i installedRelease) bool {

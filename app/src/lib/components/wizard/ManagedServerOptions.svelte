@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     ArrowUpRight,
     Check,
@@ -26,7 +26,9 @@
   import { useCreationContext } from "#lib/creation/context.js";
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import InfoTip from "./InfoTip.svelte";
+  import { useWizardField } from "#lib/wizard/validation-context.js";
   import ManagedCreationPauseNotice from "./ManagedCreationPauseNotice.svelte";
+  import WizardFieldError from "./WizardFieldError.svelte";
   import { ManagedProviderChoice } from "#lib/creation/managed-provider-choice.svelte.js";
   import {
     isManagedCreationHeld,
@@ -55,6 +57,9 @@
     serverFit?: ServerFit;
   } = $props();
   const creation = useCreationContext();
+  const source = useWizardField("server-selection");
+  const providerField = useWizardField("managed-provider", "immediate");
+  const offeringField = useWizardField("managed-offering", "immediate");
   const fitEnabled = $derived(
     creation.features.isEnabled("server_hardware_fit"),
   );
@@ -141,6 +146,30 @@
   const pauseScope = $derived(managedCreationScope(config, selectedFit));
   const pause = $derived(managedCreationPauses.get(pauseScope));
 
+  let optionsPanel: HTMLDivElement;
+  let checking = $state(false);
+  const lifetime = new AbortController();
+  onDestroy(() => lifetime.abort());
+
+  async function retryInheritedSize(button: HTMLButtonElement) {
+    const retry = offeringField.retry;
+    if (checking || !retry) return;
+    const hadFocus = document.activeElement === button;
+    checking = true;
+    try {
+      await retry(lifetime.signal);
+      await tick();
+      // Replacing the retry action drops focus to the document. Leave a
+      // deliberate move to any other control alone.
+      if (
+        hadFocus && !button.isConnected && !offeringField.invalid &&
+        document.activeElement === document.body && optionsPanel?.isConnected
+      ) optionsPanel.focus({ preventScroll: true });
+    } finally {
+      checking = false;
+    }
+  }
+
   async function loadOfferings() {
     loading = true;
     loadFailed = false;
@@ -158,10 +187,39 @@
 </script>
 
 <div
+  bind:this={optionsPanel}
+  role="group"
+  aria-label={tr("wizard.server.managed.details")}
+  tabindex="-1"
   class="managed-options"
   data-testid="managed-provider-selector"
-  data-offering-id={offeringReady && allowanceVerified ? offering?.id : undefined}
+  data-offering-id={!offeringField.invalid && offeringReady && allowanceVerified ? offering?.id : undefined}
 >
+  {#if offeringField.invalid}
+    <div>
+      <WizardFieldError field={offeringField} />
+      {#if offeringField.retry}
+        <button
+          type="button"
+          class="text-sm text-primary underline underline-offset-2"
+          data-testid="managed-offering-retry"
+          aria-describedby={offeringField.describedBy()}
+          aria-disabled={checking}
+          aria-busy={checking}
+          onclick={(event) => void retryInheritedSize(event.currentTarget)}
+        >
+          <span aria-live="polite">
+            {tr(checking ? "wizard.server.managed.loadingSpecs" : "wizard.server.managed.retry")}
+          </span>
+        </button>
+      {/if}
+    </div>
+  {:else}
+    {@render availableOptions()}
+  {/if}
+</div>
+
+{#snippet availableOptions()}
   {#if isManagedCreationHeld(pause) && pause && pauseScope}
     <ManagedCreationPauseNotice
       {pause}
@@ -170,10 +228,19 @@
       onrefresh={() => choice.refresh()}
     />
   {/if}
+  {#if source.invalid && !loading && !loadFailed && !needsAllYouNeed}
+    <p class="text-sm text-destructive" role="alert" tabindex="-1" id={source.errorId}>
+      {#if unsupportedSelection}{tr("layout.expansion.size")} · {tr("box.choose")}
+      {:else}{source.message}{/if}
+    </p>
+  {/if}
   {#if (fitEnabled || config.runtimeOfferingId !== "monthly-runtime-standard") && !loading && !loadFailed}
     <label class="block space-y-1 text-sm">
       <span>{tr("layout.expansion.size")}</span>
-      <select data-testid="managed-runtime-offering" class="w-full rounded-md border border-border bg-background p-2" value={unsupportedSelection ? "" : config.runtimeOfferingId}
+      <select
+        aria-invalid={source.invalid ? "true" : undefined}
+        aria-describedby={source.describedBy()}
+        data-testid="managed-runtime-offering" class="w-full rounded-md border border-border bg-background p-2" value={unsupportedSelection ? "" : config.runtimeOfferingId}
         onchange={(event) => { config.runtimeOfferingId = readRuntimeOfferingID(event.currentTarget.value); }}>
         {#if unsupportedSelection}
           <option value="" disabled>{tr("box.choose")}…</option>
@@ -189,8 +256,13 @@
     </label>
   {/if}
   {#if needsAllYouNeed}
-    <span class="block text-destructive" data-testid="managed-offering-entitlement-required">
-      {tr("wizard.server.fit.reason.entitlement")}
+    <span
+      class="block text-destructive"
+      data-testid="managed-offering-entitlement-required"
+      id={source.invalid && !loading && !loadFailed ? source.errorId : undefined}
+      tabindex="-1"
+    >
+      {tr(source.invalid ? "wizard.server.managed.entitlementRequiredNote" : "wizard.server.fit.reason.entitlement")}
     </span>
   {/if}
   <section class="server-summary">
@@ -226,10 +298,10 @@
     </header>
     <p class="description">{tr("wizard.server.cloud.info")}</p>
     {#if loading}
-      <p class="loading" role="status">
+      <p class="loading" role="status" id={source.invalid ? source.errorId : undefined} tabindex="-1">
         {tr("wizard.server.managed.loadingSpecs")}
       </p>
-    {:else if showsSpecs}
+    {:else if showsSpecs && !loadFailed}
       <dl class="server-specs" data-testid="managed-server-specs">
         {#if exactSpecs.vcpus}<div>
             <dt><Cpu size={15} aria-hidden="true" />vCPU</dt>
@@ -261,7 +333,7 @@
           </div>{/if}
       </dl>
     {:else if loadFailed}
-      <p class="loading" role="status">
+      <p class="loading" role="status" id={source.invalid ? source.errorId : undefined} tabindex="-1">
         {tr("wizard.server.managed.specsUnavailable")}
         <button type="button" onclick={() => void loadOfferings()}
           >{tr("wizard.server.managed.retry")}</button
@@ -284,6 +356,7 @@
           <input
             type="radio"
             name="managed-location"
+            data-provider-hold={selected && state === "closed" ? "" : undefined}
             value={item.id}
             checked={selected}
             disabled={state !== "open" && !selected}
@@ -305,6 +378,11 @@
   {/if}
 
   {#if !choice.noneFree}
+    {#if providerField.invalid}
+      <div data-testid="managed-provider-reselection-required">
+        <WizardFieldError field={providerField} />
+      </div>
+    {/if}
     <section class="provider-settings">
       <div class="provider-content">
         <div class="provider-copy">
@@ -329,7 +407,11 @@
             </p>
           {/if}
         </div>
-        <fieldset class="choices" aria-busy={!choice.checked}>
+        <fieldset
+          class="choices"
+          aria-busy={!choice.checked}
+          aria-describedby={providerField.describedBy()}
+        >
           <legend class="sr-only">{tr("wizard.server.managed.provider")}</legend>
           {#each choice.shown as item (item.value)}
             <label
@@ -340,7 +422,7 @@
                 type="radio"
                 name="managed-provider"
                 value={item.value}
-                checked={config.providerId === item.value}
+                checked={!loading && !providerField.invalid && config.providerId === item.value}
                 disabled={!choice.checked}
                 onchange={() => {
                   choice.replaced = "";
@@ -365,7 +447,7 @@
       </div>
     </section>
   {/if}
-</div>
+{/snippet}
 
 <style>
   .managed-options {

@@ -16,6 +16,7 @@
  * 3. Dedicated servers — self-hosted workloads and dedicated managed
  *    servers. The existing server columns draw this class.
  */
+import managedApplications from "./managed-applications.json";
 import type { PlacementColumn } from "./placement.js";
 
 export type PlacementHostingClass =
@@ -66,20 +67,17 @@ export interface PlacementPartition {
   liftedIds: string[];
 }
 
-/**
- * Curated Managed Apps selection on shared hosting.
- * Only apps in CURATED_MANAGED_APP_KEYS are eligible for Managed Apps.
- */
-const CURATED_MANAGED_APP_KEYS = ["vaultwarden"] as const;
-
 interface CuratedManagedAppSpec {
   appKey: string;
   displayName: string;
 }
 
-export const CURATED_MANAGED_APPS: readonly CuratedManagedAppSpec[] = [
-  { appKey: "vaultwarden", displayName: "Vaultwarden" },
-] as const;
+/**
+ * Managed Apps the pinned StackKits release admits for shared hosting.
+ * `scripts/generate-stackkit-metadata.mjs` writes the file; no app is added here.
+ */
+export const CURATED_MANAGED_APPS: readonly CuratedManagedAppSpec[] =
+  managedApplications;
 
 /**
  * Zero-slot products under D-2026-11-24-04. Matched on the whole machine token
@@ -105,7 +103,7 @@ function token(value: string | undefined): string {
 
 export function isCuratedManagedAppKey(key: string | undefined): boolean {
   const normalized = token(key);
-  return (CURATED_MANAGED_APP_KEYS as readonly string[]).includes(normalized);
+  return CURATED_MANAGED_APPS.some(({ appKey }) => appKey === normalized);
 }
 
 export function isNativeKombifyApp(input: PlacementClassInput): boolean {

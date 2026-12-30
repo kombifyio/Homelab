@@ -1,8 +1,12 @@
 package specv2
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
@@ -29,10 +34,16 @@ const (
 	releasePinEnv   = "HOMELAB_STACKKIT_RELEASE_PIN"
 	releaseCacheEnv = "HOMELAB_STACKKIT_RELEASE_CACHE"
 
-	defaultValidateTimeout = 2 * time.Minute
-	validateOutputTail     = 4000
-	wizardRuntimeAdapter   = "standalone-compose"
-	maxCompatibilityBytes  = 1 << 20
+	defaultValidateTimeout                   = 2 * time.Minute
+	validateOutputTail                       = 4000
+	wizardRuntimeAdapter                     = "standalone-compose"
+	maxCompatibilityBytes                    = 1 << 20
+	MaxCandidateSpecBytes                    = 256 << 10
+	MaxCandidateInventoryBytes               = 256 << 10
+	defaultMaxCandidateStdoutBytes           = 1 << 20
+	defaultMaxCandidateStderrBytes           = 64 << 10
+	defaultMaxConcurrentCandidateValidations = 2
+	defaultCandidateQueueWait                = 5 * time.Second
 	// Existing legacy seeds retain their compute-tier authoring contract.
 	authoringComputeTier = "standard"
 	// authoringOwnerEmail is the owner the image seeds are authored with
@@ -59,16 +70,52 @@ type CLIValidator struct {
 	// ReleaseVersion is informational provenance when the binary came from
 	// the pinned-release admission.
 	ReleaseVersion string
-	goalWorkloads  map[string]string
-	goalBindings   map[string]workloadModuleBinding
-	commandRunner  func(context.Context, string, []string, string) ([]byte, error)
+	// MaxConcurrentValidations caps concurrent candidate-validation CLI
+	// subprocesses for this validator. Zero uses the shared process-wide cap.
+	MaxConcurrentValidations int
+	// ConcurrencyWaitTimeout bounds how long ValidateCandidate waits for a
+	// semaphore slot before failing with ErrCandidateValidationBusy.
+	// Zero uses defaultCandidateQueueWait; negative fails immediately.
+	ConcurrencyWaitTimeout time.Duration
+
+	candidateUnsupported bool
+	goalWorkloads        map[string]string
+	goalBindings         map[string]workloadModuleBinding
+	commandRunner        func(context.Context, string, []string, string) ([]byte, error)
+	candidateSemOnce     sync.Once
+	candidateSem         chan struct{}
 }
+
+var (
+	// ErrCandidateValidationTooLarge signals that the candidate StackSpec or
+	// Inventory exceeds the bounded input cap before any CLI process spawns.
+	ErrCandidateValidationTooLarge = errors.New("specv2: candidate validation input exceeds size limit")
+	// ErrCandidateValidationBusy signals that all candidate-validation CLI
+	// subprocess slots are occupied.
+	ErrCandidateValidationBusy = errors.New("specv2: candidate validation concurrency limit reached")
+
+	defaultCandidateValidationSem = make(chan struct{}, defaultMaxConcurrentCandidateValidations)
+)
 
 // NewCLIValidatorFromEnv resolves the validator binary: the fail-closed
 // pinned-release admission when the pin is configured, else the explicit
 // development override. It returns (nil, nil) when neither is configured so
 // callers can fail closed with a precise reason instead of guessing at PATH.
 func NewCLIValidatorFromEnv() (*CLIValidator, error) {
+	validator, err := NewCandidateCLIValidatorFromEnv()
+	if err != nil || validator == nil {
+		return validator, err
+	}
+	validator.goalWorkloads, validator.goalBindings, err = loadGoalMetadata(strings.TrimSpace(os.Getenv(CompatibilityManifestEnv)), validator.ReleaseVersion)
+	if err != nil {
+		return nil, err
+	}
+	return validator, nil
+}
+
+// NewCandidateCLIValidatorFromEnv resolves the same executable without the
+// application authoring metadata that candidate validation does not use.
+func NewCandidateCLIValidatorFromEnv() (*CLIValidator, error) {
 	pinPath := strings.TrimSpace(os.Getenv(releasePinEnv))
 	cacheRoot := strings.TrimSpace(os.Getenv(releaseCacheEnv))
 	switch {
@@ -77,26 +124,17 @@ func NewCLIValidatorFromEnv() (*CLIValidator, error) {
 		if err != nil {
 			return nil, fmt.Errorf("specv2: admit pinned published StackKits release: %w", err)
 		}
-		goalWorkloads, goalBindings, err := loadGoalMetadata(strings.TrimSpace(os.Getenv(CompatibilityManifestEnv)), release.Receipt().Version)
-		if err != nil {
-			return nil, err
-		}
 		return &CLIValidator{
-			Binary:         release.BinaryPath(),
-			Timeout:        defaultValidateTimeout,
-			ReleaseVersion: release.Receipt().Version,
-			goalWorkloads:  goalWorkloads,
-			goalBindings:   goalBindings,
+			Binary:               release.BinaryPath(),
+			Timeout:              defaultValidateTimeout,
+			ReleaseVersion:       release.Receipt().Version,
+			candidateUnsupported: !release.CandidateValidationSupported(),
 		}, nil
 	case pinPath != "" || cacheRoot != "":
 		return nil, fmt.Errorf("specv2: %s and %s must be configured together", releasePinEnv, releaseCacheEnv)
 	}
 	if binary := strings.TrimSpace(os.Getenv(StackKitCLIEnv)); binary != "" {
-		goalWorkloads, goalBindings, err := loadGoalMetadata(strings.TrimSpace(os.Getenv(CompatibilityManifestEnv)), "")
-		if err != nil {
-			return nil, err
-		}
-		return &CLIValidator{Binary: binary, Timeout: defaultValidateTimeout, goalWorkloads: goalWorkloads, goalBindings: goalBindings}, nil
+		return &CLIValidator{Binary: binary, Timeout: defaultValidateTimeout}, nil
 	}
 	return nil, nil
 }
@@ -721,14 +759,253 @@ func (v *CLIValidator) ValidateSpec(ctx context.Context, spec map[string]any) er
 	return nil
 }
 
+// CandidateValidator resolves imported intent before Homelab persists it.
+type CandidateValidator interface {
+	ValidateCandidate(context.Context, []byte, []byte) (CandidateValidation, error)
+}
+
+// CandidateValidation is the pinned CLI resolve --candidate-result wire
+// contract. Homelab forwards its issues without translating paths or reasons.
+type CandidateValidation struct {
+	Valid                bool             `json:"valid"`
+	Errors               []CandidateIssue `json:"errors,omitempty"`
+	Warnings             []CandidateIssue `json:"warnings,omitempty"`
+	NormalizedIntentHash string           `json:"normalized_intent_hash,omitempty"`
+	CompilerVersion      string           `json:"compiler_version,omitempty"`
+	PlanHash             string           `json:"plan_hash,omitempty"`
+	PlanBindingPending   bool             `json:"plan_binding_pending,omitempty"`
+}
+
+// ImportCandidateInventoryKey holds the validated, bound Inventory in the
+// stack record. The worker uses it to reproduce the preview plan hash.
+const ImportCandidateInventoryKey = "import_candidate_inventory"
+
+// ImportInventoryDigest identifies the Inventory document used in a preview.
+func ImportInventoryDigest(raw []byte) string {
+	var document any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&document); err == nil && json.Valid(raw) {
+		if canonical, err := json.Marshal(document); err == nil {
+			raw = canonical
+		}
+	}
+	sum := sha256.Sum256(bytes.TrimSpace(raw))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// CompareImportCandidateEvidence protects a stored import handoff. A caller
+// may authorize a compiler change only on a retry before any job exists.
+func CompareImportCandidateEvidence(stored, incoming map[string]any, allowCompilerChange bool) error {
+	intent, _ := stored["normalized_intent_hash"].(string)
+	if intent == "" || incoming["normalized_intent_hash"] != intent {
+		return errors.New("import candidate validation mismatch for normalized_intent_hash")
+	}
+	wantInventory, _ := stored["inventory_sha256"].(string)
+	gotInventory, _ := incoming["inventory_sha256"].(string)
+	if gotInventory != wantInventory {
+		return errors.New("import candidate validation mismatch for inventory_sha256")
+	}
+	wantPending, wantKnown := stored["plan_binding_pending"].(bool)
+	gotPending, gotKnown := incoming["plan_binding_pending"].(bool)
+	if wantKnown != gotKnown || wantPending != gotPending {
+		return errors.New("import candidate validation mismatch for plan_binding_pending")
+	}
+	previous, _ := stored["compiler_version"].(string)
+	current, _ := incoming["compiler_version"].(string)
+	// The released v1 candidate contract in 0.71.19 had no compiler
+	// provenance field. Its receipt can only be refreshed before a job.
+	previousPlanCompiler := previous
+	if previousPlanCompiler == "" {
+		previousPlanCompiler = "stackkits-resolver/0.71.19"
+	}
+	knownUpgrade := allowCompilerChange && current != "" && previousPlanCompiler != current
+	wantPlan, _ := stored["plan_hash"].(string)
+	gotPlan, _ := incoming["plan_hash"].(string)
+	if wantPlan != gotPlan && !knownUpgrade {
+		return errors.New("import candidate validation mismatch for plan_hash")
+	}
+	if current != previous && !allowCompilerChange {
+		return errors.New("import candidate validation mismatch for compiler_version")
+	}
+	return nil
+}
+
+type CandidateIssue struct {
+	Code    string `json:"code"`
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+func (v *CLIValidator) acquireCandidateSlot(ctx context.Context) (func(), error) {
+	sem := defaultCandidateValidationSem
+	if v.MaxConcurrentValidations > 0 {
+		v.candidateSemOnce.Do(func() {
+			v.candidateSem = make(chan struct{}, v.MaxConcurrentValidations)
+		})
+		sem = v.candidateSem
+	}
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	default:
+	}
+	if v.ConcurrencyWaitTimeout < 0 {
+		return nil, ErrCandidateValidationBusy
+	}
+	wait := v.ConcurrencyWaitTimeout
+	if wait == 0 {
+		wait = defaultCandidateQueueWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-timer.C:
+		return nil, ErrCandidateValidationBusy
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (v *CLIValidator) ValidateCandidate(ctx context.Context, spec, inventory []byte) (CandidateValidation, error) {
+	if v == nil || strings.TrimSpace(v.Binary) == "" {
+		return CandidateValidation{}, fmt.Errorf("specv2: candidate validator not configured")
+	}
+	if v.candidateUnsupported {
+		return CandidateValidation{}, fmt.Errorf("specv2: pinned StackKits release %s lacks native candidate validation v2", v.ReleaseVersion)
+	}
+	if len(spec) > MaxCandidateSpecBytes || len(inventory) > MaxCandidateInventoryBytes {
+		return CandidateValidation{}, ErrCandidateValidationTooLarge
+	}
+	release, err := v.acquireCandidateSlot(ctx)
+	if err != nil {
+		return CandidateValidation{}, err
+	}
+	defer release()
+
+	workDir, err := os.MkdirTemp("", "specv2-candidate-")
+	if err != nil {
+		return CandidateValidation{}, fmt.Errorf("specv2: create candidate workspace: %w", err)
+	}
+	defer os.RemoveAll(workDir)
+	const name = "stack-spec.yaml"
+	if err := os.WriteFile(filepath.Join(workDir, name), spec, 0o600); err != nil {
+		return CandidateValidation{}, fmt.Errorf("specv2: write candidate: %w", err)
+	}
+	args := []string{"--no-log", "--chdir", workDir, "resolve", "--candidate-result", name}
+	hasInventory := len(bytes.TrimSpace(inventory)) != 0
+	if hasInventory {
+		const inventoryName = "inventory.json"
+		if err := os.WriteFile(filepath.Join(workDir, inventoryName), inventory, 0o600); err != nil {
+			return CandidateValidation{}, fmt.Errorf("specv2: write candidate Inventory: %w", err)
+		}
+		args = append(args, "--inventory", inventoryName)
+	}
+	timeout := v.Timeout
+	if timeout <= 0 {
+		timeout = defaultValidateTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	output, stderr, runErr := v.candidateCommandOutput(runCtx, args, workDir)
+	if err := runCtx.Err(); err != nil {
+		return CandidateValidation{}, fmt.Errorf("specv2: candidate resolution interrupted: %w", err)
+	}
+	if errors.Is(runErr, errCandidateOutputExceeded) {
+		return CandidateValidation{}, runErr
+	}
+	var result CandidateValidation
+	if err := json.Unmarshal(output, &result); err != nil {
+		if diag := tailText(stderr, validateOutputTail); diag != "" {
+			return CandidateValidation{}, fmt.Errorf("specv2: StackKits CLI returned no candidate validation result: %w (stderr: %s)", err, diag)
+		}
+		return CandidateValidation{}, fmt.Errorf("specv2: StackKits CLI returned no candidate validation result: %w", err)
+	}
+	if runErr == nil && result.Valid && len(result.Errors) == 0 && isCandidateDigest(result.NormalizedIntentHash) {
+		if hasInventory {
+			if !result.PlanBindingPending && isCandidateDigest(result.PlanHash) {
+				return result, nil
+			}
+		} else if (result.PlanBindingPending && result.PlanHash == "") || (!result.PlanBindingPending && isCandidateDigest(result.PlanHash)) {
+			return result, nil
+		}
+	}
+	if runErr != nil && !result.Valid && len(result.Errors) != 0 &&
+		result.PlanHash == "" && result.NormalizedIntentHash == "" && !result.PlanBindingPending {
+		return result, nil
+	}
+	if diag := tailText(stderr, validateOutputTail); diag != "" {
+		return CandidateValidation{}, fmt.Errorf("specv2: StackKits CLI returned inconsistent candidate validation evidence (stderr: %s)", diag)
+	}
+	return CandidateValidation{}, fmt.Errorf("specv2: StackKits CLI returned inconsistent candidate validation evidence")
+}
+
+var errCandidateOutputExceeded = errors.New("specv2: StackKits CLI candidate validation output exceeded size cap")
+
+type boundedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	remaining := b.limit - b.buf.Len()
+	if remaining <= 0 {
+		b.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		_, _ = b.buf.Write(p[:remaining])
+		b.truncated = true
+		return len(p), nil
+	}
+	return b.buf.Write(p)
+}
+
+func isCandidateDigest(s string) bool {
+	digest, ok := strings.CutPrefix(s, "sha256:")
+	if !ok || len(digest) != 64 || strings.ToLower(digest) != digest {
+		return false
+	}
+	_, err := hex.DecodeString(digest)
+	return err == nil
+}
+
+func (v *CLIValidator) candidateCommandOutput(ctx context.Context, args []string, workDir string) ([]byte, []byte, error) {
+	if v.commandRunner != nil {
+		out, err := v.commandRunner(ctx, v.Binary, append([]string(nil), args...), workDir)
+		if len(out) > defaultMaxCandidateStdoutBytes {
+			return nil, nil, errCandidateOutputExceeded
+		}
+		return out, nil, err
+	}
+	cmd := v.cliCommand(ctx, args, workDir)
+	stdout := &boundedBuffer{limit: defaultMaxCandidateStdoutBytes}
+	stderr := &boundedBuffer{limit: defaultMaxCandidateStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	err := cmd.Run()
+	if stdout.truncated {
+		return nil, stderr.buf.Bytes(), errCandidateOutputExceeded
+	}
+	return stdout.buf.Bytes(), stderr.buf.Bytes(), err
+}
+
 func (v *CLIValidator) runCLI(ctx context.Context, args []string, workDir string) ([]byte, error) {
 	if v.commandRunner != nil {
 		return v.commandRunner(ctx, v.Binary, append([]string(nil), args...), workDir)
 	}
+	return v.cliCommand(ctx, args, workDir).CombinedOutput()
+}
+
+func (v *CLIValidator) cliCommand(ctx context.Context, args []string, workDir string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, v.Binary, args...) // #nosec G204 -- binary comes from pinned-release admission or the operator env; callers provide closed arguments.
 	cmd.Dir = workDir
 	cmd.Env = os.Environ()
-	return cmd.CombinedOutput()
+	return cmd
 }
 
 func tailText(output []byte, limit int) string {

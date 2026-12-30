@@ -3,23 +3,16 @@ package guardexec
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"slices"
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
-	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
-	"github.com/kombifyio/homelab/pkg/drivehealth"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -162,277 +155,6 @@ func (s *Server) logDenial(op string, denial *Denial) {
 	s.log().Log(context.Background(), level, "guard_executor_request_denied", "op", op, "code", denial.Code, "reason", denial.Message)
 }
 
-// runsBesideHostedProfile lists the governed operations that never apply a
-// StackKit, so they can hold the shared applied-profile lock while they run.
-func runsBesideHostedProfile(operation agentpb.StackKitOperation) bool {
-	switch operation {
-	case agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_START,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_STATUS,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN:
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter) *Denial {
-	switch request.Op {
-	case OpStackKitExecute:
-		return s.execute(ctx, request.Params, out)
-	case OpStackKitCapabilities:
-		capabilities := s.Backend.Capabilities(ctx)
-		if slices.Contains(capabilities, stackkitcommand.ReviewedConnectorCapability) && !s.hasConnectorPins() {
-			capabilities = slices.DeleteFunc(slices.Clone(capabilities), func(name string) bool {
-				return name == stackkitcommand.ReviewedConnectorCapability
-			})
-		}
-		answer := CapabilitiesAnswer{Capabilities: capabilities}
-		if observer, ok := s.Backend.(TerminalObserver); ok {
-			observation := observer.TerminalObservation(ctx)
-			answer.Terminal = &observation
-			if observation.Available() {
-				answer.Capabilities = append(slices.Clone(capabilities), TerminalContainerCapability)
-			}
-		}
-		return out.result(answer)
-	case OpInstalledUpdateSupport:
-		backend, ok := s.Backend.(interface {
-			InstalledUpdateSupport(context.Context) (*stackkitcommand.InstalledUpdateSupport, error)
-		})
-		if !ok {
-			return deny(CodeUnavailable, "installed update support unavailable")
-		}
-		result, err := backend.InstalledUpdateSupport(ctx)
-		return resultOrFailure(out, result, err)
-	case OpRuntimeDescribe:
-		description, err := s.Backend.RuntimeDescribe(ctx)
-		if err != nil {
-			return deny(CodeFailed, "%v", err)
-		}
-		return out.result(description)
-	case OpRuntimePreflight:
-		var params RuntimeInstallParams
-		if denial := s.mutationParams(request.Params, &params); denial != nil {
-			return denial
-		}
-		if params.BundleFile != "" {
-			return deny(CodeInvalidRequest, "runtime preflight accepts evidence only")
-		}
-		if params.CandidateIntent != nil || params.CandidateAdmission != nil {
-			if denial := s.verifyCandidateInstall(params); denial != nil {
-				return denial
-			}
-		}
-		backend, ok := s.Backend.(interface {
-			RuntimePreflight(context.Context, RuntimeInstallParams) (RuntimeAdmission, error)
-		})
-		if !ok {
-			return deny(CodeUnavailable, "runtime preflight is unavailable")
-		}
-		decision, err := backend.RuntimePreflight(ctx, params)
-		return resultOrFailure(out, decision, err)
-	case OpRuntimeInstall:
-		var params RuntimeInstallParams
-		if denial := s.mutationParams(request.Params, &params); denial != nil {
-			return denial
-		}
-		if params.CandidateIntent != nil || params.CandidateAdmission != nil {
-			if denial := s.admitCandidateInstall(params); denial != nil {
-				return denial
-			}
-		}
-		evidence, err := s.Backend.RuntimeInstall(ctx, params)
-		return resultOrFailure(out, evidence, err)
-	case OpProbeDocker:
-		var params ProbeDockerParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		switch params.Kind {
-		case DockerProbeVersion, DockerProbeContainers, DockerProbeStats, DockerProbeStarts, DockerProbeTerminal:
-		default:
-			return deny(CodeNotAllowed, "unknown container probe %q", params.Kind)
-		}
-		data, err := s.Backend.ProbeDocker(ctx, params.Kind)
-		return resultOrFailure(out, map[string][]byte{"output": data}, err)
-	case OpProbeFile:
-		var params ProbeFileParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		data, err := s.Backend.ProbeFile(ctx, params.Path)
-		return resultOrFailure(out, map[string][]byte{"content": data}, err)
-	case OpProbeDrive:
-		var params ProbeDriveParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		if err := drivehealth.ValidateProbe(params.Kind, params.DevicePath, params.DeviceType); err != nil {
-			return deny(CodeNotAllowed, "the drive probe is not admitted")
-		}
-		backend, ok := s.Backend.(DriveProbeBackend)
-		if !ok {
-			return deny(CodeUnavailable, "drive telemetry is unavailable on this executor")
-		}
-		data, err := backend.ProbeDrive(ctx, params.Kind, params.DevicePath, params.DeviceType)
-		// Tool/permission failures are observation results. Preserve bounded JSON
-		// output when the tool also reports partial telemetry or hardware warnings.
-		return out.result(driveProbeResponse{Output: data, Reason: drivehealth.ErrorReason(err)})
-	case OpHostSecurityVerify:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "hostsecurity.verify takes no parameters")
-		}
-		observation, err := s.Backend.HostSecurityVerify(ctx)
-		return resultOrFailure(out, observation, err)
-	case OpBackupStatus:
-		// A Guard that did not restart yet asks without parameters.
-		var params BackupStatusParams
-		if len(request.Params) > 0 {
-			if err := decodeStrict(request.Params, &params); err != nil {
-				return deny(CodeInvalidRequest, "%v", err)
-			}
-		}
-		observation, err := s.Backend.BackupStatus(ctx, params)
-		return resultOrFailure(out, observation, err)
-	case OpHouseholdList:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "household.list takes no parameters")
-		}
-		observation, err := s.Backend.HouseholdList(ctx)
-		return resultOrFailure(out, observation, err)
-	case OpHomeObserve:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "%s takes no parameters", OpHomeObserve)
-		}
-		return out.result(agentpkg.ObserveStackKitHome(ctx))
-	case OpRecoveryResume:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "%s takes no parameters", OpRecoveryResume)
-		}
-		// Admitted on a host in Guard recovery too: it only lets people sign
-		// in again.
-		backend, ok := s.Backend.(interface {
-			ResumeIdentityRuntime(context.Context) (Observation, error)
-		})
-		if !ok {
-			return deny(CodeUnavailable, "the recovery cleanup is unavailable on this executor")
-		}
-		observation, err := backend.ResumeIdentityRuntime(ctx)
-		return resultOrFailure(out, observation, err)
-	case OpBackupInterrupted, OpBackupResume:
-		var params BackupOperationParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		// Admitted on a host in Guard recovery too: it only starts again what
-		// an interrupted backup or application release stopped.
-		backend, ok := s.Backend.(interface {
-			InterruptedBackups(context.Context, string) (BackupInterruption, error)
-			ResumeBackup(context.Context, string) (BackupInterruption, error)
-		})
-		if !ok {
-			return deny(CodeUnavailable, "interrupted backups are not observable on this executor")
-		}
-		read := backend.InterruptedBackups
-		if request.Op == OpBackupResume {
-			read = backend.ResumeBackup
-		}
-		result, err := read(ctx, params.OperationID)
-		return resultOrFailure(out, result, err)
-	case OpPowerApplicationsStop:
-		var params PowerApplicationsParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		backend, ok := s.Backend.(PowerBackend)
-		if !ok {
-			return deny(CodeUnavailable, "power protection is not enabled on this executor")
-		}
-		result, err := backend.PowerApplicationsStop(ctx, params.Services)
-		return resultOrFailure(out, result, err)
-	case OpPowerStorageQuiesce:
-		var params PowerStorageParams
-		if err := decodeStrict(request.Params, &params); err != nil {
-			return deny(CodeInvalidRequest, "%v", err)
-		}
-		backend, ok := s.Backend.(PowerBackend)
-		if !ok {
-			return deny(CodeUnavailable, "power protection is not enabled on this executor")
-		}
-		result, err := backend.PowerStorageQuiesce(ctx, params.Units)
-		return resultOrFailure(out, result, err)
-	case OpTerminalUnitsConverge:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "%s takes no parameters", OpTerminalUnitsConverge)
-		}
-		backend, ok := s.Backend.(TerminalUnitsBackend)
-		if !ok {
-			return deny(CodeUnknownOperation, "this executor does not converge terminal units")
-		}
-		result, err := backend.ConvergeTerminalUnits(ctx)
-		return resultOrFailure(out, result, err)
-	case OpPowerOff:
-		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "power.off takes no parameters")
-		}
-		backend, ok := s.Backend.(PowerBackend)
-		if !ok {
-			return deny(CodeUnavailable, "power protection is not enabled on this executor")
-		}
-		if err := backend.PowerOff(ctx); err != nil {
-			return deny(CodeFailed, "%v", err)
-		}
-		return out.result(map[string]string{"outcome": "requested"})
-	case OpUpdatePreflight:
-		var params UpdatePreflightParams
-		if denial := s.mutationParams(request.Params, &params); denial != nil {
-			return denial
-		}
-		// Without a signed release the preflight names nothing: it asks only
-		// whether this executor admits unsigned builds at all.
-		unsigned := params.ManifestFile == "" && params.ManifestBundleFile == "" && params.SHA256 == ""
-		if decoded, err := hex.DecodeString(params.SHA256); !unsigned && (err != nil || len(decoded) != sha256.Size ||
-			params.ManifestFile == "" || params.ManifestBundleFile == "") {
-			return deny(CodeInvalidRequest, "update preflight needs the signed manifest and the served artifact digest")
-		}
-		return resultOrFailure(out, struct{}{}, s.Backend.UpdatePreflight(ctx, params))
-	case OpUpdateStage:
-		var params StageParams
-		if denial := s.mutationParams(request.Params, &params); denial != nil {
-			return denial
-		}
-		staged, err := s.Backend.UpdateStage(ctx, params)
-		return resultOrFailure(out, staged, err)
-	case OpUpdateCommit:
-		var params CommitParams
-		if denial := s.mutationParams(request.Params, &params); denial != nil {
-			return denial
-		}
-		committed, err := s.Backend.UpdateCommit(ctx, params)
-		return resultOrFailure(out, committed, err)
-	case OpBindingPinsRotate:
-		return s.rotatePins(request.Params, out)
-	case OpStatus:
-		var params StatusParams
-		if len(request.Params) > 0 {
-			if err := decodeStrict(request.Params, &params); err != nil {
-				return deny(CodeInvalidRequest, "%v", err)
-			}
-		}
-		status := s.Backend.Status(ctx, params.SyncOperations)
-		status.BindingPin = s.bindingPinState()
-		return out.result(status)
-	default:
-		return deny(CodeUnknownOperation, "operation %q is not on the allowlist", request.Op)
-	}
-}
-
 // mutationParams decodes the parameters of an operation that changes the host
 // and refuses it while the host is in recovery.
 func (s *Server) mutationParams(raw json.RawMessage, into any) *Denial {
@@ -455,174 +177,6 @@ func resultOrFailure(out *frameWriter, value any, err error) *Denial {
 		return deny(CodeFailed, "%v", err)
 	}
 	return out.result(value)
-}
-
-// execute is the side-effect boundary of a typed command. It re-validates
-// everything the daemon claims: the payload is the one admitted, the command is
-// well-formed, the authority has not expired and, for a mutation, this command
-// identity has not run here before. It never runs an argv supplied by the caller.
-func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWriter) *Denial {
-	var params ExecuteParams
-	if err := decodeStrict(raw, &params); err != nil {
-		return deny(CodeInvalidRequest, "%v", err)
-	}
-	digest, err := guardbinding.CanonicalDigest(params.Command)
-	if err != nil || digest != params.Binding.PayloadDigest {
-		return deny(CodeBindingMismatch, "the command does not match the digest it was admitted under")
-	}
-	command := &agentpb.StackKitCommand{}
-	if err := (protojson.UnmarshalOptions{}).Unmarshal(params.Command, command); err != nil {
-		return deny(CodeInvalidRequest, "the command is not a typed StackKits command")
-	}
-	if params.RequireSignedRuntime != (command.AutomaticPolicyAuthorized || command.GetUpdateInspection() != nil) {
-		return deny(CodeBindingMismatch, "the runtime proof requirement differs from the admitted update policy")
-	}
-	if err := stackkitcommand.ValidateCommand(command); err != nil {
-		return deny(CodeInvalidRequest, "%v", err)
-	}
-	binding := params.Binding
-	if binding.CommandID == "" || command.GetCommandId() != binding.CommandID || command.Operation.String() != binding.Operation {
-		return deny(CodeBindingMismatch, "the command differs from its binding")
-	}
-	mutating := stackkitcommand.IsMutatingCommand(command)
-	isRIL := command.RilExecutionProof != nil
-	observation := command.GetReleaseObservation() != nil
-	inspection := command.GetUpdateInspection() != nil
-	if observation && (s.Pins == nil || binding.ContractVersion != guardbinding.ContractVersion || binding.TenantID == "" || binding.ServerID == "" || binding.WorkerID == "") {
-		return deny(CodeBindingMismatch, "release observation requires a signed server binding")
-	}
-	if inspection {
-		read := command.GetUpdateInspection()
-		now := s.now().Unix()
-		if s.Pins == nil || binding.ContractVersion != guardbinding.ContractVersion || binding.TenantID == "" || binding.ServerID == "" || binding.WorkerID == "" || binding.Signature == "" || read.IssuedAtUnix <= 0 || read.IssuedAtUnix > now || read.ExpiresAtUnix <= now || read.ExpiresAtUnix <= read.IssuedAtUnix || read.ExpiresAtUnix-read.IssuedAtUnix > 90 || time.Unix(read.ExpiresAtUnix, 0).After(binding.AuthorityExpiresAt) {
-			return deny(CodeBindingMismatch, "inspection requires a current signed server binding and short-lived authority")
-		}
-		if s.RILIdentity == nil {
-			return deny(CodeUnavailable, "inspection enrolled identity unavailable")
-		}
-		identity, err := s.RILIdentity()
-		if err != nil || identity.TenantID != binding.TenantID || identity.ServerID != binding.ServerID {
-			return deny(CodeBindingMismatch, "inspection differs from enrolled host identity")
-		}
-	}
-	connector := stackkitcommand.IsApplicationConnectorOperation(command.Operation)
-	local := binding.ContractVersion == guardbinding.LocalRepairContractVersion
-	if params.LocalGrant != nil && !local {
-		return deny(CodeBindingMismatch, "only a local repair carries a local repair grant")
-	}
-	switch binding.ContractVersion {
-	case guardbinding.ContractVersion:
-	case guardbinding.LocalRepairContractVersion:
-		// A repair Guard admitted on its own under the owner's local policy:
-		// the signed grant, not a command binding, is its authority.
-		if denial := s.admitLocalRepair(params, command); denial != nil {
-			return denial
-		}
-	case guardbinding.LegacyContractVersion:
-		// A legacy binding is one the daemon made up itself; it admits
-		// observations only.
-		if mutating {
-			return deny(CodeBindingMismatch, "a mutating command needs a control-plane binding")
-		}
-		if !agentpkg.ObservationFolder(ctx, command.GetWorkingDirectory()) {
-			return deny(CodeBindingMismatch, "a folder other than this server's home needs a control-plane binding")
-		}
-	default:
-		return deny(CodeBindingMismatch, "binding contract %q is not supported", binding.ContractVersion)
-	}
-	signed := false
-	if s.Pins != nil && !local {
-		pins, pinErr := s.Pins()
-		if pinErr != nil {
-			return deny(CodeUnavailable, "the executor cannot read its pinned binding keys: %v", pinErr)
-		}
-		// Without a pinned key an unsigned binding verifies, so a process
-		// that can reach the socket could forge one. Observations stay
-		// admissible; a mutation needs a pinned control-plane key.
-		if (mutating || isRIL || observation || inspection || connector) && len(pins) == 0 {
-			return deny(CodeBindingMismatch, "this host pinned no binding signing key; re-pair kombify Guard before running mutating commands")
-		}
-		if denial := binding.VerifySignature(pins); denial != nil {
-			return deny(CodeBindingMismatch, "%s", denial.Message)
-		}
-		signed = len(pins) > 0 && binding.ContractVersion == guardbinding.ContractVersion
-	}
-	if connector {
-		if denial := s.checkConnectorBinding(binding, command); denial != nil {
-			return denial
-		}
-	}
-	if isRIL {
-		if s.Pins == nil || binding.ContractVersion != guardbinding.ContractVersion || binding.TenantID == "" || binding.ServerID == "" || binding.Signature == "" {
-			return deny(CodeBindingMismatch, "RIL execution needs a signed server-bound Guard command")
-		}
-		if s.RILIdentity == nil {
-			return deny(CodeUnavailable, "RIL enrolled identity unavailable")
-		}
-		local, err := s.RILIdentity()
-		if err != nil || local.TenantID != binding.TenantID || local.ServerID != binding.ServerID {
-			return deny(CodeBindingMismatch, "RIL command differs from enrolled host identity")
-		}
-		ctx = nodeproof.WithIdentity(ctx, local)
-	}
-	if binding.WorkerGeneration > binding.CurrentGeneration {
-		return deny(CodeBindingMismatch, "the binding generation is newer than the credential generation")
-	}
-	if binding.AuthorityExpiresAt.IsZero() || !s.now().Before(binding.AuthorityExpiresAt) {
-		return deny(CodeAuthorityExpired, "the authority to run this command expired")
-	}
-	if isRIL {
-		// Holding the shared applied-profile lock through this bounded
-		// subprocess prevents cached proofs surviving a Full Local activation;
-		// Apply takes the exclusive side of this lock. An operation that applies
-		// would therefore wait for itself and is not admitted here. The proof
-		// itself is verified by the executor right before the command starts.
-		// The short claim bounds only the wait for the lock. A started command
-		// runs under its own timeout: a restart outlives a 30 second claim.
-		if !runsBesideHostedProfile(command.Operation) {
-			return deny(CodeNotAllowed, "RIL authority does not admit this operation on the privileged executor")
-		}
-		lockCtx, cancel := context.WithDeadline(ctx, binding.AuthorityExpiresAt)
-		release, err := nodeproof.AcquireHostedProfile(lockCtx)
-		cancel()
-		if err != nil {
-			return deny(CodeUnavailable, "RIL applied profile unavailable")
-		}
-		defer release()
-	}
-	if mutating || isRIL || connector {
-		if mutating && s.Backend.DenyMutations() {
-			return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover kombify Guard on this host")
-		}
-		if s.Replay == nil {
-			return deny(CodeUnavailable, "the executor has no replay record")
-		}
-		fresh, claimErr := s.Replay.Claim(binding.CommandID)
-		if claimErr != nil {
-			return deny(CodeUnavailable, "the executor cannot record the command: %v", claimErr)
-		}
-		if !fresh {
-			return deny(CodeReplayed, "command %s was already admitted on this host", binding.CommandID)
-		}
-	}
-	if signed && !isRIL {
-		ctx = context.WithValue(ctx, controlPlaneCommand{}, true)
-	}
-	result := s.Backend.Execute(ctx, command,
-		func(ref ProcessRef) { _ = out.frame(Frame{Type: FrameProcess, Process: &ref}) },
-		func(entry *agentpb.LogEntry) {
-			if payload, err := protojson.Marshal(entry); err == nil {
-				_ = out.frame(Frame{Type: FrameLog, Payload: payload})
-			}
-		})
-	if result == nil {
-		return deny(CodeFailed, "the executor returned no result")
-	}
-	payload, err := protojson.Marshal(result)
-	if err != nil {
-		return deny(CodeFailed, "the result cannot be encoded")
-	}
-	return out.frame(Frame{Type: FrameResult, Payload: payload})
 }
 
 // drainRefused lets a refused peer read its denial: closing a socket with unread
@@ -707,6 +261,15 @@ func (s *Server) hasConnectorPins() bool {
 	return err == nil && len(keys) != 0
 }
 
+// hasHouseholdPin says the root-approved pairing also named the household.
+func (s *Server) hasHouseholdPin() bool {
+	if !s.hasConnectorPins() {
+		return false
+	}
+	id, err := s.GuardIdentity()
+	return err == nil && id.TenantID != ""
+}
+
 // Called after signature verification. Every connector operation,
 // including a receipt read, needs signed authority for this exact host.
 func (s *Server) checkConnectorBinding(binding guardbinding.Binding, command *agentpb.StackKitCommand) *Denial {
@@ -724,6 +287,30 @@ func (s *Server) checkConnectorBinding(binding guardbinding.Binding, command *ag
 	request, err := stackkitcommand.DecodeConnectorRequest(command.ApplicationConnectorRequestJson)
 	if err != nil || (request.Connector.ExpectedGuard != "" && request.Connector.ExpectedGuard != "guard:"+id.ServerID+"/"+id.WorkerID) {
 		return deny(CodeBindingMismatch, "the reviewed connector differs from this Guard pairing")
+	}
+	return nil
+}
+
+// Called after signature verification. On the split executor,
+// AGENT_LINK_INSTALL reuses the root-captured Guard identity only for a
+// signed, current-generation server-bound command whose request names this
+// exact server.
+func (s *Server) checkAgentLinkInstallBinding(binding guardbinding.Binding, command *agentpb.StackKitCommand) *Denial {
+	if binding.ContractVersion != guardbinding.ContractVersion || binding.Signature == "" ||
+		binding.TenantID == "" || s.Pins == nil || s.GuardIdentity == nil {
+		return deny(CodeBindingMismatch, "agent link install needs a signed server-bound Guard command")
+	}
+	id, err := s.GuardIdentity()
+	if err != nil || !id.Valid() {
+		return deny(CodeUnavailable, "this host needs server and worker identity from a root-approved Guard pairing")
+	}
+	if binding.WorkerID != id.WorkerID || binding.ServerID != id.ServerID ||
+		binding.WorkerGeneration != binding.CurrentGeneration {
+		return deny(CodeBindingMismatch, "the agent link install command differs from this Guard pairing")
+	}
+	serverID, _, err := stackkitcommand.AgentLinkRequestBindingIdentity(command.AgentLinkRequest)
+	if err != nil || serverID != id.ServerID {
+		return deny(CodeBindingMismatch, "the agent link request differs from this Guard pairing")
 	}
 	return nil
 }

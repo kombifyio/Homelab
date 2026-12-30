@@ -55,6 +55,7 @@ const (
 	SelfHealReasonConnectorBound        = "connector_bound_card"
 	SelfHealReasonDelegatedGrant        = "delegated_grant_required"
 	SelfHealReasonHighStakesApproval    = "high_stakes_approval_class"
+	SelfHealReasonAdoptionConsent       = "adoption_consent_required"
 )
 
 // SelfHealPolicy is the deterministic open-default verdict of exactly one
@@ -116,6 +117,9 @@ func EvaluateOpenDefaultSelfHealPolicy(card *GovernedCard) SelfHealPolicy {
 	case highStakesApprovalClass(card.Approval):
 		guarded.Reason = SelfHealReasonHighStakesApproval
 		return guarded
+	case primitives.InputValue(card.Template.Inputs, primitives.InputApplicationRef) != "" && strings.TrimSpace(card.Template.ConsentDigest) == "":
+		guarded.Reason = SelfHealReasonAdoptionConsent
+		return guarded
 	}
 	return SelfHealPolicy{
 		OpenDefaultAllowed:    true,
@@ -138,18 +142,82 @@ func highStakesApprovalClass(approval *ApprovalRecord) bool {
 	return approval != nil && approval.Class == rilaction.ApprovalClassBreakGlass
 }
 
-// stampSelfHealPolicy writes the authoritative verdict onto the card. It runs
-// on every card this authority reads, including the row an insert or a
-// transition returns, so a caller can neither supply nor keep a stale answer:
-// the two fields are always derived from the governed template in front of
-// them.
-func (c *GovernedCard) stampSelfHealPolicy() {
+// StampCardProjections writes the authoritative read-side projections onto the
+// card (open-default self-heal verdict and, for adopted-application restarts,
+// the post-restart functional-check status derived solely from closed evidence
+// summary codes). Never accepts caller-supplied values.
+func (c *GovernedCard) StampCardProjections() {
 	if c == nil {
 		return
 	}
 	policy := EvaluateOpenDefaultSelfHealPolicy(c)
 	c.OpenDefaultAllowed = policy.OpenDefaultAllowed
 	c.RequiresHumanApproval = policy.RequiresHumanApproval
+	c.FunctionalCheckStatus, c.PostRestartFunctionalCheckStatus = DeriveAdoptedRestartFunctionalCheckStatus(c)
+}
+
+func (c *GovernedCard) stampSelfHealPolicy() {
+	c.StampCardProjections()
+}
+
+const (
+	functionalCheckNotRun   = "not_run"
+	functionalCheckPending  = "pending"
+	functionalCheckRunning  = "running"
+	functionalCheckPassed   = "passed"
+	functionalCheckFailed   = "failed"
+	functionalCheckUnknown  = "unknown"
+	evidenceStatusSucceeded = "succeeded"
+)
+
+var functionalCheckSummaryCodeMap = map[string]string{
+	"functional-check-passed":  functionalCheckPassed,
+	"functional-check-failed":  functionalCheckFailed,
+	"functional-check-pending": functionalCheckPending,
+	"functional-check-running": functionalCheckRunning,
+	"functional-check-not-run": functionalCheckNotRun,
+	"functional-check-unknown": functionalCheckUnknown,
+}
+
+func functionalCheckFromSummaryCodes(codes []string) (string, bool) {
+	for _, code := range codes {
+		if status, ok := functionalCheckSummaryCodeMap[code]; ok {
+			return status, true
+		}
+	}
+	return "", false
+}
+
+// DeriveAdoptedRestartFunctionalCheckStatus derives the closed functional-check
+// status ("not_run", "pending", "running", "passed", "failed", "unknown") for
+// an adopted-application restart-service card from its persisted evidence and
+// status. Native StackKits services return ("", "").
+func DeriveAdoptedRestartFunctionalCheckStatus(card *GovernedCard) (current, postRestart string) {
+	if card == nil || card.Template.Primitive.ID != restartServicePrimitive ||
+		primitives.InputValue(card.Template.Inputs, primitives.InputApplicationRef) == "" {
+		return "", ""
+	}
+	if card.Evidence != nil {
+		if status, ok := functionalCheckFromSummaryCodes(card.Evidence.SummaryCodes); ok {
+			return status, status
+		}
+		if card.Evidence.Status == evidenceStatusSucceeded {
+			return functionalCheckPending, functionalCheckPending
+		}
+		return functionalCheckNotRun, functionalCheckNotRun
+	}
+	switch card.Status {
+	case string(StatusExecuting):
+		return functionalCheckPending, ""
+	case cardVerifying:
+		return functionalCheckRunning, ""
+	case string(StatusCompleted):
+		return functionalCheckPending, functionalCheckPending
+	case string(StatusFailed):
+		return functionalCheckNotRun, functionalCheckNotRun
+	default:
+		return functionalCheckNotRun, ""
+	}
 }
 
 // validateNativeRestart re-evaluates the persisted template before the

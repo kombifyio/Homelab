@@ -54,6 +54,9 @@ func (s *Server) SendStackKitCommand(
 	if command.GetAutomaticPolicyAuthorized() || command.GetReleaseObservation() != nil || command.GetUpdateInspection() != nil {
 		return nil, fmt.Errorf("%w: automatic updates require the durable tenant Hub", agentcontrol.ErrCommandCancelledBeforeDispatch)
 	}
+	if op := command.GetOperation(); op == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL || op == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION {
+		return nil, fmt.Errorf("%w: container control actions require the durable tenant Hub", agentcontrol.ErrCommandCancelledBeforeDispatch)
+	}
 	command = cloneGRPCStackKitCommand(command)
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {

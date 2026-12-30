@@ -53,6 +53,7 @@ const (
 	hostSecurityCommand = "stackkit host security verify"
 	backupStatusCommand = "stackkit backup status"
 	driveStatusCommand  = "stackkit drive status"
+	connectorCommand    = "stackkit connector status"
 	commandResultSchema = "stackkit.command-result/v1"
 )
 
@@ -60,6 +61,7 @@ const (
 type Observer interface {
 	HostSecurityVerify(ctx context.Context) (guardexec.Observation, error)
 	BackupStatus(ctx context.Context, params guardexec.BackupStatusParams) (guardexec.Observation, error)
+	ConnectorStatus(ctx context.Context) (guardexec.Observation, error)
 }
 
 // Config configures an Agent.
@@ -237,6 +239,11 @@ func (a *Agent) report(ctx context.Context, withBackup, look bool, requestID str
 		report.Security = SecurityReport(observation)
 	}
 	a.lastSecurity = report.Security
+	if observation, err := a.cfg.Observer.ConnectorStatus(ctx); err != nil {
+		report.Connector = &guardposture.ConnectorReport{Status: guardposture.ObservationFailed, ReasonCode: reasonFor(err)}
+	} else {
+		report.Connector = ConnectorReport(observation)
+	}
 	if withBackup {
 		if observation, err := a.cfg.Observer.BackupStatus(ctx, guardexec.BackupStatusParams{Known: !look}); err != nil {
 			report.Backup = &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: reasonFor(err)}
@@ -442,6 +449,33 @@ func driveCopy(stdout []byte) *guardposture.DriveCopy {
 		out.LastCopyAt = &at
 	}
 	return out
+}
+
+// ConnectorReport reduces `stackkit connector status` to its health and two
+// facts about it. Its version, and anything the Guard does not know, stay here.
+func ConnectorReport(observation guardexec.Observation) *guardposture.ConnectorReport {
+	switch observation.Reason {
+	case "":
+	case guardexec.ReasonCLIUnsupported:
+		return &guardposture.ConnectorReport{Status: guardposture.ObservationUnsupported, ReasonCode: guardposture.ReasonCLIUnsupported}
+	default:
+		return &guardposture.ConnectorReport{Status: guardposture.ObservationUnavailable, ReasonCode: boundedReason(observation.Reason)}
+	}
+	if observation.ExitCode == 0 {
+		if data, ok := unwrap(observation.Stdout, connectorCommand); ok {
+			var status struct {
+				Health   string `json:"health"`
+				Verified bool   `json:"verified"`
+				Paired   *bool  `json:"paired"`
+			}
+			if json.Unmarshal(data, &status) == nil && guardposture.KnownConnectorHealth(status.Health) {
+				return &guardposture.ConnectorReport{
+					Status: guardposture.ObservationObserved, Health: status.Health, Verified: status.Verified, Paired: status.Paired,
+				}
+			}
+		}
+	}
+	return &guardposture.ConnectorReport{Status: guardposture.ObservationFailed, ReasonCode: guardposture.ReasonObservationFailed}
 }
 
 // boundedReason keeps a reason code a bounded token.

@@ -110,7 +110,9 @@ export function serverForOperationTarget<T extends DashboardServer>(
   const deploymentId = target.kit_deployment_id?.trim();
   if (!deploymentId) return null;
   const deploymentServers = servers.filter(
-    (server) => server.kit_deployment_id === deploymentId,
+    (server) =>
+      server.assignment === "stack" &&
+      server.kit_deployment_id === deploymentId,
   );
   return deploymentServers.length === 1 ? deploymentServers[0]! : null;
 }

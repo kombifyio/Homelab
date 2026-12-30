@@ -40,6 +40,9 @@ type JobSnapshot struct {
 	// HandedOver marks the last snapshot of a job that the next process goes
 	// on with.
 	HandedOver bool
+	// ConsentDecision is a proposed spend or withdrawal, not an observation.
+	// Only its own durable write can acknowledge it.
+	ConsentDecision bool
 	// Seq orders the snapshots this process took: a snapshot with a higher
 	// Seq was taken later and holds every change an earlier one holds. It is
 	// process-wide, so a job re-enqueued as a new instance keeps counting up.
@@ -52,6 +55,14 @@ type JobSnapshot struct {
 // under the job's read lock: no change happens while any read lock is held,
 // so a higher number never carries an older state.
 var snapshotSeq atomic.Uint64
+
+// ProgressSnapshot waits for an in-flight consent decision before assigning
+// the sequence number of the next periodic or shutdown projection.
+func (j *Job) ProgressSnapshot() JobSnapshot {
+	j.consentMu.Lock()
+	defer j.consentMu.Unlock()
+	return j.Snapshot()
+}
 
 // Snapshot returns a read-only point-in-time copy of all job fields used by
 // persistence and API projections.
@@ -181,22 +192,6 @@ func (j *Job) mutateResult(fn func(map[string]interface{})) {
 	// Detach any maps or slices supplied by the caller. Handlers commonly keep
 	// building runtime proof structures after publishing an intermediate result.
 	j.Result = cloneJobMap(j.Result)
-}
-
-func (j *Job) prepareDeployPayload() {
-	if j == nil {
-		return
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.Type = JobTypeDeploy
-	if j.Payload == nil {
-		j.Payload = map[string]interface{}{}
-	}
-	if _, ok := j.Payload["apply"]; !ok {
-		j.Payload["apply"] = true
-	}
-	j.Payload = cloneJobMap(j.Payload)
 }
 
 // BindTenantID makes the durable execution identity explicit before a job is

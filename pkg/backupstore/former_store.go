@@ -101,11 +101,12 @@ func (s *PostgresCustodyStore) TenantsWithStacks(ctx context.Context, after stri
 
 func (s *PostgresCustodyStore) MarkFormerStore(ctx context.Context, store FormerStore, wiped bool) error {
 	return s.withTenant(ctx, store.TenantID, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_token_revoked_at = COALESCE(store_token_revoked_at, now()),
+		result, err := tx.ExecContext(ctx, `UPDATE stack_home_restores SET store_token_revoked_at = COALESCE(store_token_revoked_at, now()),
 			store_wiped_at = CASE WHEN $3 THEN COALESCE(store_wiped_at, now()) ELSE store_wiped_at END,
 			state = CASE WHEN $3 AND state = 'open' THEN 'ended' ELSE state END
-			WHERE tenant_id = $1 AND id = $2`, store.TenantID, store.RestoreID, wiped)
-		return err
+			WHERE tenant_id = $1 AND id = $2 AND store_token_id = $4 AND store_wipe_after IS NOT NULL
+              AND (NOT $3 OR store_wipe_after <= now())`, store.TenantID, store.RestoreID, wiped, store.TokenID)
+		return recordedStoreChange(result, err)
 	})
 }
 
@@ -117,20 +118,28 @@ func (s *PostgresCustodyStore) ForgetReadAccess(ctx context.Context, store Forme
 	})
 }
 
+// An open restore may still complete or start a new attempt. End it in
+// the transaction giving up the store, before revoking its access outside
+// PostgreSQL. Otherwise an old worker could rewrite the download deadline.
+const endOpenHomeRestore = `read_token_expires_at = CASE WHEN read_token_id <> '' THEN LEAST(read_token_expires_at, now()) ELSE read_token_expires_at END,
+    state = CASE WHEN state = 'open' THEN 'ended' ELSE state END`
+
 // RetireStoresOfOwner makes every off-site store of a person's homes due now,
 // the stores of lost servers too, and ends the restores that need one. Erasing
 // an account keeps no copies for later and orders no server. The sweep empties
 // the stores; until then their rows are all that names the buckets.
+// Only confirmed account erasure comes here. Authorizing the deletion of a
+// protected copy is a separate step in ReleaseCopiesOfErased.
 func (s *PostgresCustodyStore) RetireStoresOfOwner(ctx context.Context, tenantID, ownerID string) error {
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE stack_backup_stores SET `+OwnerAccessEnded+`,
+		if _, err := tx.ExecContext(ctx, `UPDATE stack_backup_stores SET `+OwnerAccessEnded+`, `+ClearHomeEnd+`,
 				wipe_after = CASE WHEN wiped_at IS NULL THEN LEAST(wipe_after, now()) ELSE wipe_after END
 			WHERE tenant_id = $1
 			AND stack_id IN (SELECT s.id FROM stacks s WHERE s.tenant_id = $1 AND s.owner_subject_id = $2)`, tenantID, ownerID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores r SET store_wipe_after = LEAST(r.store_wipe_after, now()), store_given_up = true,
-				state = CASE WHEN r.state = 'open' THEN 'ended' ELSE r.state END
+		_, err := tx.ExecContext(ctx, `UPDATE stack_home_restores r SET `+ClearHomeEnd+`, store_wipe_after = LEAST(r.store_wipe_after, now()), store_given_up = true,
+                `+endOpenHomeRestore+`
 			FROM stacks s WHERE r.tenant_id = $1 AND r.store_wiped_at IS NULL
 				AND s.tenant_id = r.tenant_id AND s.id = r.stack_id AND s.owner_subject_id = $2`, tenantID, ownerID)
 		return err
@@ -141,48 +150,56 @@ func (s *PostgresCustodyStore) RetireStoresOfOwner(ctx context.Context, tenantID
 	return nil
 }
 
-func (r *Retirer) decommissionFormer(ctx context.Context, tenantID, stackID, nodeRef string, now time.Time) error {
-	stores, err := r.repo.FormerStores(ctx, tenantID, stackID, nodeRef)
-	if err != nil {
-		return err
-	}
-	var failures []error
-	for _, store := range stores {
-		if _, err := r.settleFormer(ctx, store, now); err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(failures...)
-}
-
 // settleFormer ends every access nobody needs any more and wipes the store once
 // its deadline has passed. The only complete copy of a home is never wiped: every
 // end of a plan, a home or an account gives its stores up first.
 func (r *Retirer) settleFormer(ctx context.Context, store FormerStore, now time.Time) (wiped bool, err error) {
-	if store.ReadTokenID != "" {
-		if err := r.wiper.RevokeToken(ctx, store.ReadTokenID); err != nil {
-			return false, fmt.Errorf("restore %s: revoke read access: %w", store.RestoreID, err)
-		}
-		if err := r.repo.ForgetReadAccess(ctx, store); err != nil {
-			return false, fmt.Errorf("restore %s: record the revoked read access: %w", store.RestoreID, err)
-		}
+	if err := r.endFormerAccess(ctx, &store); err != nil {
+		return false, err
 	}
-	if store.Wiped || store.WipeAfter.IsZero() {
+	wiped, err = r.wipeFormer(ctx, store, now, WriteQuiet)
+	if errors.Is(err, errStoreResting) {
 		return false, nil
 	}
-	if !store.TokenRevoked {
-		if err := r.wiper.RevokeToken(ctx, store.TokenID); err != nil {
-			return false, fmt.Errorf("restore %s: revoke managed backup token: %w", store.RestoreID, err)
+	return wiped, err
+}
+
+func (r *Retirer) endFormerAccess(ctx context.Context, store *FormerStore) error {
+	if store.ReadTokenID != "" {
+		if err := r.wiper.RevokeToken(ctx, store.ReadTokenID); err != nil {
+			return fmt.Errorf("restore %s: revoke read access: %w", store.RestoreID, err)
 		}
-		if err := r.repo.MarkFormerStore(ctx, store, false); err != nil {
-			return false, fmt.Errorf("restore %s: record managed backup token revocation: %w", store.RestoreID, err)
+		if err := r.repo.ForgetReadAccess(ctx, *store); err != nil {
+			return fmt.Errorf("restore %s: record the revoked read access: %w", store.RestoreID, err)
 		}
 	}
-	if store.WipeAfter.After(now) || store.Needed {
+	if store.Wiped || store.WipeAfter.IsZero() || store.TokenRevoked {
+		return nil
+	}
+	return r.closeFormer(ctx, store)
+}
+
+func (r *Retirer) closeFormer(ctx context.Context, store *FormerStore) error {
+	if err := r.wiper.RevokeToken(ctx, store.TokenID); err != nil {
+		return fmt.Errorf("restore %s: revoke managed backup token: %w", store.RestoreID, err)
+	}
+	if err := r.repo.MarkFormerStore(ctx, *store, false); err != nil {
+		return fmt.Errorf("restore %s: record managed backup token revocation: %w", store.RestoreID, err)
+	}
+	store.TokenRevoked = true
+	return nil
+}
+
+func (r *Retirer) wipeFormer(ctx context.Context, store FormerStore, now time.Time, quiet time.Duration) (wiped bool, err error) {
+	if store.Wiped || store.WipeAfter.IsZero() || store.WipeAfter.After(now) || store.Needed {
 		return false, nil
 	}
 	// StoreRef names the whole store; only the one server of a stack has formers.
-	if err := r.empty(ctx, store.StoreRef, "", store.TokenID); err != nil {
+	purger, err := r.mayEmpty(ctx, store.TenantID, "", store.RestoreID, BucketNameFor(store.StoreRef, ""), store.TokenID, quiet)
+	if err != nil {
+		return false, fmt.Errorf("restore %s: %w", store.RestoreID, err)
+	}
+	if err := r.empty(ctx, store.StoreRef, "", store.TokenID, purger); err != nil {
 		return false, fmt.Errorf("restore %s: %w", store.RestoreID, err)
 	}
 	return true, r.repo.MarkFormerStore(ctx, store, true)

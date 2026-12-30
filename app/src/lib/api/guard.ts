@@ -15,10 +15,7 @@ import type { CanonicalGuardReach, CanonicalServer } from "./registry";
 // ---------------------------------------------------------------------------
 
 export type GuardSecurityState =
-  | "compliant"
-  | "drifted"
-  | "unknown"
-  | "exception_only";
+  "compliant" | "drifted" | "unknown" | "exception_only";
 
 /** An approved exception, reduced to the fields a person can read. */
 export interface GuardException {
@@ -126,11 +123,31 @@ export interface GuardPower {
   evidence?: string;
 }
 
+const CONNECTOR_STATES = [
+  "not_supported",
+  "off",
+  "waiting_for_pairing",
+  "running",
+  "problem",
+  "unknown",
+] as const;
+
+/**
+ * The kombify connector's service as the server reports it. `running` says that
+ * the paired service runs, not that kombify reaches it.
+ */
+export interface GuardConnector {
+  state: (typeof CONNECTOR_STATES)[number];
+  reason_code?: string;
+  observed_at?: string;
+}
+
 export interface GuardReadModelExtension {
   security?: GuardSecurity;
   recovery?: GuardRecovery;
   updates?: GuardUpdates;
   power?: GuardPower;
+  connector?: GuardConnector;
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +453,17 @@ function parsePower(raw: unknown): GuardPower | undefined {
   };
 }
 
+/** A state this page does not know reads as unknown. */
+function parseConnector(value: unknown): GuardConnector | undefined {
+  const raw = record(value);
+  if (!raw) return undefined;
+  return {
+    state: CONNECTOR_STATES.find((state) => state === raw.state) ?? "unknown",
+    reason_code: text(raw.reason_code),
+    observed_at: text(raw.observed_at),
+  };
+}
+
 export function parseGuardReadModel(server: unknown): GuardReadModelExtension {
   const raw = record(server);
   if (!raw) return {};
@@ -444,6 +472,7 @@ export function parseGuardReadModel(server: unknown): GuardReadModelExtension {
     recovery: parseRecovery(raw.recovery),
     updates: parseUpdates(raw.updates),
     power: parsePower(raw.power),
+    connector: parseConnector(raw.connector),
   };
 }
 
@@ -531,7 +560,10 @@ export function collectGuardEvidence(
       parseRoundTripEvidence(carried) ?? parseRoundTripEvidence(capabilities),
     // The canonical server is the newer reading; a detail payload may carry a
     // capability map without these facts.
-    worker: { ...parseWorkerEvidence(capabilities), ...parseWorkerEvidence(carried) },
+    worker: {
+      ...parseWorkerEvidence(capabilities),
+      ...parseWorkerEvidence(carried),
+    },
     extension: parseGuardReadModel(server),
     ...(serverRefusesSettings(server) ? { settings_refused: true } : {}),
   };
@@ -544,6 +576,7 @@ export function collectGuardEvidence(
 export type GuardOutcomeState = "reconciling" | "needs_operator";
 
 export interface GuardUnresolvedOutcome {
+  rollback_run_id?: string;
   command_id: string;
   operation: string;
   state: GuardOutcomeState | string;
@@ -556,9 +589,19 @@ export interface GuardUnresolvedOutcome {
 }
 
 export type GuardOutcomeDisposition =
-  | "verified_applied"
-  | "verified_not_applied"
-  | "accept_unknown";
+  "verified_applied" | "verified_not_applied" | "accept_unknown";
+
+/** A Guard may use the same free text as a missing record. Only the server
+ * can attach a rollback run to an outcome. */
+export function isRollbackRecordGap(
+  outcome: Pick<GuardUnresolvedOutcome, "rollback_run_id" | "reason"> | null,
+): boolean {
+  return (
+    !!outcome?.rollback_run_id?.trim() &&
+    (outcome.reason === "earlier_command_record_missing" ||
+      outcome.reason === "command_record_beyond_retention")
+  );
+}
 
 export interface GuardOutcomeResolution {
   command_id: string;
@@ -579,22 +622,31 @@ export async function listGuardOutcomes(
 }
 
 /**
- * Release the fence of one unresolved outcome. The backend demands a fresh
+ * Verify a rollback personally or release an ordinary Guard fence. Hosted sessions need a fresh
  * multi-factor sign-in (403, reason `outcome_resolution_step_up_required`) and
  * the revision the list returned (409, `outcome_revision_stale`).
  */
 export async function resolveGuardOutcome(
   workerId: string,
-  commandId: string,
+  outcome: GuardUnresolvedOutcome,
   request: {
     disposition: GuardOutcomeDisposition;
     expected_revision: number;
     note: string;
   },
 ): Promise<GuardOutcomeResolution> {
+  const verification = isRollbackRecordGap(outcome);
+  if (!verification && outcome.rollback_run_id !== undefined)
+    throw new Error(
+      "Cannot resolve an unidentified rollback as a Guard command",
+    );
+  const action = verification ? "verify-rollback" : "resolve";
+  const body = verification
+    ? { ...request, rollback_run_id: outcome.rollback_run_id }
+    : request;
   const res = await fetchApi<GuardOutcomeResolution>(
-    `/api/v1/workers/${encodeURIComponent(workerId)}/outcomes/${encodeURIComponent(commandId)}/resolve`,
-    { method: "POST", body: JSON.stringify(request) },
+    `/api/v1/workers/${encodeURIComponent(workerId)}/outcomes/${encodeURIComponent(outcome.command_id)}/${action}`,
+    { method: "POST", body: JSON.stringify(body) },
   );
   return res.data;
 }
@@ -765,9 +817,7 @@ export function denialReason(details: unknown): string | undefined {
  * every setting.
  */
 export type StackKitsUpdateBehavior =
-  | "ask"
-  | "automatic"
-  | "with_stackkits_releases";
+  "ask" | "automatic" | "with_stackkits_releases";
 
 export interface StackKitsUpdateChange {
   version: string;

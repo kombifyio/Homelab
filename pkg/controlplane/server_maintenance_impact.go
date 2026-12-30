@@ -188,7 +188,7 @@ func (s *MemoryStore) serverMaintenanceImpactLocked(tenantID, serverID, action s
 			t := snapshot.ObservedAt.UTC()
 			if observedAt == nil || t.After(*observedAt) {
 				observedAt = &t
-				discoveryComplete = maintenanceDiscoveryComplete(snapshot.Inventory)
+				discoveryComplete = InventoryDiscoveryComplete(snapshot.Inventory)
 			}
 		}
 	}
@@ -214,12 +214,23 @@ func (s *MemoryStore) serverMaintenanceImpactLocked(tenantID, serverID, action s
 	return buildServerMaintenanceImpact(server, action, observedAt, services, stacks, complete, at.UTC()), nil
 }
 
-// Coherent projection is not complete discovery. Older observations cannot
-// establish that an empty service set means there is no affected workload.
-func maintenanceDiscoveryComplete(inventory map[string]any) bool {
+// InventoryDiscoveryComplete reports whether the Guard finished every discovery
+// probe for this inventory. Coherent projection is not complete discovery, and
+// older observations cannot establish that an empty service set means nothing runs.
+func InventoryDiscoveryComplete(inventory map[string]any) bool {
 	deployment, _ := inventory["deployment"].(map[string]any)
 	envelope, _ := deployment[guardProjectionEnvelopeKey].(map[string]any)
 	complete, _ := envelope["discovery_complete"].(bool)
+	return envelope["schema"] == guardProjectionSchema && complete
+}
+
+// InventoryDockerDiscoveryComplete reports whether the Guard finished a
+// complete Docker container listing for this inventory. An incomplete container
+// listing cannot prove that a Supervisor container is absent on the host.
+func InventoryDockerDiscoveryComplete(inventory map[string]any) bool {
+	deployment, _ := inventory["deployment"].(map[string]any)
+	envelope, _ := deployment[guardProjectionEnvelopeKey].(map[string]any)
+	complete, _ := envelope["docker_discovery_complete"].(bool)
 	return envelope["schema"] == guardProjectionSchema && complete
 }
 

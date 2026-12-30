@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/internal/substrate"
@@ -13,6 +14,23 @@ import (
 func hasSmartHomeSelection(intent WizardIntent) bool {
 	s := intent.UseCaseSettings["smart-home"]
 	return s["operating-form"] != nil || s["instance-origin"] != nil || s["lan-discovery"] != nil || s["matter-server"] != nil || s["homekit-bridge-ip"] != nil
+}
+
+// smartHomeOriginOpen reports that a Home Assistant is wanted while nobody said
+// whether one is already there.
+func smartHomeOriginOpen(intent WizardIntent) bool {
+	settings := intent.UseCaseSettings["smart-home"]
+	return WantsHomeAssistant(intent.Goals, settings) && !HomeAssistantOriginChosen(settings)
+}
+
+// withoutOpenSmartHome keeps an unanswered Smart Home as a saved wish, for a
+// caller that did not ask before. Nothing is installed for it, and the other
+// selected use cases go ahead. What the homelab already has stays as it is.
+func withoutOpenSmartHome(spec map[string]any, intent WizardIntent) (WizardIntent, []string) {
+	if CarriesSmartHome(spec) || !smartHomeOriginOpen(intent) {
+		return intent, nil
+	}
+	return WithoutSmartHome(intent), []string{"smart-home"}
 }
 
 func validHomeKitBridgeIPv4(raw string) bool {
@@ -120,6 +138,13 @@ func proposeSmartHomeSelection(seed map[string]any, intent WizardIntent, authore
 		authored.ModuleProfiles = map[string]map[string]any{}
 	}
 	authored.ModuleProfiles["smart-home"] = map[string]any{module: map[string]any{"computeProfile": "standard"}}
+	// The release authored route, access policy and data binding for the
+	// container module that is not installed here. These alternatives run
+	// outside StackKits, which declares no endpoint for them, so a route left
+	// behind would name a module the plan never resolves.
+	delete(authored.Routes, "smart-home")
+	delete(authored.AccessPolicies, "smart-home")
+	delete(authored.DataBindings, "smart-home")
 	return nil
 }
 
@@ -257,4 +282,56 @@ func RecommendSmartHome(context SmartHomeContext, settings map[string]any) Smart
 		r.Requirements = append(r.Requirements, "identify-and-exclusively-authorize-radio")
 	}
 	return r
+}
+
+// How far the search for applications on a named existing server reaches. Only
+// a complete one makes a missing application mean that it does not run there.
+const (
+	ExistingAppSearchComplete    = "complete"
+	ExistingAppSearchIncomplete  = "incomplete"
+	ExistingAppSearchUnavailable = "unavailable"
+)
+
+// WantsHomeAssistant reports that the selection includes a Home Assistant, new
+// or existing. openHAB is another hub and asks nothing here.
+func WantsHomeAssistant(goals []string, settings map[string]any) bool {
+	backend, _ := settings["backend"].(string)
+	return strings.TrimSpace(backend) != "openhab" &&
+		slices.ContainsFunc(goals, func(goal string) bool { return strings.EqualFold(strings.TrimSpace(goal), "smart-home") })
+}
+
+// HomeAssistantOriginChosen reports that the person said whether Home Assistant
+// is already there. Neither a catalog default, a finding, an empty nor an
+// unknown value is an answer.
+func HomeAssistantOriginChosen(settings map[string]any) bool {
+	origin := settings["instance-origin"]
+	return origin == "new" || origin == "existing"
+}
+
+// CarriesSmartHome reports a Smart Home the deployment already has. It was
+// decided before and is no new installation.
+func CarriesSmartHome(spec map[string]any) bool {
+	workloads, _ := spec["workloads"].(map[string]any)
+	return workloads["smart-home"] != nil
+}
+
+// WithoutSmartHome drops the goal together with every decision made for it: a
+// decision without its goal is refused by the projection.
+func WithoutSmartHome(intent WizardIntent) WizardIntent {
+	intent.Goals = slices.DeleteFunc(slices.Clone(intent.Goals), func(goal string) bool {
+		return strings.EqualFold(strings.TrimSpace(goal), "smart-home")
+	})
+	intent.UseCaseSettings = withoutSmartHomeKey(intent.UseCaseSettings)
+	intent.UseCaseCapabilities = withoutSmartHomeKey(intent.UseCaseCapabilities)
+	intent.UseCaseSetupAnswers = withoutSmartHomeKey(intent.UseCaseSetupAnswers)
+	intent.UseCaseFirstSteps = withoutSmartHomeKey(intent.UseCaseFirstSteps)
+	intent.UseCaseAccess = withoutSmartHomeKey(intent.UseCaseAccess)
+	intent.WorkloadBootstrapLevels = withoutSmartHomeKey(intent.WorkloadBootstrapLevels)
+	return intent
+}
+
+func withoutSmartHomeKey[Value any](decisions map[string]Value) map[string]Value {
+	kept := maps.Clone(decisions)
+	delete(kept, "smart-home")
+	return kept
 }

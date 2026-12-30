@@ -120,6 +120,8 @@ func (s *PgStore) UpdateRun(run *Run) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("update run commit: %w", err)
 	}
+	run.Context = updated.Context
+	run.storedGapRevision = rollbackGapRevision(run.Context)
 	run.Updated = updated.Updated
 	return nil
 }
@@ -127,14 +129,33 @@ func (s *PgStore) UpdateRun(run *Run) error {
 func (s *PgStore) updateRunTx(ctx context.Context, tx *sql.Tx, run *Run) error {
 	var currentStatus, currentSignal, currentError string
 	var currentStep int
+	var currentContextRaw []byte
 	err := tx.QueryRowContext(ctx,
-		`SELECT status, current_step, awaiting_signal, error FROM ril_workflow_runs WHERE run_id = $1 FOR UPDATE`, run.RunID,
-	).Scan(&currentStatus, &currentStep, &currentSignal, &currentError)
+		`SELECT status, current_step, awaiting_signal, error, context FROM ril_workflow_runs WHERE run_id = $1 FOR UPDATE`, run.RunID,
+	).Scan(&currentStatus, &currentStep, &currentSignal, &currentError, &currentContextRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: run %s", ErrNotFound, run.RunID)
 	}
 	if err != nil {
 		return fmt.Errorf("update run (load): %w", err)
+	}
+	var gapReopened *rollbackGapReopenAudit
+	currentContext := unmarshalJSONMap(currentContextRaw)
+	currentRevision := rollbackGapRevision(currentContext)
+	if currentRevision != run.storedGapRevision {
+		// The operator or a different worker changed the evidence during the
+		// activity. Stop before updating a step or marking this run failed.
+		return ErrRollbackGapRevisionStale
+	}
+	if RunStatus(currentStatus) == RunCompensating {
+		nextRevision := rollbackGapRevision(run.Context)
+		if nextRevision > currentRevision+1 {
+			return ErrRollbackGapRevisionStale
+		}
+		run.Context, gapReopened = mergeRollbackGapContext(currentContext, run.Context)
+		if (run.Status != RunCompensating || run.FinishedAt != nil) && openRollbackGap(run.Context) {
+			return ErrRollbackGapRevisionStale
+		}
 	}
 	if RunStatus(currentStatus) != run.Status {
 		if verr := ValidateRunTransition(RunStatus(currentStatus), run.Status); verr != nil {
@@ -153,6 +174,11 @@ func (s *PgStore) updateRunTx(ctx context.Context, tx *sql.Tx, run *Run) error {
 	).Scan(&run.Updated); err != nil {
 		return fmt.Errorf("update run: %w", err)
 	}
+	if gapReopened != nil {
+		if err := appendWorkflowAudit(ctx, tx, run.RunID, "ril.workflow.compensation.gap_reopened", gapReopened.auditDetails()); err != nil {
+			return err
+		}
+	}
 	if currentStatus != string(run.Status) || currentStep != run.CurrentStep ||
 		currentSignal != run.AwaitingSignal || currentError != run.Error {
 		if err := appendWorkflowAudit(ctx, tx, run.RunID, "ril.workflow.run.checkpoint", map[string]any{
@@ -164,6 +190,25 @@ func (s *PgStore) updateRunTx(ctx context.Context, tx *sql.Tx, run *Run) error {
 		}
 	}
 	return nil
+}
+
+func (s *PgStore) ListRunsForTarget(kind RunType, target string) ([]*Run, error) {
+	if target == "" || kind == "" {
+		return nil, errors.New("workflow: target and run type required")
+	}
+	tx, err := s.beginTenant()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(s.ctx, `SELECT `+runColumns+` FROM ril_workflow_runs
+		WHERE tenant_id = $1 AND type = $2 AND input->>'target_binding_ref' = $3
+		ORDER BY created, run_id`, s.tenantID, string(kind), target)
+	if err != nil {
+		return nil, fmt.Errorf("list runs for target: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanRuns(rows)
 }
 
 func (s *PgStore) ListRunsByStatus(status RunStatus, limit int) ([]*Run, error) {
@@ -249,6 +294,19 @@ func (s *PgStore) UpdateStep(step *Step) error {
 		return fmt.Errorf("update step transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if step.Status == StepCompensated {
+		// Do not consume the step if a newer worker reopened the rollback
+		// between UpdateRun and this transaction.
+		var raw []byte
+		if err := tx.QueryRowContext(ctx,
+			`SELECT context FROM ril_workflow_runs WHERE run_id = $1 FOR SHARE`,
+			step.RunID).Scan(&raw); err != nil {
+			return fmt.Errorf("check rollback before compensating step: %w", err)
+		}
+		if openRollbackGap(unmarshalJSONMap(raw)) {
+			return ErrRollbackGapRevisionStale
+		}
+	}
 	var currentStatus string
 	var currentAttempt int
 	err = tx.QueryRowContext(ctx,
@@ -542,6 +600,7 @@ func scanRun(sc rowScanner) (*Run, error) {
 	run.Status = RunStatus(status)
 	run.Input = unmarshalJSONMap(input)
 	run.Context = unmarshalJSONMap(ctx)
+	run.storedGapRevision = rollbackGapRevision(run.Context)
 	if startedAt.Valid {
 		t := startedAt.Time
 		run.StartedAt = &t

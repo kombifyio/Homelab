@@ -5,6 +5,10 @@
   import { ArrowLeft, CheckCircle2, KeyRound, Monitor } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { createLocalOwnerAccount } from "#lib/auth/local-owner.js";
+  import {
+    sanitizeAuthReturnTo,
+    withAuthReturnTo,
+  } from "#lib/auth/login-experience.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     deriveLocalOwnerName,
@@ -43,19 +47,24 @@
   const windowsClient = $derived(
     page.url.searchParams.get("client") === "windows",
   );
+  const operatorEntryPath = $derived(
+    sanitizeAuthReturnTo(page.url.searchParams.get("return_to")),
+  );
   const backHref = $derived(
-    windowsClient ? "/client/onboarding?client=windows" : "/login",
+    windowsClient
+      ? "/client/onboarding?client=windows"
+      : withAuthReturnTo("/login", operatorEntryPath),
   );
   // Homelab on a server runs in the container of the self-run guide.
-  const bootstrapCommand = $derived(
-    windowsClient
-      ? "homelab owner bootstrap"
-      : "docker compose exec --user 10001:10001 homelab /app/homelab owner bootstrap",
-  );
-  const operatorEntryPath = "/dashboard";
+  const bootstrapCommand =
+    "docker compose exec --user 10001:10001 homelab /app/homelab owner bootstrap";
+  // The Windows client signs this computer in at every start. Without a local
+  // owner there is no password to enter and no command that could issue one:
+  // the database and session settings exist only inside the running client.
+  const reopenToSignIn = $derived(windowsClient && setupAvailable);
 
   function openOperatorUi() {
-    window.location.assign(operatorEntryPath);
+    window.location.replace(operatorEntryPath);
   }
 
   onMount(async () => {
@@ -216,11 +225,11 @@
         >
           {tr("ui.clientLocal.localHomelabSetup")}
         </h1>
-        <p class="mt-5 text-lg leading-8 text-muted-foreground">
-          {windowsClient
-            ? tr("ui.clientLocal.createTheFirstLocalAdmin")
-            : tr("ui.clientLocal.createOrSignInAs")}
-        </p>
+        {#if !windowsClient}
+          <p class="mt-5 text-lg leading-8 text-muted-foreground">
+            {tr("ui.clientLocal.createOrSignInAs")}
+          </p>
+        {/if}
       </div>
       <form
         data-kx="plate"
@@ -252,6 +261,13 @@
               <p class="mt-2 text-xs text-success">{signedInEmail}</p>
             {/if}
           </div>
+        {:else if reopenToSignIn}
+          <p
+            class="text-base leading-7 text-foreground"
+            data-testid="windows-local-reopen"
+          >
+            {tr("ui.clientLocal.reopenToSignIn")}
+          </p>
         {:else}
           {#if error}
             <div

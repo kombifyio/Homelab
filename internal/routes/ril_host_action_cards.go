@@ -159,8 +159,8 @@ func (h *serviceRuntimeHandlers) admitHostTarget(ctx context.Context, card actio
 	if nodeRef != target.NodeRef {
 		return fmt.Errorf("runtime target node is not the node the agent owns")
 	}
-	if conflictID, err := h.activeServiceMutationCard(ctx, card.TenantID, card.Template.StackID, "", card.CardID); err != nil || conflictID != "" {
-		return refuseActiveServiceAction(err)
+	if conflict, err := h.serviceMutationConflict(ctx, card.TenantID, card.Template.StackID, server.ID, "", card.CardID); err != nil || conflict.CardID != "" {
+		return refuseMutationConflict(conflict, err)
 	}
 	return h.refuseExecutorBoundMaintenance(ctx, card.TenantID, server)
 }

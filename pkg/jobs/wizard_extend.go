@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,6 +15,221 @@ import (
 )
 
 const WizardExtendReceiptKey = "wizard_extend_receipt"
+
+// WizardExtendRollbackConfigKey holds the exact pre-extension StackSpec while
+// an Advanced add-use-cases change set is in flight so a failed, unapplied
+// change can restore the saved setup without clobbering any newer change.
+const WizardExtendRollbackConfigKey = "wizard_extend_rollback"
+
+// WizardExtendIntentRollbackKey holds the exact pre-extension wizard intent
+// snapshot beside homelab.Intent["wizard"] while an add-use-cases change is in
+// flight. It is never projected into API responses and is cleared once the
+// extension completes or rolls back.
+const WizardExtendIntentRollbackKey = "wizard_extend_rollback"
+
+// WizardExtendApplyNotDispatchedKey is recorded on an Advanced change-set job
+// result strictly when the job fails before dispatching advanced_change_set_apply.
+// Absence of this key fails closed and forbids rolling back the saved setup.
+const WizardExtendApplyNotDispatchedKey = "advanced_apply_not_dispatched"
+
+// WizardExtendRolledBackRunsConfigKey retains a bounded ring of add-use-cases
+// run IDs that have already rolled back on this stack so concurrent or late
+// same-Idempotency-Key retries can never reserve or enqueue jobs against the
+// reverted base setup.
+const WizardExtendRolledBackRunsConfigKey = "wizard_extend_rolled_back_runs"
+
+const maxWizardExtendRolledBackRuns = 32
+
+// WizardExtendRollback captures the exact pre-extension StackSpec and candidate
+// bindings for one Advanced add-use-cases run.
+type WizardExtendRollback struct {
+	RunID           string         `json:"run_id"`
+	TenantID        string         `json:"tenant_id"`
+	OwnerID         string         `json:"owner_id"`
+	StackID         string         `json:"stack_id"`
+	HomelabID       string         `json:"homelab_id,omitempty"`
+	BaseDigest      string         `json:"base_digest"`
+	CandidateDigest string         `json:"candidate_digest"`
+	SpecDigest      string         `json:"spec_digest"`
+	JobIDs          []string       `json:"job_ids"`
+	BaseSpec        map[string]any `json:"base_spec"`
+}
+
+// WizardExtendIntentRollback captures the exact pre-extension wizard intent
+// document and the canonical digest written by the run so rollback only reverts
+// an unmodified post-extension document.
+type WizardExtendIntentRollback struct {
+	RunID      string         `json:"run_id"`
+	StackID    string         `json:"stack_id"`
+	PostDigest string         `json:"post_digest"`
+	Previous   map[string]any `json:"previous,omitempty"`
+}
+
+// WizardExtendDocumentDigest computes a canonical hex SHA-256 over any JSON
+// document by normalizing typed Go structs/slices through a generic JSON
+// round-trip so pre-persistence and post-readback documents hash identically.
+func WizardExtendDocumentDigest(doc any) string {
+	if doc == nil {
+		return ""
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return ""
+	}
+	canonical, err := json.Marshal(normalized)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(canonical)
+	return hex.EncodeToString(sum[:])
+}
+
+func EncodeWizardExtendRollback(record WizardExtendRollback) (map[string]any, error) {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func DecodeWizardExtendRollback(value any) (*WizardExtendRollback, error) {
+	if value == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var record WizardExtendRollback
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(record.RunID) == "" || strings.TrimSpace(record.StackID) == "" {
+		return nil, nil
+	}
+	return &record, nil
+}
+
+func EncodeWizardExtendIntentRollback(record WizardExtendIntentRollback) (map[string]any, error) {
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func DecodeWizardExtendIntentRollback(value any) (*WizardExtendIntentRollback, error) {
+	if value == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var record WizardExtendIntentRollback
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(record.RunID) == "" || strings.TrimSpace(record.StackID) == "" {
+		return nil, nil
+	}
+	return &record, nil
+}
+
+// AdvancedChangeSetApplied reports whether the result of an Advanced change-set
+// job proves that the apply step succeeded on the node (for example, when a
+// later bookkeeping step failed after apply already mutated the server).
+func AdvancedChangeSetApplied(result map[string]any) bool {
+	if result == nil {
+		return false
+	}
+	if result[advancedChangeSetVerificationField] != nil {
+		return true
+	}
+	rawSteps := result["steps"]
+	if rawSteps == nil {
+		return false
+	}
+	raw, err := json.Marshal(rawSteps)
+	if err != nil {
+		return false
+	}
+	var steps []map[string]any
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		return false
+	}
+	for _, step := range steps {
+		if stringFromInterface(step[advancedOperationField]) == stackKitStepChangeSetApply && boolFromInterface(step["success"]) {
+			return true
+		}
+	}
+	return false
+}
+
+// WizardExtendProvedNotApplied reports positive proof that an Advanced
+// add-use-cases job failed before dispatching advanced_change_set_apply.
+// Any absent, reclaimed, or ambiguous result (timeout, connection loss, cancel
+// mid-apply, apply failure, lease reclaim, or receipt-only failure) fails
+// closed and returns false.
+func WizardExtendProvedNotApplied(result map[string]any) bool {
+	if result == nil || AdvancedChangeSetApplied(result) {
+		return false
+	}
+	if result["job_execution_reclaim"] != nil || result["job_restart"] != nil {
+		return false
+	}
+	return boolFromInterface(result[WizardExtendApplyNotDispatchedKey])
+}
+
+// IsWizardExtendRunRolledBack reports whether runID was already fenced and
+// rolled back on this stack config.
+func IsWizardExtendRunRolledBack(config map[string]any, runID string) bool {
+	runID = strings.TrimSpace(runID)
+	if config == nil || runID == "" || config[WizardExtendRolledBackRunsConfigKey] == nil {
+		return false
+	}
+	for _, id := range stringListFromInterface(config[WizardExtendRolledBackRunsConfigKey]) {
+		if strings.TrimSpace(id) == runID {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordWizardExtendRunRolledBack appends runID to the stack config's bounded
+// rolled-back-runs fence.
+func RecordWizardExtendRunRolledBack(config map[string]any, runID string) {
+	runID = strings.TrimSpace(runID)
+	if config == nil || runID == "" {
+		return
+	}
+	existing := stringListFromInterface(config[WizardExtendRolledBackRunsConfigKey])
+	kept := make([]string, 0, len(existing)+1)
+	for _, id := range existing {
+		id = strings.TrimSpace(id)
+		if id == "" || id == runID {
+			continue
+		}
+		kept = append(kept, id)
+	}
+	kept = append(kept, runID)
+	if len(kept) > maxWizardExtendRolledBackRuns {
+		kept = kept[len(kept)-maxWizardExtendRolledBackRuns:]
+	}
+	config[WizardExtendRolledBackRunsConfigKey] = kept
+}
 
 // WizardExtendBinding joins the existing wizard ledger to an exact node-local
 // Advanced change set. It contains no browser key or credential.

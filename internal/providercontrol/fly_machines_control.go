@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 )
 
 const (
@@ -51,12 +53,6 @@ type FlyMachinesStatus struct {
 }
 
 type FlyMachinesIdentity = ManagedAppIdentity
-
-type FlyMachinesApplication struct {
-	Image        string `json:"image"`
-	MemoryMB     int    `json:"memory_mb"`
-	InternalPort int    `json:"internal_port"`
-}
 
 // FlyMachinesTenantBinding binds exactly one tenant to its own dedicated,
 // privately routed Fly app, isolated Fly network, and app-scoped API token.
@@ -145,7 +141,6 @@ type FlyMachinesConfig struct {
 	Region        string
 	Tenants       map[string]FlyMachinesTenantBinding
 	APIBase       string
-	Apps          map[string]FlyMachinesApplication
 	R2            FlyMachineR2Store
 	Admit         FlyMachinesAdmission
 	MaxConcurrent int
@@ -155,7 +150,7 @@ type FlyMachinesControl struct {
 	custody FlyMachinesCustody
 	tenants map[string]FlyMachinesTenantBinding
 	apiBase string
-	apps    map[string]FlyMachinesApplication
+	apps    map[string]stackkitrelease.ManagedApplication
 	r2      FlyMachineR2Store
 	admit   FlyMachinesAdmission
 }
@@ -164,34 +159,9 @@ func NewFlyMachinesControl(cfg FlyMachinesConfig) (*FlyMachinesControl, error) {
 	if cfg.Region != FlyMachinesRegion {
 		return nil, &FlyMachinesReadinessError{Code: "fly_region_refused"}
 	}
-	if len(cfg.Tenants) == 0 {
-		return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-	}
-	tenants := make(map[string]FlyMachinesTenantBinding, len(cfg.Tenants))
-	seenApps := make(map[string]struct{}, len(cfg.Tenants))
-	seenNetworks := make(map[string]struct{}, len(cfg.Tenants))
-	seenTokens := make(map[string]struct{}, len(cfg.Tenants))
-	for tenantID, binding := range cfg.Tenants {
-		if tenantID == "" || strings.TrimSpace(tenantID) != tenantID || len(tenantID) > 256 || strings.ContainsAny(tenantID, "\x00\r\n") {
-			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-		}
-		if !flyMachinePathID(binding.App) || !flyMachinePathID(binding.Network) || binding.Network == "default" ||
-			strings.TrimSpace(binding.Token) == "" || strings.ContainsAny(binding.Token, "\r\n") {
-			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-		}
-		if _, dup := seenApps[binding.App]; dup {
-			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-		}
-		if _, dup := seenNetworks[binding.Network]; dup {
-			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-		}
-		if _, dup := seenTokens[binding.Token]; dup {
-			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
-		}
-		seenApps[binding.App] = struct{}{}
-		seenNetworks[binding.Network] = struct{}{}
-		seenTokens[binding.Token] = struct{}{}
-		tenants[tenantID] = binding
+	tenants, err := flyMachinesTenants(cfg.Tenants)
+	if err != nil {
+		return nil, err
 	}
 	custody := cfg.Custody
 	if custody == nil {
@@ -204,15 +174,12 @@ func NewFlyMachinesControl(cfg FlyMachinesConfig) (*FlyMachinesControl, error) {
 		}
 		custody = newFlyMachinesPostgresCustody(cfg.Database, maxWorkers)
 	}
-	if cfg.Admit == nil || len(cfg.Apps) == 0 {
+	if cfg.Admit == nil {
 		return nil, &FlyMachinesReadinessError{Code: "fly_configuration_invalid"}
 	}
-	catalog := make(map[string]FlyMachinesApplication, len(cfg.Apps))
-	for id, app := range cfg.Apps {
-		if !flyCuratedAppAllowed(id) || !ionosPinnedImage.MatchString(app.Image) || !flyMachineMemoryAllowed(app.MemoryMB) || app.InternalPort < 1 || app.InternalPort > 65535 {
-			return nil, &FlyMachinesReadinessError{Code: "fly_catalog_invalid"}
-		}
-		catalog[id] = app
+	catalog, err := flyMachinesCatalog()
+	if err != nil {
+		return nil, err
 	}
 	apiBase := strings.TrimRight(strings.TrimSpace(cfg.APIBase), "/")
 	if apiBase == "" {
@@ -226,6 +193,57 @@ func NewFlyMachinesControl(cfg FlyMachinesConfig) (*FlyMachinesControl, error) {
 		r2:      cfg.R2,
 		admit:   cfg.Admit,
 	}, nil
+}
+
+// flyMachinesTenants copies the tenant bindings and refuses any app, network or
+// token two tenants would share.
+func flyMachinesTenants(bindings map[string]FlyMachinesTenantBinding) (map[string]FlyMachinesTenantBinding, error) {
+	if len(bindings) == 0 {
+		return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
+	}
+	tenants := make(map[string]FlyMachinesTenantBinding, len(bindings))
+	seenApps := make(map[string]struct{}, len(bindings))
+	seenNetworks := make(map[string]struct{}, len(bindings))
+	seenTokens := make(map[string]struct{}, len(bindings))
+	for tenantID, binding := range bindings {
+		_, appShared := seenApps[binding.App]
+		_, networkShared := seenNetworks[binding.Network]
+		_, tokenShared := seenTokens[binding.Token]
+		if !flyTenantIDValid(tenantID) || !flyTenantBindingValid(binding) || appShared || networkShared || tokenShared {
+			return nil, &FlyMachinesReadinessError{Code: "fly_tenant_isolation_invalid"}
+		}
+		seenApps[binding.App] = struct{}{}
+		seenNetworks[binding.Network] = struct{}{}
+		seenTokens[binding.Token] = struct{}{}
+		tenants[tenantID] = binding
+	}
+	return tenants, nil
+}
+
+func flyTenantIDValid(tenantID string) bool {
+	return tenantID != "" && strings.TrimSpace(tenantID) == tenantID && len(tenantID) <= 256 && !strings.ContainsAny(tenantID, "\x00\r\n")
+}
+
+func flyTenantBindingValid(binding FlyMachinesTenantBinding) bool {
+	return flyMachinePathID(binding.App) && flyMachinePathID(binding.Network) && binding.Network != "default" &&
+		strings.TrimSpace(binding.Token) != "" && !strings.ContainsAny(binding.Token, "\r\n")
+}
+
+// flyMachinesCatalog admits only released applications without a persistent
+// volume: a Fly Machine here has no volume, so an application that keeps its
+// data on one would lose it on the first stop. The catalog may be empty; an
+// existing generation stays removable.
+func flyMachinesCatalog() (map[string]stackkitrelease.ManagedApplication, error) {
+	catalog, err := stackkitrelease.OperableManagedApplications()
+	if err != nil {
+		return nil, &FlyMachinesReadinessError{Code: "fly_catalog_invalid"}
+	}
+	for id, app := range catalog {
+		if app.StorageClass != stackkitrelease.ManagedStorageObject || !flyMachineMemoryAllowed(app.MemoryMB) {
+			delete(catalog, id)
+		}
+	}
+	return catalog, nil
 }
 
 func (c *FlyMachinesControl) backupReady() bool {
@@ -246,416 +264,6 @@ func (c *FlyMachinesControl) Status() FlyMachinesStatus {
 		IsolationMode:    "dedicated-app-per-tenant",
 		BackupConfigured: c.backupReady(),
 	}
-}
-
-func (c *FlyMachinesControl) Execute(ctx context.Context, identity FlyMachinesIdentity, request FlyMachinesRequest) (FlyMachineCommandResult, error) {
-	return c.execute(ctx, identity, request, c.admit)
-}
-
-func (c *FlyMachinesControl) execute(ctx context.Context, identity FlyMachinesIdentity, request FlyMachinesRequest, admit FlyMachinesAdmission) (FlyMachineCommandResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, FlyMachinesSynchronousBudget)
-	defer cancel()
-	if identity.TenantID == "" || strings.TrimSpace(identity.TenantID) != identity.TenantID || len(identity.TenantID) > 256 || strings.ContainsAny(identity.TenantID, "\x00\r\n") ||
-		identity.SubjectID == "" || strings.TrimSpace(identity.SubjectID) != identity.SubjectID ||
-		!flyIdentifierValid(request.CommandID) || !flyIdentifierValid(request.GenerationID) {
-		return FlyMachineCommandResult{}, managedAppRefuse("identity_refused", "use an authenticated identity, command, generation and allocated slot")
-	}
-	binding, ok := c.tenants[identity.TenantID]
-	if !ok {
-		return FlyMachineCommandResult{}, managedAppRefuse("tenant_isolation_unavailable", "provision a dedicated tenant-isolated Fly app and network before dispatching Fly Machine workloads")
-	}
-	// A removal works from the persisted generation: an app that left the catalog
-	// must stay removable.
-	app, ok := c.apps[request.AppID]
-	if !ok && request.Action != FlyMachineActionDecommission {
-		return FlyMachineCommandResult{}, managedAppRefuse("catalog_refused", "select a curated lightweight application")
-	}
-	switch request.Action {
-	case FlyMachineActionProvision, FlyMachineActionStart, FlyMachineActionStop, FlyMachineActionWake,
-		FlyMachineActionObserve, FlyMachineActionBackup, FlyMachineActionRestore, FlyMachineActionDecommission:
-	default:
-		return FlyMachineCommandResult{}, managedAppRefuse("action_refused", "use an implemented workload action")
-	}
-	if request.Action == FlyMachineActionProvision && request.MachineID != "" {
-		return FlyMachineCommandResult{}, managedAppRefuse("handle_refused", "do not supply a machine ID for provision; the custody ledger records it")
-	}
-	if request.MachineID != "" && !flyMachinePathID(request.MachineID) {
-		return FlyMachineCommandResult{}, managedAppRefuse("handle_mismatch", "supply a valid Fly Machine handle or omit it to use the custody ledger")
-	}
-	if (request.Action == FlyMachineActionRestore) != (request.Backup != nil) {
-		return FlyMachineCommandResult{}, managedAppRefuse("backup_refused", "attach a backup artifact only for restore")
-	}
-	if request.Backup != nil && !request.Backup.valid() {
-		return FlyMachineCommandResult{}, managedAppRefuse("backup_refused", "supply a valid R2 backup artifact reference and SHA-256 digest")
-	}
-	if (request.Action == FlyMachineActionBackup || request.Action == FlyMachineActionRestore) && !c.backupReady() {
-		return FlyMachineCommandResult{}, managedAppRefuse("backup_unavailable", "configure EU R2 custody and a workload data-plane transport before running Fly Machine backup or restore")
-	}
-	spec := FlyMachineSpec{
-		Region:         FlyMachinesRegion,
-		IsolationClass: FlyMachinesIsolation,
-		MemoryMB:       app.MemoryMB,
-		Image:          app.Image,
-		InternalPort:   app.InternalPort,
-	}
-	custodyHash := flyMachineCustodyHash(identity.TenantID, identity.SubjectID, request.GenerationID, request.AppID, binding.App, binding.Network)
-	digest, err := flyMachineRequestDigest(identity, request, binding.App, spec)
-	if err != nil {
-		return FlyMachineCommandResult{}, err
-	}
-	// Authorize before acquiring a per-generation database connection and lock.
-	budget, err := admit(ctx, identity, request)
-	if err != nil {
-		return FlyMachineCommandResult{}, err
-	}
-	var result FlyMachineCommandResult
-	err = c.custody.WithGeneration(ctx, identity.TenantID, request.GenerationID, func(ctx context.Context, store FlyMachinesLockedCustody) error {
-		outcome, err := store.Claim(ctx, FlyMachineClaimRequest{
-			Identity:      identity,
-			Request:       request,
-			FlyApp:        binding.App,
-			CustodyHash:   custodyHash,
-			Spec:          spec,
-			RequestDigest: digest,
-			Budget:        budget,
-		})
-		if err != nil {
-			return err
-		}
-		if outcome.Cached != nil {
-			result = *outcome.Cached
-			return nil
-		}
-		gen := outcome.Generation
-		if gen.Released {
-			// Idempotent replay of decommission or observe against an already released
-			// generation uses the durably persisted deterministic absence evidence.
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    gen.MachineID,
-				State:        "absent",
-				EvidenceRef:  gen.AbsenceEvidenceRef,
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		}
-		owner := FlyMachineOwner{
-			TenantID:    gen.TenantID,
-			WorkloadID:  gen.GenerationID,
-			SlotRef:     gen.AppID,
-			CustodyHash: gen.CustodyHash,
-		}
-		adapter, err := newFlyMachinesAdapter(gen.FlyApp, binding.Token, owner, c.r2, c.apiBase)
-		if err != nil {
-			refusal := &ManagedAppRefusal{Code: "ownership_refused", Repair: "repair the generation custody binding before dispatch"}
-			if rejectErr := rejectDetached(ctx, store, identity, request, digest, refusal); rejectErr != nil {
-				return rejectErr
-			}
-			return refusal
-		}
-		handle := FlyMachineHandle{App: gen.FlyApp, MachineID: gen.MachineID, Owner: owner}
-
-		// Reconcile unconfirmed provisions (machine_id == "") via Fly's metadata-
-		// filtered machine list before observe/stop/decommission so lost create
-		// responses never orphan a running Fly machine or leak a Managed App slot.
-		if request.Action != FlyMachineActionProvision && handle.MachineID == "" {
-			discovered, found, findErr := adapter.FindOwned(ctx)
-			if findErr != nil {
-				return findErr
-			}
-			if !found {
-				if request.Action == FlyMachineActionDecommission {
-					if gen.ProvisionInFlight {
-						// Do not release a slot while the initial provision command's
-						// claim window is still open; Fly may still be creating the machine.
-						refusal := &ManagedAppRefusal{
-							Code:   "absence_pending",
-							Repair: "wait until the in-flight provision claim window expires and retry decommission with a new command ID",
-						}
-						if rejectErr := rejectDetached(ctx, store, identity, request, digest, refusal); rejectErr != nil {
-							return errors.Join(refusal, rejectErr)
-						}
-						return refusal
-					}
-					if err := c.purgeR2(ctx, gen.TenantID, gen.GenerationID); err != nil {
-						return err
-					}
-					evidenceRef := flyAbsenceNeverCreatedRef(gen.FlyApp, gen.GenerationID)
-					if err := markReleasedDetached(ctx, store, gen.TenantID, gen.GenerationID, evidenceRef); err != nil {
-						return err
-					}
-					result = FlyMachineCommandResult{
-						App:          gen.FlyApp,
-						Region:       FlyMachinesRegion,
-						GenerationID: gen.GenerationID,
-						AppID:        gen.AppID,
-						State:        "absent",
-						EvidenceRef:  evidenceRef,
-					}
-					return completeDetached(ctx, store, identity, request, digest, result)
-				}
-				result = FlyMachineCommandResult{
-					App:          gen.FlyApp,
-					Region:       FlyMachinesRegion,
-					GenerationID: gen.GenerationID,
-					AppID:        gen.AppID,
-					State:        "not_found",
-				}
-				return completeDetached(ctx, store, identity, request, digest, result)
-			}
-			if err := recordMachineIDDetached(ctx, store, gen.TenantID, gen.GenerationID, discovered.ID); err != nil {
-				return err
-			}
-			handle.MachineID = discovered.ID
-			if flyMachineAbsent(discovered) {
-				if request.Action == FlyMachineActionDecommission {
-					if err := c.purgeR2(ctx, gen.TenantID, gen.GenerationID); err != nil {
-						return err
-					}
-					evidenceRef := flyAbsenceEvidenceRef(gen.FlyApp, discovered.ID, gen.GenerationID)
-					if err := markReleasedDetached(ctx, store, gen.TenantID, gen.GenerationID, evidenceRef); err != nil {
-						return err
-					}
-					result = FlyMachineCommandResult{
-						App:          gen.FlyApp,
-						Region:       FlyMachinesRegion,
-						GenerationID: gen.GenerationID,
-						AppID:        gen.AppID,
-						MachineID:    discovered.ID,
-						State:        "absent",
-						EvidenceRef:  evidenceRef,
-					}
-					return completeDetached(ctx, store, identity, request, digest, result)
-				}
-				result = FlyMachineCommandResult{
-					App:          gen.FlyApp,
-					Region:       FlyMachinesRegion,
-					GenerationID: gen.GenerationID,
-					AppID:        gen.AppID,
-					MachineID:    discovered.ID,
-					State:        "destroyed",
-				}
-				return completeDetached(ctx, store, identity, request, digest, result)
-			}
-		}
-
-		switch request.Action {
-		case FlyMachineActionProvision:
-			// Read the tenant's Fly app back from Fly's API before creating any
-			// machine to prove the app runs on its dedicated non-default network.
-			if netErr := adapter.VerifyAppNetwork(ctx, binding.Network); netErr != nil {
-				if errors.Is(netErr, ErrFlyMachineIsolation) {
-					evidenceRef := flyNetworkRefusedEvidenceRef(gen.FlyApp, gen.GenerationID)
-					refusal := &ManagedAppRefusal{
-						Code:   "tenant_isolation_unavailable",
-						Repair: "verify that the tenant Fly app is bound to its dedicated non-default Fly network",
-					}
-					if err := rejectAndReleaseDetached(ctx, store, identity, request, digest, evidenceRef, refusal); err != nil {
-						return errors.Join(netErr, err)
-					}
-					return refusal
-				}
-				return netErr
-			}
-			created, provErr := adapter.Provision(ctx, gen.Spec)
-			if created.MachineID != "" {
-				// Persist the created Fly machine ID on a detached bounded context so
-				// request cancellation never orphans a running Fly machine.
-				if recErr := recordMachineIDDetached(ctx, store, gen.TenantID, gen.GenerationID, created.MachineID); recErr != nil {
-					if provErr != nil {
-						return errors.Join(provErr, recErr)
-					}
-					return recErr
-				}
-				if provErr != nil {
-					// Best-effort immediate stop so a drifted or non-fra machine is not
-					// left running while awaiting operator/tenant cleanup.
-					stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-					_ = adapter.Stop(stopCtx, created)
-					stopCancel()
-					return provErr
-				}
-			}
-			if provErr != nil {
-				// Definitive 4xx refusal from Fly (excluding 408 timeout / 409 conflict):
-				// verify via one FindOwned readback that no machine with this deterministic
-				// name exists before tombstoning the generation and releasing the slot.
-				if isDefinitiveFlyCreateRefusal(provErr) {
-					discovered, found, findErr := adapter.FindOwned(ctx)
-					if findErr != nil {
-						return provErr
-					}
-					if found {
-						if recErr := recordMachineIDDetached(ctx, store, gen.TenantID, gen.GenerationID, discovered.ID); recErr != nil {
-							return errors.Join(provErr, recErr)
-						}
-						stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-						_ = adapter.Stop(stopCtx, FlyMachineHandle{App: gen.FlyApp, MachineID: discovered.ID, Owner: owner})
-						stopCancel()
-						return provErr
-					}
-					evidenceRef := flyCreateRefusedEvidenceRef(gen.FlyApp, gen.GenerationID)
-					refusal := &ManagedAppRefusal{
-						Code:   "provider_provision_refused",
-						Repair: "resolve the Fly.io placement or credential refusal and retry with a new generation ID",
-					}
-					if err := rejectAndReleaseDetached(ctx, store, identity, request, digest, evidenceRef, refusal); err != nil {
-						return errors.Join(provErr, err)
-					}
-					return refusal
-				}
-				return provErr
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    created.MachineID,
-				State:        "started",
-				EvidenceRef:  flyProvisionEvidenceRef(gen.FlyApp, created.MachineID, gen.GenerationID),
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionStart:
-			if err := adapter.Start(ctx, handle); err != nil {
-				return err
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        "started",
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionStop:
-			if err := adapter.Stop(ctx, handle); err != nil {
-				return err
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        "stopped",
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionWake:
-			if err := adapter.Wake(ctx, handle); err != nil {
-				return err
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        "started",
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionObserve:
-			obs, err := adapter.Observe(ctx, handle)
-			if errors.Is(err, ErrFlyMachineNotFound) {
-				// Never release a Managed App slot on Observe 404 (a renamed/missing app
-				// must not release slots). Explicit Decommission owns slot release.
-				result = FlyMachineCommandResult{
-					App:          gen.FlyApp,
-					Region:       FlyMachinesRegion,
-					GenerationID: gen.GenerationID,
-					AppID:        gen.AppID,
-					MachineID:    handle.MachineID,
-					State:        "not_found",
-				}
-				return completeDetached(ctx, store, identity, request, digest, result)
-			}
-			if err != nil {
-				return err
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        obs.State,
-				Health:       obs.Health,
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionBackup:
-			manifest, err := adapter.Backup(ctx, handle)
-			if err != nil {
-				return err
-			}
-			artifact := manifest.Artifact
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        "backed_up",
-				Backup:       &artifact,
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionRestore:
-			manifest := FlyBackupManifest{Source: handle, Artifact: *request.Backup}
-			if err := adapter.Restore(ctx, handle, manifest); err != nil {
-				return err
-			}
-			artifact := *request.Backup
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    handle.MachineID,
-				State:        "restored",
-				Backup:       &artifact,
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		case FlyMachineActionDecommission:
-			absence, err := adapter.Decommission(ctx, handle)
-			if err != nil {
-				if errors.Is(err, ErrFlyMachineAbsencePending) {
-					refusal := &ManagedAppRefusal{
-						Code:   "absence_pending",
-						Repair: "retry decommission with a new command ID until Fly confirms the exact machine is destroyed",
-					}
-					if rejectErr := rejectDetached(ctx, store, identity, request, digest, refusal); rejectErr != nil {
-						return errors.Join(refusal, rejectErr)
-					}
-					return refusal
-				}
-				return err
-			}
-			if err := c.purgeR2(ctx, gen.TenantID, gen.GenerationID); err != nil {
-				return err
-			}
-			evidenceRef := flyAbsenceEvidenceRef(gen.FlyApp, absence.Handle.MachineID, gen.GenerationID)
-			if err := markReleasedDetached(ctx, store, gen.TenantID, gen.GenerationID, evidenceRef); err != nil {
-				return err
-			}
-			result = FlyMachineCommandResult{
-				App:          gen.FlyApp,
-				Region:       FlyMachinesRegion,
-				GenerationID: gen.GenerationID,
-				AppID:        gen.AppID,
-				MachineID:    absence.Handle.MachineID,
-				State:        "absent",
-				EvidenceRef:  evidenceRef,
-			}
-			return completeDetached(ctx, store, identity, request, digest, result)
-		}
-		return managedAppRefuse("action_refused", "use an implemented workload action")
-	})
-	if err != nil {
-		return FlyMachineCommandResult{}, err
-	}
-	return result, nil
 }
 
 func (c *FlyMachinesControl) purgeR2(ctx context.Context, tenantID, generationID string) error {
@@ -709,10 +317,6 @@ func isDefinitiveFlyCreateRefusal(err error) bool {
 
 func flyIdentifierValid(value string) bool {
 	return ionosPoolIdentifier.MatchString(value) && !strings.Contains(value, "..")
-}
-
-func flyCuratedAppAllowed(id string) bool {
-	return id == "vaultwarden" || id == "cloudreve-r2"
 }
 
 func flyMachineCustodyHash(tenantID, subjectID, generationID, appID, flyApp, flyNetwork string) string {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/core"
 )
 
@@ -93,6 +94,11 @@ func (r *PreCheckRunner) checkDockerVersion(ctx context.Context, check core.PreC
 	}
 
 	// Run docker version command
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		result.Status = PreCheckStatusFailed
+		result.Error = fmt.Sprintf("docker not available: %v", err)
+		return result
+	}
 	cmd := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Version}}")
 	output, err := cmd.Output()
 	if err != nil {

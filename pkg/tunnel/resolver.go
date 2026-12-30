@@ -513,21 +513,35 @@ func getTailscaleIP() string {
 // GenerateInstallCommand generates a worker installation command with the resolved URL.
 // This command is guaranteed to work on the target worker machine.
 func (r *RegistryURLResolver) GenerateInstallCommand(ctx context.Context, token string) (string, error) {
+	return r.GenerateInstallCommandWithPins(ctx, token, "")
+}
+
+// GenerateInstallCommandWithPins generates a worker installation command that
+// pins HOMELAB_BINARY_SHA256 when binaryPins is non-empty, so install.sh
+// refuses any other Guard bytes before execution.
+func (r *RegistryURLResolver) GenerateInstallCommandWithPins(ctx context.Context, token, binaryPins string) (string, error) {
 	if err := validateInstallToken(token); err != nil {
+		return "", err
+	}
+	if err := validateBinaryPins(binaryPins); err != nil {
 		return "", err
 	}
 	url, err := r.GetRegistryURL(ctx)
 	if err != nil {
 		return "", fmt.Errorf("cannot generate install command: %w", err)
 	}
+	pinEnv := ""
+	if binaryPins != "" {
+		pinEnv = " HOMELAB_BINARY_SHA256=" + shQuote(binaryPins)
+	}
 
 	// A LAN bridge presents a self-signed certificate: curl and the installer
 	// trust it only by the pin carried in this command, which the user pastes.
 	if pin := r.LocalBridgePin(url); pin != "" {
-		return fmt.Sprintf(`curl -fsSL --insecure --pinnedpubkey %s %s | KOMBI_SERVER=%s KOMBI_TOKEN=%s KOMBI_PRIVATE_LAN_PIN=%s bash`,
-			shQuote(pin), shQuote(url+"/install.sh"), shQuote(url), shQuote(token), shQuote(pin)), nil
+		return fmt.Sprintf(`curl -fsSL --insecure --pinnedpubkey %s %s | KOMBI_SERVER=%s KOMBI_TOKEN=%s KOMBI_PRIVATE_LAN_PIN=%s%s bash`,
+			shQuote(pin), shQuote(url+"/install.sh"), shQuote(url), shQuote(token), shQuote(pin), pinEnv), nil
 	}
-	return fmt.Sprintf(`curl -fsSL %s | KOMBI_SERVER=%s KOMBI_TOKEN=%s bash`, shQuote(url+"/install.sh"), shQuote(url), shQuote(token)), nil
+	return fmt.Sprintf(`curl -fsSL %s | KOMBI_SERVER=%s KOMBI_TOKEN=%s%s bash`, shQuote(url+"/install.sh"), shQuote(url), shQuote(token), pinEnv), nil
 }
 
 // LocalBridge returns the enabled private-LAN bridge and the pin of its
@@ -584,6 +598,18 @@ func (r *RegistryURLResolver) GenerateInstallCommandPS(ctx context.Context, toke
 
 // ErrLANBridgeLinuxOnly means the LAN bridge enrolls only Linux servers.
 var ErrLANBridgeLinuxOnly = errors.New("the private LAN bridge enrolls Linux servers only")
+
+var binaryPinsPattern = regexp.MustCompile(`^[a-z0-9]+=[0-9a-f]{64}(,[a-z0-9]+=[0-9a-f]{64})*$`)
+
+func validateBinaryPins(pins string) error {
+	if pins == "" {
+		return nil
+	}
+	if !binaryPinsPattern.MatchString(pins) {
+		return fmt.Errorf("binary pins must be arch=sha256 entries")
+	}
+	return nil
+}
 
 func validateInstallToken(token string) error {
 	if token == "" {

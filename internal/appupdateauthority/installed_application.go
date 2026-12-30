@@ -81,9 +81,8 @@ func (store PostgresStore) readEvidence(ctx context.Context, tx *sql.Tx, inst In
 	// actual running manifest qualifies as the receipt's old platform digest.
 	image := d.Image + "@" + d.PlatformDigest
 	version, _, _ := appcatalog.CurrentVersion(image, d.Version)
-	snapshot := store.feed.Snapshot()
-	application, ok := snapshot.Application(image)
-	if !ok || application.Module != d.Module || version != strings.TrimPrefix(d.Version, "v") {
+	snapshot, ok := store.feed.Snapshot().ForRuntime(image, d.Module)
+	if !ok || version != strings.TrimPrefix(d.Version, "v") {
 		return zero, ErrNotAuthorized
 	}
 	// The provider requires the stack's imported advanced trust binding,

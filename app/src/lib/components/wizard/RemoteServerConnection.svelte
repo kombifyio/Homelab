@@ -16,7 +16,9 @@
   import { remoteServerLogin } from "#lib/wizard/remote-credential.js";
   import { useWizardField } from "#lib/wizard/validation-context.js";
   import HomelabReachHelp from "#lib/components/HomelabReachHelp.svelte";
+  import WizardFieldError from "./WizardFieldError.svelte";
   const hostField = useWizardField("server-host");
+  const walletField = useWizardField("server-wallet");
   let {
     config = $bindable(),
     reviewMode = false,
@@ -102,6 +104,7 @@
   <header>
     <h4>{tr("wizard.server.remote.connectionDetails")}</h4>
     <p>{tr("wizard.server.remote.connectionHint")}</p>
+    <p data-testid="remote-host-changes">{tr("connect.hostChanges")}</p>
   </header>
 
   <div class="connection-fields">
@@ -180,6 +183,7 @@
       <div class="wallet-access" data-testid="remote-wallet-access">
         <WalletServerAccessPicker
           id="remote-server-wallet-item"
+          errorId={walletField.describedBy()}
           value={remote.sshWalletItemId ?? ""}
           onchange={(itemId) => (remote.sshWalletItemId = itemId)}
           disabled={reviewMode}
@@ -191,6 +195,7 @@
             port: remote.sshPort,
           }}
         />
+        <WizardFieldError field={walletField} />
         <small>{tr("kwallet.wizard.hint")}</small>
       </div>
     {:else if remoteUsesPasswordAuth}

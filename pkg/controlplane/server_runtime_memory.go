@@ -246,7 +246,24 @@ func (s *MemoryStore) RecordServerInventory(_ context.Context, snapshot ServerIn
 	return &copy, nil
 }
 
-var _ ServerRuntimeStore = (*MemoryStore)(nil)
+// GetServerInventory implements ServerInventoryReader.
+func (s *MemoryStore) GetServerInventory(_ context.Context, tenantID, serverID string, revision int64) (*ServerInventorySnapshot, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if server, ok := s.servers[serverID]; !ok || server.TenantID != tenantID {
+		return nil, ErrNotFound
+	}
+	snapshot, ok := s.guardInventorySnapshotAtRevisionLocked(serverID, revision)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return snapshot, nil
+}
+
+var (
+	_ ServerRuntimeStore    = (*MemoryStore)(nil)
+	_ ServerInventoryReader = (*MemoryStore)(nil)
+)
 
 // ReleaseStackServerBinding mirrors the Postgres release: a server of this
 // tenant and owner bound to stackID becomes bare again, together with the

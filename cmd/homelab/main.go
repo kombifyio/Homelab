@@ -21,7 +21,7 @@ import (
 
 // defaultProductVersion is the product version of an unversioned development
 // build (go run, mise build, test binaries). It is never a release identity:
-// the canonical product version is .kombify/VERSION, and every build that ships
+// the canonical product version is the release tag, and every build that ships
 // (Dockerfile, Guard release, Windows packager, public self-host publication)
 // injects it with -X main.version. Nothing stamps this constant at release time.
 const defaultProductVersion = "0.0.0-dev"

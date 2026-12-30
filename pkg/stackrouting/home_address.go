@@ -187,7 +187,7 @@ func planDomainForHome(stack *controlplane.Stack, desired *DesiredState, domain 
 	if desired != nil {
 		accepted := rolloutAlreadyAccepted(desired)
 		desiredPrimary := normalizeDomainName(desired.Domain)
-		primaryLocked := accepted || len(desired.AdditionalDomains) > 0
+		primaryLocked := accepted || len(desired.AdditionalDomains) > 0 || len(desired.RemovedAdditionalDomains) > 0
 		if desiredPrimary == domain && (primaryLocked || status != "running") {
 			return domainPlan{kind: domainPlanPrimary, primaryDomain: domain}
 		}

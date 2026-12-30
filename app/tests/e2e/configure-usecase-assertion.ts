@@ -113,6 +113,12 @@ export async function assertConfigureInstalledWorkload(options: {
         ).toBe(false);
       }
       await input.fill(String(value));
+      if (field!.default !== undefined && !Object.is(field!.default, value)) {
+        // The way back to the default leaves the keyboard in the field.
+        await page.getByTestId(`configure-setting-${key}-reset`).click();
+        await expect(input).toBeFocused();
+        await input.fill(String(value));
+      }
     }
   }
   for (const [key, value] of Object.entries(changes.secret_refs ?? {})) {

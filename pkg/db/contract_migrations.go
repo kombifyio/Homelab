@@ -114,6 +114,46 @@ func (db *DB) ApplyContractMigrations(ctx context.Context, liveEmbeddedMin int) 
 	return result, nil
 }
 
+// ClearLocalObservedAccess applies only the Home Assistant access cleanup
+// during native operator preparation, before the local serving login starts.
+// Hosted revisions share a database and must use ApplyContractMigrations
+// with the minimum version reported across all live revisions.
+func (db *DB) ClearLocalObservedAccess(ctx context.Context, pin ExpectedDatabaseIdentity) error {
+	const version = "270_home_assistant_observed_access.sql"
+	if pin.SystemIdentifier == "" {
+		return errors.New("native access cleanup requires a physical database identity")
+	}
+	steps, err := ContractMigrations()
+	if err != nil {
+		return err
+	}
+	for _, step := range steps {
+		if step.Version != version {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(ctx, migrationExecutionLimit)
+		defer cancel()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := verifyMigrationIdentity(ctx, conn, pin); err != nil {
+			return err
+		}
+		applied, err := appliedMigrationVersions(ctx, conn)
+		if err != nil {
+			return err
+		}
+		if _, ok := applied["270_home_assistant_observed_access.additive.sql"]; !ok {
+			return errors.New("native access cleanup requires migrated Home Assistant storage")
+		}
+		_, err = applyContractStep(ctx, conn, step, step.Number)
+		return err
+	}
+	return errors.New("missing native Home Assistant access cleanup")
+}
+
 type contractOutcome int
 
 const (

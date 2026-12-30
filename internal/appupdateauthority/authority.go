@@ -82,7 +82,7 @@ func releaseHeld(ctx context.Context, tx *sql.Tx, plan Reservation) (bool, error
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT app_update_release_held($1,$2,$3,$4,$5,$6) OR EXISTS (
   SELECT 1 FROM app_update_policy_claims c WHERE c.tenant_id=$1 AND c.server_id=$2 AND c.workload_ref=$3
-   AND c.target_index_digest=$5 AND `+dataNotSaved+`)`,
+   AND c.target_index_digest=$5 AND ((`+dataNotSaved+`) OR (`+controlplane.UnboundModuleRollback+`)))`,
 		plan.TenantID, plan.ServerID, plan.WorkloadRef, plan.module, plan.IndexDigest, plan.Version).Scan(&held)
 	return held, err
 }

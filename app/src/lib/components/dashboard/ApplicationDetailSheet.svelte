@@ -380,11 +380,10 @@
   );
   const logState = $derived(logComponent ? tracker.logs[logComponent.id] : undefined);
   const logJob = $derived(logComponent ? tracker.jobs[logComponent.id] : undefined);
-  let logError = $state<string | null>(null);
 
   async function fetchLogs() {
     if (!logComponent) return;
-    logError = (await tracker.run(logComponent, "logs")) ?? null;
+    await tracker.run(logComponent, "logs");
   }
   $effect(() => {
     const component = logComponent;
@@ -536,6 +535,11 @@
         </div>
       {/if}
 
+      {#if service?.catalog?.summary}
+        <p class="break-words text-sm text-foreground" data-testid="app-sheet-summary">
+          {service.catalog.summary}
+        </p>
+      {/if}
       {#if service}
         <dl class="divide-y divide-border/60" data-testid="app-sheet-facts">
           {@render fact(tr("ui.serviceSheet.fact.status"), stateLabel(service.observed_state))}
@@ -695,7 +699,9 @@
     <div class="flex flex-col gap-3" data-testid="app-sheet-activity">
       {#if job}
         <div
-          class="border-b border-border/60 pb-3 text-sm"
+          class={actionState(job) === "pending_verification"
+            ? "rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm"
+            : "border-b border-border/60 pb-3 text-sm"}
           role={actionFailed(job) ? "alert" : "status"}
         >
           <p class="font-medium text-foreground">
@@ -755,7 +761,7 @@
           <Button
             variant="secondary"
             size="sm"
-            disabled={isActionActive(logJob)}
+            disabled={logState?.loading || isActionActive(logJob)}
             onclick={() => void fetchLogs()}
           >
             {logState ? tr("ui.services.refreshLogs") : tr("ui.services.fetchLogs")}
@@ -764,11 +770,10 @@
             <span class="text-xs text-muted-foreground">{tr("ui.appSheet.stateWorking")}</span>
           {/if}
         </div>
-        {#if logError}<ErrorCallout class="p-2 text-xs" message={logError} />{/if}
         {#if logState?.error}<ErrorCallout class="p-2 text-xs" message={logState.error} />{/if}
         {#if logState && logState.entries.length > 0}
           <ol class="max-h-72 space-y-1 overflow-auto font-mono text-[11px]">
-            {#each logState.entries as entry (`${entry.timestamp}-${entry.message}`)}
+            {#each logState.entries as entry, index (index)}
               <li class="border-b border-border/40 py-1">
                 <time class="text-muted-foreground" datetime={entry.timestamp}>{entry.timestamp}</time>
                 <pre class="whitespace-pre-wrap break-words text-foreground">{entry.message}</pre>
@@ -779,12 +784,12 @@
             <Button
               variant="secondary"
               size="sm"
-              disabled={isActionActive(logJob)}
+              disabled={logState?.loading || isActionActive(logJob)}
               onclick={() => tracker.loadMoreLogs(logComponent)}
               >{tr("ui.services.loadOlderLogs")}</Button
             >
           {/if}
-        {:else if logState && !logState.loading}
+        {:else if logState && !logState.loading && !logState.error}
           <p class="text-sm text-muted-foreground">{tr("ui.services.theLastLogPageWas")}</p>
         {/if}
       {/if}

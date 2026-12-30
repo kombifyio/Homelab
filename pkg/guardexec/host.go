@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"io"
 	"log/slog"
@@ -100,9 +101,7 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 			observe(ProcessRef{PID: ref.PID, PGID: ref.PGID, StartTicks: ref.StartTicks})
 		}
 	})
-	if stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
-		ctx = agentpkg.WithConnectorExecutor(ctx)
-	}
+	ctx = withAuthenticatedSplitGuardContext(ctx, command.Operation)
 	result := h.cfg.StackKit.ExecuteStreaming(ctx, command, sink)
 	if ctx.Value(controlPlaneCommand{}) != nil {
 		if folder := agentpkg.ProvenPersonalHome(command, result); folder != "" {
@@ -110,6 +109,22 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 		}
 	}
 	return result
+}
+
+func withAuthenticatedSplitGuardContext(ctx context.Context, operation agentpb.StackKitOperation) context.Context {
+	if ctx.Value(controlPlaneCommand{}) == nil {
+		return ctx
+	}
+	switch {
+	case stackkitcommand.IsApplicationConnectorOperation(operation):
+		return agentpkg.WithConnectorExecutor(ctx)
+	case operation == agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL:
+		return agentpkg.WithAgentLinkExecutor(ctx)
+	case operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE:
+		return agentpkg.WithRuntimePrepareExecutor(ctx)
+	default:
+		return ctx
+	}
 }
 
 // controlPlaneCommand marks a command whose control-plane signature the server
@@ -142,6 +157,11 @@ func (h *Host) HostSecurityVerify(ctx context.Context) (Observation, error) {
 // BackupStatus observes the local backup repository through the pinned CLI.
 func (h *Host) BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error) {
 	return h.observer.BackupStatus(ctx, params)
+}
+
+// ConnectorStatus observes the kombify connector through the pinned CLI.
+func (h *Host) ConnectorStatus(ctx context.Context) (Observation, error) {
+	return h.observer.ConnectorStatus(ctx)
 }
 
 // HouseholdList observes the household identities through the pinned CLI.
@@ -500,6 +520,10 @@ func (h *Host) measureRememberedTree(ctx context.Context, root string) (guardrel
 // ProbeDocker runs one fixed, read-only container probe. The terminal kind
 // reads the engine API instead of running the docker CLI.
 func (h *Host) ProbeDocker(ctx context.Context, kind string) ([]byte, error) {
+	if kind == DockerProbeRuntime {
+		// Read from the service manager, dpkg and files; the engine is not contacted.
+		return json.Marshal(containerruntime.Local().Observe(ctx))
+	}
 	if kind == DockerProbeTerminal {
 		return h.probeTerminal(ctx)
 	}
@@ -516,6 +540,9 @@ func (h *Host) ProbeDocker(ctx context.Context, kind string) ([]byte, error) {
 			return nil, deny(CodeNotFound, "docker executable is absent")
 		}
 		return nil, fmt.Errorf("docker is unavailable: %w", err)
+	}
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()

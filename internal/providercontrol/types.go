@@ -301,6 +301,9 @@ type AdapterInvocation struct {
 	Request       providerexecutor.ExecutionRequest
 	Key           string
 	CorrelationID string
+	// CreateRegion is OperationRecord.CreateRegion: where the provision was
+	// sent. An adapter that reads the location back compares it with this.
+	CreateRegion string
 }
 
 // CrashRecoverableReadOnlyExecutor is the only crash-recoverable adapter view

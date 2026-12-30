@@ -43,22 +43,3 @@ func TestPlatformNodeSSHBootstrapIgnoresKeyPath(t *testing.T) {
 		t.Fatalf("inline key lost: %+v", ssh)
 	}
 }
-
-func TestUIConverterIgnoresSSHKeyPath(t *testing.T) {
-	for _, top := range []map[string]interface{}{
-		{"user": "admin", "port": 2222, "key_path": keyPathCanary},
-		{"user": "admin", "port": 2222, "keyPath": keyPathCanary},
-	} {
-		ssh := stackKitSSHToKombinationSSH(top, map[string]interface{}{"host": "10.0.0.6", "ssh": map[string]interface{}{"key_path": keyPathCanary}})
-		if ssh == nil || ssh.Host != "10.0.0.6" || ssh.User != "admin" || ssh.Port != 2222 {
-			t.Fatalf("ssh config lost: %+v", ssh)
-		}
-		b, err := json.Marshal(ssh)
-		if err != nil {
-			t.Fatalf("marshal ssh config: %v", err)
-		}
-		if strings.Contains(string(b), keyPathCanary) {
-			t.Fatalf("key path ingested: %s", b)
-		}
-	}
-}

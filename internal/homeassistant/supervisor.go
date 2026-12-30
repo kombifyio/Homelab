@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -88,18 +89,60 @@ func (s *Supervisor) DownloadFullBackup(ctx context.Context, slug string) (io.Re
 	req.Header.Set("Authorization", "Bearer "+s.client.token)
 	client := *s.client.http
 	client.Timeout = 10 * time.Minute
+	return download(&client, req)
+}
+
+// download reads a backup. Asking again has no effect on the instance, so a
+// connection or proxy that fails, also halfway, is an answer still to come.
+func download(client *http.Client, req *http.Request) (io.ReadCloser, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("backup download failed")
+		return nil, fmt.Errorf("%w: backup download failed", ErrUnavailable)
 	}
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
+		if proxyUnavailable(resp.StatusCode) {
+			return nil, fmt.Errorf("%w: backup download failed", ErrUnavailable)
+		}
 		return nil, errors.New("backup download refused")
 	}
-	return resp.Body, nil
+	return backupStream{resp.Body}, nil
+}
+
+type backupStream struct{ io.ReadCloser }
+
+func (s backupStream) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = fmt.Errorf("%w: backup download ended early", ErrUnavailable)
+	}
+	return n, err
+}
+
+func proxyUnavailable(status int) bool {
+	return status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+// ready reads whether the Supervisor takes orders. While it starts, its address
+// is closed, Core does not know it yet or it names another state. It only reads,
+// so only a refused account is final.
+func (s *Supervisor) ready(ctx context.Context) error {
+	var out struct {
+		State string `json:"state"`
+	}
+	err := s.request(ctx, http.MethodGet, supervisorInfo, nil, &out)
+	if errors.Is(err, ErrUnauthorized) {
+		return err
+	}
+	if err != nil || out.State != "running" {
+		return fmt.Errorf("%w: the Supervisor is not ready yet", ErrUnavailable)
+	}
+	return nil
 }
 
 // UploadBackup streams the retained encrypted bytes; it does not restore them.
+// ErrUnavailable leaves open whether they arrived: the caller looks for them and
+// never sends them again.
 func (s *Supervisor) UploadBackup(ctx context.Context, archive io.Reader) (Submission, error) {
 	if !s.grants.Restore || archive == nil {
 		return Submission{}, errors.New("explicit restore upload grant required")
@@ -131,9 +174,12 @@ func (s *Supervisor) UploadBackup(ctx context.Context, archive io.Reader) (Submi
 	client.Timeout = 10 * time.Minute
 	resp, err := client.Do(req)
 	if err != nil {
-		return Submission{}, errors.New("backup upload outcome uncertain")
+		return Submission{}, fmt.Errorf("%w: backup upload outcome uncertain", ErrUnavailable)
 	}
 	defer resp.Body.Close()
+	if proxyUnavailable(resp.StatusCode) {
+		return Submission{}, fmt.Errorf("%w: backup upload outcome uncertain", ErrUnavailable)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return Submission{}, errors.New("backup upload refused")
 	}
@@ -146,7 +192,24 @@ func (s *Supervisor) UploadBackup(ctx context.Context, archive io.Reader) (Submi
 	}
 	return envelope.Data, nil
 }
+
+// request sends one order or reads. A read that fails while the Supervisor, or
+// Core's bridge to it, still starts says nothing about what was asked for.
 func (s *Supervisor) request(ctx context.Context, method, path string, input, output any) error {
+	err := s.send(ctx, method, path, input, output)
+	if err == nil || method != http.MethodGet || path == supervisorInfo || errors.Is(err, ErrUnavailable) || errors.Is(err, ErrUnauthorized) {
+		return err
+	}
+	if starting := s.ready(ctx); starting != nil {
+		return starting
+	}
+	// It may have become ready in between, so only a refusal from now on counts.
+	return s.send(ctx, method, path, input, output)
+}
+
+const supervisorInfo = "/info"
+
+func (s *Supervisor) send(ctx context.Context, method, path string, input, output any) error {
 	if s.viaCore {
 		message := map[string]any{"type": "supervisor/api", "endpoint": path, "method": method, "timeout": 10}
 		if input != nil {
@@ -255,12 +318,11 @@ func (s *Supervisor) FindBackup(ctx context.Context, operationName string) (*Bac
 	return found, nil
 }
 
+// SubmitRestore sends the order at once. The caller read the archive with
+// BackupInfo before it recorded the order.
 func (s *Supervisor) SubmitRestore(ctx context.Context, slug, password string) (Submission, error) {
 	if !s.grants.Restore || password == "" || !supervisorSlug.MatchString(slug) {
 		return Submission{}, errors.New("explicit restore grant, archive and key required")
-	}
-	if _, err := s.BackupInfo(ctx, slug); err != nil {
-		return Submission{}, err
 	}
 	var out Submission
 	err := s.request(ctx, http.MethodPost, "/backups/"+slug+"/restore/full", map[string]any{"password": password, "background": true}, &out)
@@ -285,6 +347,59 @@ func (s *Supervisor) SubmitOSUpdate(ctx context.Context, version string) error {
 		return ErrUnauthorized
 	}
 	return s.request(ctx, http.MethodPost, "/os/update", map[string]any{"version": version}, nil)
+}
+
+// idle says that this Supervisor has started completely and lists no job that is
+// not done. Its jobs end with it, so after its own restart none runs unlisted.
+func (s *Supervisor) idle(ctx context.Context) bool {
+	if s.ready(ctx) != nil {
+		return false
+	}
+	var out struct {
+		Jobs []struct {
+			Done bool `json:"done"`
+		} `json:"jobs"`
+	}
+	if s.request(ctx, http.MethodGet, "/jobs/info", nil, &out) != nil || out.Jobs == nil {
+		return false
+	}
+	for _, job := range out.Jobs {
+		if !job.Done {
+			return false
+		}
+	}
+	return true
+}
+
+// hasAdapter says whether the host of this Supervisor has the network adapter with
+// this hardware address.
+func (s *Supervisor) hasAdapter(ctx context.Context, address string) (bool, error) {
+	var network struct {
+		Interfaces []struct {
+			MAC string `json:"mac"`
+		} `json:"interfaces"`
+	}
+	if err := s.request(ctx, http.MethodGet, "/network/info", nil, &network); err != nil {
+		return false, err
+	}
+	if len(network.Interfaces) == 0 {
+		return false, fmt.Errorf("%w: the Supervisor names no network adapter yet", ErrUnavailable)
+	}
+	for _, adapter := range network.Interfaces {
+		if address != "" && strings.EqualFold(adapter.MAC, address) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// startedAfter says that the host itself started later than that. A value that is
+// no time in microseconds says nothing.
+func (s *Supervisor) startedAfter(ctx context.Context, at time.Time) bool {
+	var host struct {
+		Started int64 `json:"boot_timestamp"`
+	}
+	return s.request(ctx, http.MethodGet, "/host/info", nil, &host) == nil && time.UnixMicro(host.Started).After(at)
 }
 
 func (s *Supervisor) ObserveJob(ctx context.Context, id string) (bool, error) {

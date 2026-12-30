@@ -4,12 +4,14 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/observability"
 	"github.com/getsentry/sentry-go"
 	"github.com/kombifyio/homelab/pkg/providererrors"
 	"github.com/kombifyio/homelab/pkg/secrets"
@@ -94,14 +96,17 @@ func withJobSentryScope(ctx context.Context, job *Job) (context.Context, func(er
 		// hour: the shared error budget (tenant_id tag) deduplicates repeats.
 		// A canceled job is no failure, a panic always is.
 		var panicked *jobPanicError
-		if err != nil && !isExpectedServerState(err) && (!isJobContextCanceled(ctx) || errors.As(err, &panicked)) {
+		err = jobFailureForReporting(err)
+		if err != nil && (!isJobContextCanceled(ctx) || errors.As(err, &panicked)) {
 			hub.WithScope(func(scope *sentry.Scope) {
+				scope.AddEventProcessor(groupJobException)
 				scope.SetContext("job", jobSentryContext(job))
 				applyJobErrorContext(scope, err)
 				applyJobCorrelationTags(scope, job)
 				applyErrorDerivedCorrelation(scope, err)
-				if pe, ok := err.(*ProvisionError); ok {
-					scope.SetTag("failed_step", pe.Step)
+				var pe *ProvisionError
+				if errors.As(err, &pe) {
+					scope.SetTag("failed_step", safeSentryText(pe.Step))
 					applyProviderErrorScope(scope, providererrors.ClassifyMessage(pe.Message+"\n"+pe.Details))
 					scope.SetContext("provision_error", sentry.Context{
 						stepField:          pe.Step,
@@ -138,12 +143,13 @@ func breadcrumbStep(ctx context.Context, stepID, message string, data map[string
 	}, nil)
 }
 
-// captureJobError records an error with extra context but lets the caller keep
-// returning the error to the queue. Use this for partial / mid-step failures
-// (e.g. a lease resolver error during a wait loop) that should be visible in
-// Sentry even when the step ultimately recovers and continues.
+// captureJobError reports a separate failure that the job handles without
+// returning it, such as a failure to collect diagnostics. For an error that
+// reaches the queue, leave a breadcrumb and let the job finisher report it
+// once, with the final step and its redacted context.
 func captureJobError(ctx context.Context, err error, extra map[string]interface{}) {
-	if err == nil || isExpectedServerState(err) || isJobContextCanceled(ctx) {
+	err = jobFailureForReporting(err)
+	if err == nil || isJobContextCanceled(ctx) {
 		return
 	}
 	hub := sentry.GetHubFromContext(ctx)
@@ -151,6 +157,7 @@ func captureJobError(ctx context.Context, err error, extra map[string]interface{
 		return
 	}
 	hub.WithScope(func(scope *sentry.Scope) {
+		scope.AddEventProcessor(groupJobException)
 		if len(extra) > 0 {
 			safeExtra := safeJobCorrelationContext(extra)
 			scope.SetContext("job", sentry.Context(safeExtra))
@@ -168,6 +175,51 @@ func captureJobError(ctx context.Context, err error, extra map[string]interface{
 		hub.CaptureException(errors.New(safeSentryText(err.Error())))
 	})
 	flushSentryHub(hub)
+}
+
+// Group variable local paths and hostnames before applying the common
+// 200-byte normalization budget to the already scrubbed exception.
+var jobLocationPattern = regexp.MustCompile(`(?i)(?:^|[[:space:]=])(?:/[^[:space:]]+|(?:[a-z0-9-]+\.)+[a-z]{2,}\b)`)
+
+// The SDK sees the same CaptureException frame for unrelated jobs. Keep its
+// stack grouping but distinguish operations and normalized failures. The
+// shared per-tenant budget uses the literal fingerprint before Sentry expands
+// {{ default }}, so grouping by job type alone would hide distinct failures.
+// The digest keeps the scrubbed message and step out of the grouping key.
+func groupJobException(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	if event == nil || len(event.Exception) == 0 || len(event.Fingerprint) != 0 || event.Tags["job_type"] == "" {
+		return event
+	}
+	ex := event.Exception[len(event.Exception)-1]
+	step := event.Tags["failed_step"]
+	if step == "" {
+		step = event.Tags[stepField]
+	}
+	// A deploy can stop before it persists its StackKit or provider. Recover
+	// only allowlisted correlation fields from this execution's latest steps.
+	latest := true
+	for i := len(event.Breadcrumbs) - 1; i >= 0; i-- {
+		b := event.Breadcrumbs[i]
+		if b == nil || b.Category != "job.step" {
+			continue
+		}
+		for _, key := range []string{stackKitField, providerField, tenantIDField, reasonField} {
+			// A previous wait or diagnostic reason cannot explain a later step.
+			if key == reasonField && (!latest || step == "" || b.Data[stepField] != step) {
+				continue
+			}
+			if value, ok := b.Data[key].(string); ok && value != "" && event.Tags[key] == "" {
+				event.Tags[key] = safeSentryText(value)
+			}
+		}
+		latest = false
+	}
+	key := strings.Join([]string{
+		event.Tags["job_type"], observability.NormalizeFingerprintText(step),
+		ex.Type, observability.NormalizeFingerprintText(jobLocationPattern.ReplaceAllString(ex.Value, " [location]")),
+	}, "\x00")
+	event.Fingerprint = []string{"{{ default }}", "homelab.job", fmt.Sprintf("%x", sha256.Sum256([]byte(key)))}
+	return event
 }
 
 // isJobContextCanceled reports whether the job itself was canceled, for example
@@ -273,7 +325,7 @@ func jobCorrelationContextSnapshot(job JobSnapshot) map[string]interface{} {
 	for _, key := range []string{
 		stackIDField, serverIDField, serviceIDField, leaseIDField, tenantIDField,
 		providerField, reasonField, "reason_code", "runtime_action_id", "request_id",
-		"runtime_phase", "verification_status", sshUserField, healthTargetField,
+		"runtime_phase", "verification_status", sshUserField, healthTargetField, stackKitField,
 	} {
 		if _, exists := values[key]; exists {
 			continue
@@ -342,6 +394,21 @@ func safeJobCorrelationContext(input map[string]interface{}) map[string]interfac
 }
 
 func safeSentryText(value string) string {
+	// Older pinned installers include container IDs and unit names here.
+	if lower := strings.ToLower(value); strings.Contains(lower, stackKitHostPreflightRefusal) {
+		// Managed hosts are still actionable. Retain the fixed preflight check
+		// name for grouping, never the CLI's observed host or listener details.
+		for _, check := range []string{
+			"host-ports", "host-architecture", "cpu-baseline", "host-cpu", "host-memory",
+			"host-storage", "host-swap", "cgroup-memory-controller", "clock-synchronized",
+			"container-compose-plugin", "container-runtime", "kernel-namespaces",
+		} {
+			if strings.Contains(lower, check+":") {
+				return stackKitHostPreflightRefusal + " (" + check + ")"
+			}
+		}
+		return stackKitHostPreflightRefusal
+	}
 	value = secrets.Redact(strings.TrimSpace(value))
 	value = sentryURLPattern.ReplaceAllString(value, "[url]")
 	value = sentryEmailPattern.ReplaceAllString(value, "[email]")
@@ -357,7 +424,8 @@ func applyErrorDerivedCorrelation(scope *sentry.Scope, err error) {
 		return
 	}
 	text := err.Error()
-	if pe, ok := err.(*ProvisionError); ok {
+	var pe *ProvisionError
+	if errors.As(err, &pe) {
 		text = strings.TrimSpace(pe.Message + "\n" + pe.Details)
 	}
 	if user := extractSSHUser(text); user != "" {

@@ -7,6 +7,23 @@ import (
 	"strings"
 )
 
+// ListStackTenants pages the tenants that own or owned a stack. A tenant stays
+// listed after its last stack and server are gone, unlike in the directory of
+// ListServerProjectionTenants.
+func (s *PostgresStore) ListStackTenants(ctx context.Context, afterTenantID string, limit int) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("controlplane: database not configured")
+	}
+	if limit < 1 || limit > 100 {
+		return nil, fmt.Errorf("controlplane: stack tenant limit from 1 to 100 is required")
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id FROM public.techstack_list_stack_tenant_ids($1, $2)`, strings.TrimSpace(afterTenantID), limit)
+	if err != nil {
+		return nil, fmt.Errorf("controlplane: list stack tenants: %w", err)
+	}
+	return scanTenantIDPage(rows, limit)
+}
+
 // ReconcileDeletedStackBindings releases one bounded batch of historical
 // soft-deleted stacks in a tenant. Inventory readers remain read-only and
 // never need a wizard request to make these servers visible again.
@@ -25,7 +42,9 @@ func (s *PostgresStore) ReconcileDeletedStackBindings(ctx context.Context, tenan
             WHERE s.tenant_id = $1 AND s.deleted_at IS NOT NULL
               AND (EXISTS (SELECT 1 FROM servers v WHERE v.tenant_id = $1 AND v.stack_id = s.id)
                 OR EXISTS (SELECT 1 FROM workers w WHERE w.tenant_id = $1 AND w.stack_id = s.id)
-                OR EXISTS (SELECT 1 FROM nodes n WHERE n.tenant_id = $1 AND n.stack_id = s.id))
+                OR EXISTS (SELECT 1 FROM nodes n WHERE n.tenant_id = $1 AND n.stack_id = s.id)
+                OR EXISTS (SELECT 1 FROM home_assistant_owner_bindings b WHERE b.tenant_id = $1 AND b.stack_id = s.id AND `+retainedHomeAssistantAttachment+`)
+                OR EXISTS (SELECT 1 FROM home_assistant_local_reads r JOIN services v ON v.tenant_id = r.tenant_id AND v.id = r.service_id WHERE r.tenant_id = $1 AND v.stack_id = s.id))
             ORDER BY s.id LIMIT $2 FOR UPDATE OF s SKIP LOCKED
         `, tenantID, limit)
 		if err != nil {
@@ -48,6 +67,12 @@ func (s *PostgresStore) ReconcileDeletedStackBindings(ctx context.Context, tenan
 			return err
 		}
 		for _, id := range ids {
+			if err := LockStackJobsTx(ctx, tx, tenantID, id); err != nil {
+				return err
+			}
+			if err := clearHomeAssistantAttachmentsTx(ctx, tx, tenantID, id); err != nil {
+				return err
+			}
 			events, err := releaseDeletedStackBindingsTx(ctx, tx, tenantID, id, s.serverEventProjector)
 			if err != nil {
 				return err

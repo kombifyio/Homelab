@@ -18,6 +18,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
@@ -75,7 +76,7 @@ func (h serverRuntimeHandlers) applyPosture(item *serverRuntimeResponse, workerI
 		view = h.posture.View(nil)
 	}
 	item.Security, item.Recovery, item.Updates = serverSecurityFrom(view.Security), &view.Recovery, &view.Updates
-	item.Power = view.Power
+	item.Power, item.Connector = view.Power, &view.Connector
 }
 
 // serverSecurity is the judged posture of the server read model
@@ -122,17 +123,125 @@ func (h serverRuntimeHandlers) postureServer(e *httpx.Event, capability string, 
 	if err != nil || server == nil {
 		return nil, guardposture.Identity{}, "", err
 	}
+	ownerID, _, _ := authenticatedUser(e)
+	tenantID, tenantErr := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, capability)
+	if tenantErr != nil || strings.TrimSpace(server.TenantID) == "" || strings.TrimSpace(server.TenantID) != strings.TrimSpace(tenantID) {
+		return nil, guardposture.Identity{}, "", httpx.NotFound(e, "Server not found")
+	}
 	if strings.TrimSpace(server.WorkerID) == "" {
 		return nil, guardposture.Identity{}, "", httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no kombify Guard", map[string]any{"reason": postureReasonNotReady, "guidance": "Pair the server so a Guard reports its security posture."})
 	}
 	if mutating {
-		ownerID, _, _ := authenticatedUser(e)
 		if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
 			return nil, guardposture.Identity{}, "", writeInventoryHTTPError(e, err)
 		}
 	}
-	identity := guardposture.Identity{TenantID: server.TenantID, WorkerID: strings.TrimSpace(server.WorkerID), ServerID: server.ID, OwnerSubjectID: server.OwnerSubjectID}
+	identity := guardposture.Identity{
+		TenantID:       server.TenantID,
+		WorkerID:       strings.TrimSpace(server.WorkerID),
+		ServerID:       server.ID,
+		OwnerSubjectID: server.OwnerSubjectID,
+		ManagedVPS:     strings.TrimSpace(server.LeaseID) != "",
+	}
 	return server, identity, firstNonEmpty(server.DisplayName, server.Name), nil
+}
+
+func firstSetupRepairDenial() error {
+	return &guardposture.RepairDenial{
+		Code:     guardposture.DenyFirstSetupRequired,
+		Message:  "This server has not completed an approved homelab setup yet, so host security repairs cannot change it.",
+		Guidance: "Complete the approved first setup or confirm an existing StackKits home on this server before requesting host security repairs or enabling automatic repair.",
+	}
+}
+
+func repairReadinessUnavailable() error {
+	return &guardposture.RepairDenial{
+		Code:    guardposture.DenyUnavailable,
+		Message: "Host security repair readiness cannot be verified right now.",
+	}
+}
+
+// HostSecurityRepairAuthorizer checks from the canonical server, stack, worker
+// and applied-state stores whether a Guard's host may receive host security
+// repairs, automatic repair execution, or a local repair grant. Kombify-managed
+// VPS hosts and BYOS hosts with a kombify-managed or joined StackKits home are
+// admitted; pre-setup BYOS hosts and mismatched or retired servers fail closed.
+func HostSecurityRepairAuthorizer(servers controlplane.ServerRuntimeStore, stacks controlplane.StackStore, workers ServerWorkerReader, applied controlplane.AppliedStateReader) func(context.Context, guardposture.Identity) error {
+	return func(ctx context.Context, identity guardposture.Identity) error {
+		tenantID := strings.TrimSpace(identity.TenantID)
+		serverID := strings.TrimSpace(identity.ServerID)
+		workerID := strings.TrimSpace(identity.WorkerID)
+		ownerID := strings.TrimSpace(identity.OwnerSubjectID)
+		if servers == nil || tenantID == "" || serverID == "" || workerID == "" || ownerID == "" {
+			return firstSetupRepairDenial()
+		}
+		server, err := servers.GetServerRuntime(ctx, tenantID, serverID)
+		if errors.Is(err, controlplane.ErrNotFound) || server == nil {
+			return firstSetupRepairDenial()
+		}
+		if err != nil {
+			return repairReadinessUnavailable()
+		}
+		if strings.TrimSpace(server.TenantID) != tenantID || !serverRuntimeOwnedBy(*server, ownerID) || strings.TrimSpace(server.WorkerID) != workerID {
+			return firstSetupRepairDenial()
+		}
+		return admitServerSecurityRepair(ctx, server, servers, stacks, workers, applied)
+	}
+}
+
+func (h serverRuntimeHandlers) admitPostureRepairHost(ctx context.Context, server *controlplane.ServerRuntime) error {
+	var stacks controlplane.StackStore
+	if h.home != nil && h.home.Stacks != nil {
+		stacks = h.home.Stacks
+	} else {
+		stacks, _ = h.store.(controlplane.StackStore)
+	}
+	workers := h.workers
+	if workers == nil && h.home != nil && h.home.Workers != nil {
+		workers = h.home.Workers
+	}
+	if workers == nil {
+		workers, _ = h.store.(ServerWorkerReader)
+	}
+	applied := h.appliedStates
+	if applied == nil {
+		applied, _ = h.store.(controlplane.AppliedStateReader)
+	}
+	return admitServerSecurityRepair(ctx, server, h.store, stacks, workers, applied)
+}
+
+func admitServerSecurityRepair(ctx context.Context, server *controlplane.ServerRuntime, servers controlplane.ServerRuntimeStore, stacks controlplane.StackStore, workers ServerWorkerReader, applied controlplane.AppliedStateReader) error {
+	if server == nil || server.DecommissionedAt != nil || server.LifecycleState != string(serverregistry.LifecycleActive) {
+		return firstSetupRepairDenial()
+	}
+	if strings.TrimSpace(stringFromAnyMap(server.Metadata, "server_node_role")) == "substrate" {
+		return firstSetupRepairDenial()
+	}
+	if strings.TrimSpace(server.LeaseID) != "" {
+		return nil
+	}
+	stackID := strings.TrimSpace(server.StackID)
+	if stackID == "" {
+		return firstSetupRepairDenial()
+	}
+	if stacks == nil {
+		return repairReadinessUnavailable()
+	}
+	stack, err := stacks.GetStack(ctx, server.TenantID, stackID)
+	if errors.Is(err, controlplane.ErrNotFound) || stack == nil {
+		return firstSetupRepairDenial()
+	}
+	if err != nil {
+		return repairReadinessUnavailable()
+	}
+	running, err := jobs.HomeOnServer(ctx, server, stack, workers, servers, applied, nil)
+	if err != nil {
+		return repairReadinessUnavailable()
+	}
+	if !running {
+		return firstSetupRepairDenial()
+	}
+	return nil
 }
 
 // postureStepUp requires the entitlement that meters maintaining one's own
@@ -318,6 +427,9 @@ func (h serverRuntimeHandlers) postureRequestRepair(e *httpx.Event) error {
 	if decoder.Decode(&request) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return httpx.BadRequest(e, "Invalid request body", nil)
 	}
+	if admitErr := h.admitPostureRepairHost(e.Request.Context(), server); admitErr != nil {
+		return writePostureRepairError(e, admitErr, h.now().UTC())
+	}
 	ownerID, _, _ := authenticatedUser(e)
 	repair, repairErr := h.posture.RequestRepair(e.Request.Context(), guardposture.RepairRequest{
 		Identity: identity, DisplayName: name, Controls: request.Controls, Mode: guardposture.RepairOperator, Actor: ownerID, ActingAgentID: agentID,
@@ -383,14 +495,11 @@ type postureAutoRepairRequest struct {
 
 // postureSetAutoRepair records the owner's approval of automatic repair for a
 // small safe set of controls, or withdraws it. The approval expires and never
-// renews itself.
+// renews itself. Withdrawing by the owner in person is never gated on plan,
+// step-up, or home setup state so safe revocation always succeeds.
 func (h serverRuntimeHandlers) postureSetAutoRepair(e *httpx.Event) error {
-	server, identity, _, err := h.postureServer(e, "homelab.servers.security.auto-repair.set", true)
+	server, identity, _, err := h.postureServer(e, "homelab.servers.security.auto-repair.set", false)
 	if err != nil || server == nil {
-		return err
-	}
-	agentID, err := h.postureStepUp(e)
-	if err != nil {
 		return err
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(e.Request.Body, 4097))
@@ -407,9 +516,37 @@ func (h serverRuntimeHandlers) postureSetAutoRepair(e *httpx.Event) error {
 		return httpx.BadRequest(e, "Invalid request body", nil)
 	}
 	ownerID, _, _ := authenticatedUser(e)
+	agentID := ""
+	if request.Enabled {
+		if server.DecommissionedAt != nil || server.LifecycleState != string(serverregistry.LifecycleActive) {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The Guard is not connected", map[string]any{
+				"reason": postureReasonNotReady, "guidance": "Wait until the server is active, then enable automatic repair again."})
+		}
+		if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
+			return writeInventoryHTTPError(e, err)
+		}
+		agentID, err = h.postureStepUp(e)
+		if err != nil {
+			return err
+		}
+		if admitErr := h.admitPostureRepairHost(e.Request.Context(), server); admitErr != nil {
+			return writePostureRepairError(e, admitErr, h.now().UTC())
+		}
+	} else if !inventoryOwnerInPerson(e) {
+		if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
+			return writeInventoryHTTPError(e, err)
+		}
+		agentID, err = h.postureStepUp(e)
+		if err != nil {
+			return err
+		}
+	}
 	policy, setErr := h.posture.SetAutoRepair(e.Request.Context(), identity.TenantID, identity.WorkerID, ownerID, request.Enabled, request.Controls, request.ExpiresAt)
 	if setErr != nil {
-		if _, isDenial := guardposture.IsRepairDenial(setErr); isDenial || errors.Is(setErr, guardposture.ErrAutoRepairInvalid) {
+		if _, isDenial := guardposture.IsRepairDenial(setErr); isDenial {
+			return writePostureRepairError(e, setErr, h.now().UTC())
+		}
+		if errors.Is(setErr, guardposture.ErrAutoRepairInvalid) {
 			return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, setErr.Error(), map[string]any{"reason": "auto_repair_invalid", "allowed_controls": guardposture.AutoRepairSafeControls})
 		}
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Automatic repair settings are unavailable", nil)

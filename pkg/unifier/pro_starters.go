@@ -79,43 +79,37 @@ func resolveManagedPackageForRequest(
 	return monthlyruntime.PackageForRecordedSKU(providerID, offeringID, sku)
 }
 
-// EvaluateProStarters evaluates all three Pro starter presets for the
-// recommendation response.
+// EvaluateProStarters evaluates one selection per released profile. Homelab
+// owns fit, reachability and advice. StackKits owns membership and ordering.
 func EvaluateProStarters(
-	baseRequest core.WizardRecommendationRequest,
+	base core.WizardRecommendationRequest,
 	inventory WizardRecommendationInventory,
 	lanReachable bool,
-) map[string]ProStarterEvaluation {
-	return map[string]ProStarterEvaluation{
-		ProStarterDocumentsMedia: EvaluateProStarter(ProStarterDocumentsMedia, baseRequest, inventory, lanReachable),
-		ProStarterFamily:         EvaluateProStarter(ProStarterFamily, baseRequest, inventory, lanReachable),
-		ProStarterSelfEmployed:   EvaluateProStarter(ProStarterSelfEmployed, baseRequest, inventory, lanReachable),
+) (map[string]ProStarterEvaluation, error) {
+	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
+	if err != nil {
+		return nil, err
 	}
+	starters := make(map[string]ProStarterEvaluation, len(catalog.BlueprintProfiles))
+	for _, profile := range catalog.BlueprintProfiles {
+		starters[profile.ID] = evaluateReleasedStarter(profile, catalog, base, inventory, lanReachable)
+	}
+	return starters, nil
 }
 
-// EvaluateProStarter evaluates a Pro starter preset ("documents-media",
-// "family", or "self-employed") against the pinned StackKits catalog and target
-// server. When the full choice already fits (and satisfies placement reach),
-// it recommends the full choice first; otherwise it computes the complete
-// fitting starter set, preserves deferred goals in intent, and lists concrete
-// alternatives with explicit confirmation flags.
+// EvaluateProStarter resolves an individual released profile for a target.
 func EvaluateProStarter(
 	id ProStarterID,
-	baseRequest core.WizardRecommendationRequest,
+	base core.WizardRecommendationRequest,
 	inventory WizardRecommendationInventory,
 	lanReachable bool,
 ) ProStarterEvaluation {
-	catalog, catalogErr := stackkitrelease.ResolveUseCaseCatalog()
-	switch id {
-	case ProStarterDocumentsMedia:
-		return evaluateDocumentsMediaStarter(catalog, catalogErr, baseRequest, inventory)
-	case ProStarterFamily:
-		return evaluateFamilyStarter(catalog, catalogErr, baseRequest, inventory, lanReachable)
-	case ProStarterSelfEmployed:
-		return evaluateSelfEmployedStarter(catalog, catalogErr, baseRequest, inventory)
-	default:
+	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
+	profile, found := catalog.FindBlueprintProfile(id)
+	if err != nil || !found {
 		return ProStarterEvaluation{ID: id}
 	}
+	return evaluateReleasedStarter(profile, catalog, base, inventory, lanReachable)
 }
 
 func filterOfferedStarterGoals(goals, availableGoals []string) []string {
@@ -137,160 +131,166 @@ func filterOfferedStarterGoals(goals, availableGoals []string) []string {
 	return filtered
 }
 
-func evaluateDocumentsMediaStarter(
-	catalog stackkitrelease.UseCaseCatalog,
-	catalogErr error,
-	baseRequest core.WizardRecommendationRequest,
-	inventory WizardRecommendationInventory,
-) ProStarterEvaluation {
-	env := DefaultDocumentsMediaProEnvelope()
-	goals := filterOfferedStarterGoals([]string{"files", "photos", "media"}, baseRequest.AvailableGoals)
-	settings := cloneUseCaseSettings(baseRequest.UseCaseSettings)
-	// Preserve full default Immich (with smart search); never silently downgrade.
-	if slices.Contains(goals, "photos") {
-		if settings["photos"] == nil {
-			settings["photos"] = map[string]any{}
-		}
-		if _, explicitlySet := settings["photos"]["backend"]; !explicitlySet {
-			settings["photos"]["backend"] = "immich"
+// A full "all" selection must fit together on this target. Success for
+// individual profiles cannot prove that their combined load will fit.
+func fullStarterGoals(profile stackkitrelease.BlueprintProfile, catalog stackkitrelease.UseCaseCatalog, available []string) []string {
+	goals := filterOfferedStarterGoals(profile.FullGoals(), available)
+	if !profile.AllGoals {
+		return goals
+	}
+	for _, id := range available {
+		if !slices.Contains(goals, id) {
+			goals = append(goals, id)
 		}
 	}
-	if len(goals) == 0 {
-		return ProStarterEvaluation{
-			ID:               ProStarterDocumentsMedia,
-			StartsWith:       []string{},
-			DefaultSettings:  settings,
-			WorkloadEnvelope: &env,
-		}
-	}
-
-	req := baseRequest
-	req.Goals = goals
-	req.UseCaseSettings = settings
-	fit := EvaluateServerFit(req, inventory)
-
-	eval := ProStarterEvaluation{
-		ID:               ProStarterDocumentsMedia,
-		StartsWith:       goals,
-		DefaultSettings:  settings,
-		Fit:              fit,
-		WorkloadEnvelope: &env,
-	}
-	if fit != nil && fit.Status == FitStatusFits {
-		eval.RecommendedFull = true
-		return eval
-	}
-	if fit != nil && (fit.Status == FitStatusDoesNotFit || fit.Status == FitStatusTight) {
-		if slices.Contains(goals, "photos") {
-			eval.Alternatives = photosLighterAlternatives(catalog, catalogErr, fit)
-		}
-		eval.RequiresConfirmation = true
-		eval.ConfirmationReasons = []string{"documents_media_host_insufficient"}
-	}
-	return eval
+	return slices.DeleteFunc(goals, func(id string) bool {
+		goal, found := catalog.FindUseCase(id)
+		return !found || goal.Layer != "application" || goal.WorkloadRef == "" || goal.DefaultAlternative == ""
+	})
 }
 
-func evaluateFamilyStarter(
+func starterSettings(profile stackkitrelease.BlueprintProfile, catalog stackkitrelease.UseCaseCatalog, goals []string, base core.WizardRecommendationRequest) map[string]map[string]any {
+	settings := cloneUseCaseSettings(base.UseCaseSettings)
+	setDefault := func(goal, key, value string) {
+		if settings[goal] == nil {
+			settings[goal] = map[string]any{}
+		}
+		if _, set := settings[goal][key]; !set {
+			settings[goal][key] = value
+		}
+	}
+	if profile.ID == ProStarterDocumentsMedia && slices.Contains(goals, "photos") {
+		setDefault("photos", "backend", "immich")
+	}
+	if slices.Contains(goals, "mail") {
+		if mail, ok := catalog.FindUseCase("mail"); ok {
+			if _, declared := mail.FindSetting("hosting"); declared {
+				setDefault("mail", "hosting", "existing")
+			}
+		}
+	}
+	return settings
+}
+
+func evaluateReleasedStarter(
+	profile stackkitrelease.BlueprintProfile,
 	catalog stackkitrelease.UseCaseCatalog,
-	catalogErr error,
-	baseRequest core.WizardRecommendationRequest,
+	base core.WizardRecommendationRequest,
 	inventory WizardRecommendationInventory,
 	lanReachable bool,
 ) ProStarterEvaluation {
-	fullGoals := filterOfferedStarterGoals([]string{"photos", "files", "media", "vault", "smart-home"}, baseRequest.AvailableGoals)
-	cloudGoals := filterOfferedStarterGoals([]string{"photos", "files", "media", "vault"}, baseRequest.AvailableGoals)
-	settings := cloneUseCaseSettings(baseRequest.UseCaseSettings)
-	if len(fullGoals) == 0 {
-		return ProStarterEvaluation{
-			ID:              ProStarterFamily,
-			StartsWith:      []string{},
-			DefaultSettings: settings,
-		}
+	full := fullStarterGoals(profile, catalog, base.AvailableGoals)
+	settings := starterSettings(profile, catalog, full, base)
+	result := ProStarterEvaluation{ID: profile.ID, StartsWith: []string{}, DefaultSettings: settings}
+	if profile.ID == ProStarterDocumentsMedia {
+		envelope := DefaultDocumentsMediaProEnvelope()
+		result.WorkloadEnvelope = &envelope
 	}
-	hasSmartHome := slices.Contains(fullGoals, "smart-home")
-
-	// 1. Where the full choice (including Smart Home on verified LAN reach)
-	// already fits, recommend it first.
+	if len(full) == 0 {
+		return result
+	}
+	fullRequest := reqWithGoals(base, full, settings)
 	var fullFit *core.WizardServerFit
-	if !hasSmartHome || lanReachable {
-		req := baseRequest
-		req.Goals = fullGoals
-		req.UseCaseSettings = settings
-		fullFit = EvaluateServerFit(req, inventory)
+	requiresLAN := slices.Contains(full, "smart-home")
+	if (!requiresLAN || lanReachable) && (!profile.AllGoals || len(base.AvailableGoals) > 0) {
+		fullFit = EvaluateServerFit(fullRequest, inventory)
 		if fullFit != nil && fullFit.Status == FitStatusFits {
-			return ProStarterEvaluation{
-				ID:              ProStarterFamily,
-				RecommendedFull: true,
-				StartsWith:      fullGoals,
-				DefaultSettings: settings,
-				Fit:             fullFit,
-			}
+			result.RecommendedFull = true
+			result.StartsWith, result.Fit = full, fullFit
+			return result
 		}
 	}
 
-	// 2. Without verified LAN reach (e.g. managed Pro VPS) or when the full
-	// 5-goal set exceeds host capacity, start with photos + files + playback +
-	// vault and preserve smart-home as a deferred expansion.
-	var fit *core.WizardServerFit
-	if len(cloudGoals) > 0 {
-		req := baseRequest
-		req.Goals = cloudGoals
-		req.UseCaseSettings = settings
-		fit = EvaluateServerFit(req, inventory)
+	// Start at the released standard. Automation is optional on some
+	// profiles and only starts with an installable footprint and a proven fit.
+	start := filterOfferedStarterGoals(profile.StandardGoals, base.AvailableGoals)
+	start = slices.DeleteFunc(start, func(goal string) bool { return !slices.Contains(full, goal) })
+	if slices.Contains(start, "automation") && slices.Contains(profile.AllowedExpansion, "automation") {
+		_, err := catalog.WorkloadFootprints("automation", "", "standard", "")
+		if err != nil || !starterFits(reqWithGoals(base, start, settings), inventory) {
+			start = slices.DeleteFunc(start, func(goal string) bool { return goal == "automation" })
+		}
 	}
+	result.StartsWith = start
+	for _, goal := range full {
+		if !slices.Contains(start, goal) && slices.Contains(profile.AllowedExpansion, goal) {
+			result.DeferredGoals = append(result.DeferredGoals, goal)
+		}
+	}
+	if slices.Equal(start, full) {
+		result.Fit = fullFit
+	} else if len(start) > 0 {
+		result.Fit = EvaluateServerFit(reqWithGoals(base, start, settings), inventory)
+	}
+	if insufficientFit(result.Fit) {
+		result.RequiresConfirmation = true
+		if profile.ID == ProStarterDocumentsMedia {
+			result.ConfirmationReasons = append(result.ConfirmationReasons, "documents_media_host_insufficient")
+		}
+		result.Alternatives = starterAlternatives(catalog, result.Fit, slices.Contains(start, "photos"))
+	}
+	if slices.Contains(result.DeferredGoals, "smart-home") {
+		switch {
+		case !lanReachable:
+			result.ConfirmationReasons = append(result.ConfirmationReasons, "smart_home_deferred_lan_reach")
+		case insufficientFit(fullFit):
+			result.ConfirmationReasons = append(result.ConfirmationReasons, "smart_home_deferred_host_capacity")
+		}
+	}
+	// A missing LAN path or unmeasured inventory is not evidence that the
+	// chosen server lacks capacity for AI.
+	if slices.Contains(result.DeferredGoals, "ai") && insufficientFit(fullFit) &&
+		slices.ContainsFunc(fullFit.Deficits, func(deficit core.WizardServerFitFact) bool { return deficit.Goal == "ai" }) {
+		result.ConfirmationReasons = append(result.ConfirmationReasons, "local_ai_requires_suitable_host")
+	}
+	if !insufficientFit(result.Fit) && insufficientFit(fullFit) && fullFit.Recovery != nil &&
+		fullFit.Recovery.Action == "switch_offering" {
+		result.Alternatives = starterAlternatives(catalog, fullFit, false)
+	}
+	if requiresLAN {
+		inventory = ownedLANReachableInventory(inventory)
+	}
+	switch {
+	case slices.Contains(result.DeferredGoals, "smart-home"):
+		offerOwnedStarter(&result, "smart-home", fullRequest, inventory)
+	case slices.Contains(result.DeferredGoals, "ai"):
+		offerOwnedStarter(&result, "ai", fullRequest, inventory)
+	case insufficientFit(result.Fit):
+		offerOwnedStarter(&result, "", reqWithGoals(base, start, settings), inventory)
+	}
+	result.RequiresConfirmation = result.RequiresConfirmation || len(result.ConfirmationReasons) > 0 || len(result.Alternatives) > 0
+	return result
+}
 
-	deferred := []string{}
-	if hasSmartHome {
-		deferred = append(deferred, "smart-home")
+func starterFits(req core.WizardRecommendationRequest, inventory WizardRecommendationInventory) bool {
+	fit := EvaluateServerFit(req, inventory)
+	return fit != nil && fit.Status == FitStatusFits
+}
+
+func insufficientFit(fit *core.WizardServerFit) bool {
+	return fit != nil && (fit.Status == FitStatusDoesNotFit || fit.Status == FitStatusTight)
+}
+
+func offerOwnedStarter(result *ProStarterEvaluation, goal string, req core.WizardRecommendationRequest, inventory WizardRecommendationInventory) {
+	excludeServerID := ""
+	if req.ServerFit != nil {
+		excludeServerID = strings.TrimSpace(req.ServerFit.ServerID)
 	}
-	eval := ProStarterEvaluation{
-		ID:              ProStarterFamily,
-		RecommendedFull: false,
-		StartsWith:      cloudGoals,
-		DeferredGoals:   deferred,
-		DefaultSettings: settings,
-		Fit:             fit,
+	worker, ok := bestCapableOwnedWorker(req, excludeServerID, inventory)
+	if !ok {
+		return
 	}
-	if hasSmartHome && !lanReachable {
-		eval.RequiresConfirmation = true
-		eval.ConfirmationReasons = append(eval.ConfirmationReasons, "smart_home_deferred_lan_reach")
-	} else if hasSmartHome && lanReachable && fullFit != nil && (fullFit.Status == FitStatusDoesNotFit || fullFit.Status == FitStatusTight) {
-		eval.RequiresConfirmation = true
-		eval.ConfirmationReasons = append(eval.ConfirmationReasons, "smart_home_deferred_host_capacity")
-	}
-	if fit != nil && fit.Status != FitStatusFits {
-		eval.RequiresConfirmation = true
-		if slices.Contains(cloudGoals, "photos") {
-			eval.Alternatives = append(eval.Alternatives, photosLighterAlternatives(catalog, catalogErr, fit)...)
+	id := firstNonEmptyRecommendation(worker.ServerID, worker.ID)
+	for _, alt := range result.Alternatives {
+		if alt.Kind == "use_owned_server" && alt.ServerID == id {
+			return
 		}
 	}
-	if hasSmartHome {
-		excludeServerID := ""
-		if baseRequest.ServerFit != nil {
-			excludeServerID = strings.TrimSpace(baseRequest.ServerFit.ServerID)
-		}
-		lanInventory := ownedLANReachableInventory(inventory)
-		if worker, ok := bestCapableOwnedWorker(reqWithGoals(baseRequest, fullGoals, settings), excludeServerID, lanInventory); ok {
-			workerID := firstNonEmptyRecommendation(worker.ServerID, worker.ID)
-			alreadyOffered := false
-			for _, alt := range eval.Alternatives {
-				if alt.Kind == "use_owned_server" && alt.ServerID == workerID {
-					alreadyOffered = true
-					break
-				}
-			}
-			if !alreadyOffered {
-				eval.Alternatives = append(eval.Alternatives, ProStarterAlternative{
-					Kind:                 "use_owned_server",
-					Goal:                 "smart-home",
-					ServerID:             workerID,
-					ServerName:           firstNonEmptyRecommendation(worker.Name, worker.ServerID, worker.ID),
-					RequiresConfirmation: true,
-				})
-			}
-		}
-	}
-	return eval
+	result.Alternatives = append(result.Alternatives, ProStarterAlternative{
+		Kind: "use_owned_server", Goal: goal, ServerID: id,
+		ServerName:           firstNonEmptyRecommendation(worker.Name, worker.ServerID, worker.ID),
+		RequiresConfirmation: true,
+	})
 }
 
 func reqWithGoals(base core.WizardRecommendationRequest, goals []string, settings map[string]map[string]any) core.WizardRecommendationRequest {
@@ -333,129 +333,10 @@ func hasOwnedLANReachable(worker core.Worker) bool {
 	return addr.IsPrivate()
 }
 
-func evaluateSelfEmployedStarter(
+func starterAlternatives(
 	catalog stackkitrelease.UseCaseCatalog,
-	catalogErr error,
-	baseRequest core.WizardRecommendationRequest,
-	inventory WizardRecommendationInventory,
-) ProStarterEvaluation {
-	settings := cloneUseCaseSettings(baseRequest.UseCaseSettings)
-	fullGoals := filterOfferedStarterGoals([]string{"files", "vault", "mail", "automation", "ai"}, baseRequest.AvailableGoals)
-	if slices.Contains(fullGoals, "mail") {
-		if settings["mail"] == nil {
-			settings["mail"] = map[string]any{}
-		}
-		// The pinned catalog owns the available settings; mail.hosting was
-		// removed when the mail use case became a Roundcube client by default.
-		// Never send a setting the catalog rejects.
-		if _, set := settings["mail"]["hosting"]; !set {
-			if useCase, ok := catalog.FindUseCase("mail"); ok {
-				if _, declared := useCase.FindSetting("hosting"); declared {
-					settings["mail"]["hosting"] = "existing"
-				}
-			}
-		}
-	}
-	if len(fullGoals) == 0 {
-		return ProStarterEvaluation{
-			ID:              ProStarterSelfEmployed,
-			StartsWith:      []string{},
-			DefaultSettings: settings,
-		}
-	}
-
-	// 1. Check full choice first (files + vault + mail + automation + local AI).
-	fullReq := baseRequest
-	fullReq.Goals = fullGoals
-	fullReq.UseCaseSettings = settings
-	fullFit := EvaluateServerFit(fullReq, inventory)
-	if fullFit != nil && fullFit.Status == FitStatusFits {
-		return ProStarterEvaluation{
-			ID:              ProStarterSelfEmployed,
-			RecommendedFull: true,
-			StartsWith:      fullGoals,
-			DefaultSettings: settings,
-			Fit:             fullFit,
-		}
-	}
-
-	// 2. Include automation only if the pinned catalog AND fit prove it fits.
-	starts := filterOfferedStarterGoals([]string{"files", "vault", "mail"}, baseRequest.AvailableGoals)
-	deferred := []string{}
-	hasAutomation := slices.Contains(fullGoals, "automation")
-	hasAI := slices.Contains(fullGoals, "ai")
-	automationAdmitted := false
-	if hasAutomation && catalogErr == nil {
-		if _, ok := catalog.FindUseCase("automation"); ok {
-			if _, fpErr := catalog.WorkloadFootprints("automation", "", "standard", ""); fpErr == nil {
-				autoReq := baseRequest
-				autoReq.Goals = append(slices.Clone(starts), "automation")
-				autoReq.UseCaseSettings = settings
-				autoFit := EvaluateServerFit(autoReq, inventory)
-				if autoFit != nil && autoFit.Status == FitStatusFits {
-					automationAdmitted = true
-					starts = autoReq.Goals
-				}
-			}
-		}
-	}
-	if hasAutomation && !automationAdmitted {
-		deferred = append(deferred, "automation")
-	}
-	// Retain local AI for a suitable host (>=12 GiB RAM / 4 vCPU); never
-	// silently swap to provider inference.
-	if hasAI {
-		deferred = append(deferred, "ai")
-	}
-
-	var starterFit *core.WizardServerFit
-	if len(starts) > 0 {
-		starterReq := baseRequest
-		starterReq.Goals = starts
-		starterReq.UseCaseSettings = settings
-		starterFit = EvaluateServerFit(starterReq, inventory)
-	}
-
-	eval := ProStarterEvaluation{
-		ID:                   ProStarterSelfEmployed,
-		RecommendedFull:      false,
-		StartsWith:           starts,
-		DeferredGoals:        deferred,
-		DefaultSettings:      settings,
-		RequiresConfirmation: hasAI || (starterFit != nil && starterFit.Status != FitStatusFits),
-		Fit:                  starterFit,
-	}
-	if hasAI {
-		eval.ConfirmationReasons = []string{"local_ai_requires_suitable_host"}
-	}
-	excludeServerID := ""
-	if baseRequest.ServerFit != nil {
-		excludeServerID = strings.TrimSpace(baseRequest.ServerFit.ServerID)
-	}
-	if worker, ok := bestCapableOwnedWorker(fullReq, excludeServerID, inventory); ok {
-		eval.Alternatives = append(eval.Alternatives, ProStarterAlternative{
-			Kind:                 "use_owned_server",
-			Goal:                 "ai",
-			ServerID:             firstNonEmptyRecommendation(worker.ServerID, worker.ID),
-			ServerName:           firstNonEmptyRecommendation(worker.Name, worker.ServerID, worker.ID),
-			RequiresConfirmation: true,
-		})
-	}
-	if fullFit != nil && fullFit.Recovery != nil && fullFit.Recovery.Action == "switch_offering" && fullFit.RefusalClass != RefusalClassEntitlement {
-		eval.Alternatives = append(eval.Alternatives, ProStarterAlternative{
-			Kind:                 "switch_offering",
-			OfferingID:           fullFit.Recovery.OfferingID,
-			OfferingSKU:          fullFit.Recovery.OfferingSKU,
-			RequiresConfirmation: true,
-		})
-	}
-	return eval
-}
-
-func photosLighterAlternatives(
-	catalog stackkitrelease.UseCaseCatalog,
-	catalogErr error,
 	fit *core.WizardServerFit,
+	includePhotos bool,
 ) []ProStarterAlternative {
 	var alts []ProStarterAlternative
 	if fit != nil && fit.Recovery != nil {
@@ -480,7 +361,7 @@ func photosLighterAlternatives(
 				})
 			}
 		case "switch_offering":
-			if fit.Recovery.OfferingID != "" {
+			if fit.Recovery.OfferingID != "" && fit.RefusalClass != RefusalClassEntitlement {
 				alts = append(alts, ProStarterAlternative{
 					Kind:                 "switch_offering",
 					OfferingID:           fit.Recovery.OfferingID,
@@ -490,28 +371,26 @@ func photosLighterAlternatives(
 			}
 		}
 	}
-	if catalogErr == nil {
-		if photos, ok := catalog.FindUseCase("photos"); ok {
-			if _, installable := photos.InstallingAlternative("ente-photos"); installable {
-				alts = append(alts, ProStarterAlternative{
-					Kind:                 "switch_profile",
-					Goal:                 "photos",
-					Profile:              "ente-photos",
-					RequiresConfirmation: true,
-					LostFunctions:        []string{"ai-search"},
-					Settings:             map[string]any{"backend": "ente-photos"},
-				})
-			}
-			if _, installable := photos.InstallingAlternative("immich-lite"); installable {
-				alts = append(alts, ProStarterAlternative{
-					Kind:                 "switch_profile",
-					Goal:                 "photos",
-					Profile:              "immich-lite",
-					RequiresConfirmation: true,
-					LostFunctions:        []string{"ai-search"},
-					Settings:             map[string]any{"backend": "immich-lite"},
-				})
-			}
+	if photos, ok := catalog.FindUseCase("photos"); includePhotos && ok {
+		if _, installable := photos.InstallingAlternative("ente-photos"); installable {
+			alts = append(alts, ProStarterAlternative{
+				Kind:                 "switch_profile",
+				Goal:                 "photos",
+				Profile:              "ente-photos",
+				RequiresConfirmation: true,
+				LostFunctions:        []string{"ai-search"},
+				Settings:             map[string]any{"backend": "ente-photos"},
+			})
+		}
+		if _, installable := photos.InstallingAlternative("immich-lite"); installable {
+			alts = append(alts, ProStarterAlternative{
+				Kind:                 "switch_profile",
+				Goal:                 "photos",
+				Profile:              "immich-lite",
+				RequiresConfirmation: true,
+				LostFunctions:        []string{"ai-search"},
+				Settings:             map[string]any{"backend": "immich-lite"},
+			})
 		}
 	}
 	return alts

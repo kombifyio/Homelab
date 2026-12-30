@@ -120,19 +120,24 @@ func (w *governedOperationWorkflow) audit(ctx context.Context, rc *workflow.RunC
 
 func (w *governedOperationWorkflow) compensate(ctx context.Context, rc *workflow.RunContext) (workflow.StepResult, error) {
 	input := w.activityInput(rc)
+	input["run_id"] = rc.Run.RunID
 	input["operation_result"] = contextMap(rc, "operation_result")
 	input["compensation_result"] = contextMap(rc, "compensation_result")
 	out, err := rc.Activities.Run(ctx, ActExecuteGovernedCompensation, input, idemKey(rc, "compensate"))
+	finalized, _ := out["run_finalized"].(bool)
 	if out != nil {
-		setContext(rc, "compensation_result", out)
+		delete(out, "run_finalized")
+		rc.Run.Context = workflow.MergeCompensationResultContext(rc.Run.Context, out)
 	}
 	pending, _ := out["pending"].(bool)
-	if err == nil && !pending {
+	if failed, _ := out["compensation_failed"].(bool); err == nil && failed {
+		err = fmt.Errorf("%w: %s", workflow.ErrCompensationFailed, w.operation)
+	} else if err == nil && !pending {
 		if compensated, _ := out["compensated"].(bool); !compensated {
 			err = errors.New("governed compensation has no confirmed recovery result")
 		}
 	}
-	return workflow.StepResult{Output: out, Pending: pending}, err
+	return workflow.StepResult{Output: out, Pending: pending, CompensationFinalized: finalized}, err
 }
 
 func (w *governedOperationWorkflow) validateInput(rc *workflow.RunContext) error {

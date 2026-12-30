@@ -121,6 +121,8 @@
   {#if audienceField.invalid}
     <p
       id={audienceField.errorId}
+      role="alert"
+      tabindex="-1"
       class="field-error"
       data-testid="audience-error"
     >
@@ -155,7 +157,9 @@
     {#if config.network.publicAccess}
       <div class="publication-consequence" role="status">
         <strong>{tr("wizard.users.public.consequence")}</strong>
-        <p id={publicField.errorId}>{tr("wizard.users.public.pending")}</p>
+        <p id={publicField.errorId} class:field-error={publicField.invalid}>
+          {publicField.message || tr("wizard.users.public.pending")}
+        </p>
       </div>
     {:else}<p class="privacy-note">
         <LockKeyhole size={15} aria-hidden="true" />{tr(

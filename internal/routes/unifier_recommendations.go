@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -63,7 +64,8 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 	// receive in full (jobs.UnofferedUseCases); the catalog does not offer it.
 	// An unreadable catalog still withholds the Wiki itself.
 	offerCatalog, _ := stackkitrelease.ResolveUseCaseCatalog()
-	unoffered := jobs.UnofferedUseCases(offerCatalog, features.ManagedWikiInstallEnabled(e.Request.Context(), ownerID, tenantID))
+	wikiEnabled := features.ManagedWikiInstallEnabled(e.Request.Context(), ownerID, tenantID)
+	unoffered := jobs.UnofferedUseCases(offerCatalog, wikiEnabled)
 	request.AvailableGoals = slices.DeleteFunc(slices.Clone(request.AvailableGoals), func(goal string) bool {
 		return slices.Contains(unoffered, strings.ToLower(strings.TrimSpace(goal)))
 	})
@@ -148,7 +150,7 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 		request.ProviderAdmissionChecked = true
 	}
 
-	inventory, inventoryErr := api.fetchRecommendationInventory(e.Request.Context(), tenantID, ownerID)
+	inventory, unassigned, inventoryErr := api.fetchRecommendationInventory(e.Request.Context(), tenantID, ownerID, existingServerID)
 	if inventoryErr != nil {
 		// The recommendation remains a useful answer when registry evidence is
 		// unavailable, but the authority must expose the degraded state instead
@@ -230,25 +232,56 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 			}
 		}
 	}
-	detectedApps := detectExistingServerApps(e.Request.Context(), api.servers, api.services, tenantID, ownerID, existingServerID)
+	found, err := detectExistingServerApps(e.Request.Context(), api.servers, api.services, tenantID, ownerID, existingServerID)
+	if err != nil {
+		httpx.RecordDependencyFailure(e, "unifier_recommendations.detected_apps", err)
+	}
+	search := ""
+	if existingServerID != "" {
+		search = found.search(err)
+	}
+	undecided := false
 	var smartHome *specv2.SmartHomeRecommendation
+	settings := request.UseCaseSettings
 	for _, goal := range request.Goals {
 		if goal == "smart-home" {
 			smartHomeSettings := envelope.SmartHomeSettings
-			if len(smartHomeSettings) == 0 && request.UseCaseSettings != nil {
-				smartHomeSettings = request.UseCaseSettings["smart-home"]
+			if len(smartHomeSettings) == 0 {
+				smartHomeSettings = settings["smart-home"]
+			} else {
+				// Use the very same values for advice and the card. Do not
+				// change the original request or any other use case.
+				settings = make(map[string]map[string]any, len(request.UseCaseSettings)+1)
+				maps.Copy(settings, request.UseCaseSettings)
+				settings["smart-home"] = smartHomeSettings
 			}
-			smartHomeCtx := applyDetectedSmartHomeContext(envelope.SmartHomeContext, smartHomeSettings, detectedApps)
-			value := specv2.RecommendSmartHome(smartHomeCtx, smartHomeSettings)
-			smartHome = &value
+			smartHomeCtx := applyDetectedSmartHomeContext(envelope.SmartHomeContext, smartHomeSettings, found.Apps, found.Linked)
+			// Neither a finding nor its absence answers for the person.
+			undecided = specv2.WantsHomeAssistant(request.Goals, smartHomeSettings) && !specv2.HomeAssistantOriginChosen(smartHomeSettings)
+			if !undecided {
+				value := specv2.RecommendSmartHome(smartHomeCtx, smartHomeSettings)
+				smartHome = &value
+			}
 			break
+		}
+	}
+	// Reuse the offered catalog and the read-only authoring selection. No
+	// CLI invocation, draft update or installation is needed for a card.
+	preview := specv2.PreviewGoalSelection(specv2.WizardIntent{
+		Goals: request.Goals, UseCaseSettings: settings, UseCaseCapabilities: request.UseCaseCapabilities,
+	}, jobs.OfferedUseCaseCatalog(offerCatalog, wikiEnabled), existingServerID != "" && !unassigned)
+	if undecided && preview != nil {
+		if _, offered := preview.Goals["smart-home"]; offered {
+			preview.Goals["smart-home"] = specv2.GoalPreview{Status: "decision"}
 		}
 	}
 	return httpx.Success(e, http.StatusOK, struct {
 		kscore.WizardRecommendationResponse
+		SetupPreview         *specv2.GoalSelectionPreview    `json:"setup_preview,omitempty"`
 		SmartHome            *specv2.SmartHomeRecommendation `json:"smart_home_recommendation,omitempty"`
 		DetectedExistingApps []DetectedExistingApp           `json:"detected_existing_apps,omitempty"`
-	}{response, smartHome, detectedApps})
+		ExistingAppSearch    string                          `json:"existing_app_search,omitempty"`
+	}{response, preview, smartHome, found.Apps, search})
 }
 
 func validateWizardRecommendationRequest(request kscore.WizardRecommendationRequest) string {

@@ -57,6 +57,9 @@ type workerControlRequest struct {
 	// KnownCommands lists the command IDs a binding-aware Guard holds in its
 	// durable journal; they are never offered again.
 	KnownCommands []string `json:"known_commands,omitempty"`
+	// JournalUnreadable: the Guard could not read its journal, so a command
+	// missing from KnownCommands may have run.
+	JournalUnreadable bool `json:"journal_unreadable,omitempty"`
 	// Report is the revisioned outcome of a binding-aware Guard. Its absence
 	// marks a legacy Guard result.
 	Report *guardbinding.ResultReport `json:"report,omitempty"`
@@ -233,7 +236,7 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 func workerPollOptions(auth runtimeAgentAuthContext, request workerControlRequest) agentcontrol.PollOptions {
 	generation := knownCredentialGeneration(auth)
 	opts := agentcontrol.PollOptions{
-		TenantID: auth.TenantID, AgentID: auth.RuntimeAgentID, Capabilities: request.Capabilities, KnownCommands: request.KnownCommands,
+		TenantID: auth.TenantID, AgentID: auth.RuntimeAgentID, Capabilities: request.Capabilities, KnownCommands: request.KnownCommands, JournalUnreadable: request.JournalUnreadable,
 		CurrentGeneration: max(0, generation), ObserveOnly: auth.IdentityBinding != controlplane.IdentityBindingHostKey,
 	}
 	if !opts.ObserveOnly && auth.Worker != nil {

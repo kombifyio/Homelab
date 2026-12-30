@@ -170,7 +170,7 @@ const MANAGED_DOCUMENTS_MEDIA =
 const STANDARD_PROFILE_GOALS = {
   family: ["files", "photos", "media", "vault"],
   "documents-media": ["files", "photos", "media"],
-  "self-employed": ["files", "vault", "mail", "automation"],
+  "self-employed": ["files", "vault", "mail"],
   infinity: ["files", "vault", "mail", "dev"],
 } as const;
 const standardSelection = (process.env.HOMELAB_RUNTIME_E2E_MANAGED_PROFILE ?? "");
@@ -698,7 +698,10 @@ async function createManagedRuntimeStackViaWizard(
     await page.getByTestId("wizard-next").click();
     const photos = page.getByTestId("creation-goal-card-photos");
     await expect(photos).toBeVisible();
-    const fullImmich = photos.getByRole("button").filter({
+    await photos.getByTestId("configure-customize").click();
+    const picker = photos.locator(".app-picker");
+    if (await picker.isVisible()) await picker.click();
+    const fullImmich = photos.locator("button[aria-pressed]").filter({
       has: page.getByText("Immich", { exact: true }),
     });
     await fullImmich.click();
@@ -724,7 +727,7 @@ async function createManagedRuntimeStackViaWizard(
   const expectedOffering = managedOfferingFor(requestedProviderId);
   const providersFieldset = page
     .getByTestId("managed-provider-selector")
-    .locator("fieldset.providers");
+    .locator("fieldset.choices[aria-busy]");
   await expect(providersFieldset).toHaveAttribute("aria-busy", "false", {
     timeout: 30_000,
   });
@@ -878,7 +881,7 @@ async function createManagedRuntimeStackViaWizard(
     }
     if (STANDARD_PROFILE === "self-employed") {
       expect(intent.profile_expansions).toEqual(expect.arrayContaining([
-        expect.objectContaining({ profile: "self-employed", deferred_goals: expect.arrayContaining(["ai"]) }),
+        expect.objectContaining({ profile: "self-employed", deferred_goals: expect.arrayContaining(["automation", "ai"]) }),
       ]));
     }
     if (STANDARD_PROFILE === "family") {
@@ -887,7 +890,9 @@ async function createManagedRuntimeStackViaWizard(
       ]));
     }
     if (intent.goals.includes("photos")) expect(intent.use_case_settings?.photos?.backend).toBe("immich");
-    if (intent.goals.includes("mail")) expect(intent.use_case_settings?.mail?.hosting).toBe("existing");
+    // The pinned mail module uses the existing mailbox by default. It no
+    // longer accepts the former hosting setting.
+    if (intent.goals.includes("mail")) expect(intent.use_case_settings?.mail?.hosting).toBeUndefined();
   }
   if (MANAGED_DOCUMENTS_MEDIA) {
     expect(intent.goals, "Documents & media selects all three use cases").toEqual(

@@ -36,6 +36,9 @@ func (hostedEntitlementGate) AuthorizedGrant(ctx context.Context, entitlement st
 }
 
 func (hostedEntitlementGate) FreshMultiFactor(ctx context.Context, now time.Time, maxAge time.Duration) bool {
+	if !middleware.OwnerInPerson(ctx) {
+		return false
+	}
 	claims, ok := middleware.VerifiedStepUpFromContext(ctx)
 	return ok && claims.FreshMultiFactor(now, maxAge)
 }
@@ -71,6 +74,9 @@ func freshPersonOrActingAgent(ctx context.Context, gate EntitlementGate, now tim
 		if agentID, acting := claims.ActingAgent(); acting {
 			return agentID, true
 		}
+	}
+	if middleware.IsEdgeAuthenticated(ctx) {
+		return "", hostedEntitlementGate{}.FreshMultiFactor(ctx, now, maxAge)
 	}
 	return "", entitlementGateOrHosted(gate).FreshMultiFactor(ctx, now, maxAge)
 }

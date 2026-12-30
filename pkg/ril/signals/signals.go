@@ -15,6 +15,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
+	"github.com/kombifyio/homelab/pkg/ril/incidents"
 )
 
 type Source string
@@ -95,6 +96,34 @@ type Observation struct {
 	// Title and ServiceID are optional approval-card presentation fields.
 	Title     string
 	ServiceID string
+	// Optional adopted-HA incident binding, freshness, consent/cause, and
+	// recurrence fields matching kombify-AI-Platform#8059 rilSignalIngestInputSchema.
+	Summary                string
+	ServerConnectionStatus string
+	ServerFreshness        string
+	FreshnessStatus        string
+	ObservedAt             *time.Time
+	ServiceHealth          string
+	AdoptedService         *bool
+	AdoptionID             string
+	SourceMode             string
+	ContainerID            string
+	SourceRevision         string
+	IncidentKey            string
+	CauseClass             string
+	RepairRefusal          string
+	ErrorCode              string
+	ReasonCodes            []string
+	FunctionalCheckStatus  string
+	RecurrenceCount        int
+	Reopened               bool
+	PriorEpisodeSummary    string
+	PriorEpisodes          []incidents.EpisodeHistoryEntry
+	RepairAction           string
+	RequiresHumanApproval  *bool
+	runtimeServer          *controlplane.ServerRuntime
+	runtimeService         *controlplane.ServiceRuntime
+	runtimeIncident        *incidents.Incident
 }
 
 // Envelope is the stable producer wire. Its JSON names match the public-beta
@@ -117,14 +146,33 @@ type Envelope struct {
 	RequiredScopes    []string `json:"requiredScopes,omitempty"`
 	BindingScope      string   `json:"bindingScope,omitempty"`
 	Title             string   `json:"title,omitempty"`
+	Summary           string   `json:"summary,omitempty"`
 	ServiceID         string   `json:"serviceId,omitempty"`
+	// Freshness and adopted-service incident metadata aligned with
+	// kombify-AI-Platform#8059 rilSignalIngestInputSchema (contracts.ts).
+	ServerConnectionStatus string                          `json:"serverConnectionStatus,omitempty"`
+	ServerFreshness        string                          `json:"serverFreshness,omitempty"`
+	ServiceHealth          string                          `json:"serviceHealth,omitempty"`
+	AdoptedService         *bool                           `json:"adoptedService,omitempty"`
+	ContainerID            string                          `json:"containerId,omitempty"`
+	SourceRevision         string                          `json:"sourceRevision,omitempty"`
+	IncidentKey            string                          `json:"incidentKey,omitempty"`
+	CauseClass             string                          `json:"causeClass,omitempty"`
+	ErrorCode              string                          `json:"errorCode,omitempty"`
+	ReasonCodes            []string                        `json:"reasonCodes,omitempty"`
+	FunctionalCheckStatus  string                          `json:"functionalCheckStatus,omitempty"`
+	RecurrenceCount        int                             `json:"recurrenceCount,omitempty"`
+	Reopened               bool                            `json:"reopened,omitempty"`
+	PriorEpisodeSummary    string                          `json:"priorEpisodeSummary,omitempty"`
+	PriorEpisodes          []incidents.EpisodeHistoryEntry `json:"priorEpisodes,omitempty"`
 	// ManagedFailure stays on the owning Server Manager's delivery lane.
 	// Only the card transaction may stamp a repair action on this observation.
 	ManagedFailure *controlplane.ManagedServiceFailure `json:"managedFailure,omitempty"`
 	RepairAction   string                              `json:"repairAction,omitempty"`
 	// RepairRefusal says why automatic repair did not start for this episode, or
 	// that it has given up (RepairFailed).
-	RepairRefusal string `json:"repairRefusal,omitempty"`
+	RepairRefusal         string `json:"repairRefusal,omitempty"`
+	RequiresHumanApproval *bool  `json:"requiresHumanApproval,omitempty"`
 	// Actionable is true only when Emit committed the governed action card
 	// ActionCardID in the same transaction as this envelope.
 	Actionable bool `json:"actionable,omitempty"`
@@ -203,6 +251,7 @@ func normalizeObservation(input Observation) (Observation, Envelope, error) {
 		RecommendedAction: input.RecommendedAction, TraceID: input.TraceID,
 		AuditID: input.AuditID, Title: input.Title, ServiceID: input.ServiceID,
 	}
+	applyAdoptedHAEnvelopeFields(&envelope, input)
 	if connector != nil {
 		envelope.ConnectorID = connector.ConnectorID
 		envelope.ConnectorGrantID = connector.ConnectorGrantID

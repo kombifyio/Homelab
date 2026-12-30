@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/outcome"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -76,6 +77,11 @@ type PlanSummary struct {
 	Unchanged int `json:"unchanged"`
 }
 
+// DriftServerReader reads the Guard connection observed by the control plane.
+type DriftServerReader interface {
+	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
+}
+
 // DriftCheckConfig holds configuration for drift detection operations. Drift
 // runs on the managed node through the typed StackKits command channel; the
 // control plane never executes a local StackKits CLI for a managed deployment.
@@ -86,6 +92,8 @@ type DriftCheckConfig struct {
 	ReconcileTimeout time.Duration
 	releaseResolver  func() (*stackkitrelease.Release, error)
 	lifecycle        StackKitLifecycleConfig
+	federationLinks  FederationLinkReader
+	servers          DriftServerReader
 }
 
 // DefaultDriftCheckConfig returns a default configuration.
@@ -216,12 +224,7 @@ func DriftCheckHandler(cfg *DriftCheckConfig) JobHandler {
 
 		if err != nil {
 			result.Status = DriftStatusFailed
-			result.ErrorMessage = "Drift check failed"
-			result.ErrorDetails = err.Error()
-			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				result.ErrorMessage = "Drift check timed out"
-				result.ErrorDetails = fmt.Sprintf("Operation exceeded %v timeout", cfg.DetectTimeout)
-			}
+			result.ErrorMessage, result.ErrorDetails = driftDetectFailure(ctx, err, cfg.DetectTimeout)
 			q.UpdateProgress(job.ID, 50, fmt.Sprintf("Drift check failed: %s", result.ErrorMessage))
 		} else if report.Status == "drifted" {
 			result.Status = DriftStatusDrifted
@@ -297,10 +300,33 @@ func DriftCheckHandler(cfg *DriftCheckConfig) JobHandler {
 			if errors.As(err, &refused) {
 				return NewPermanentError(refused)
 			}
-			return wrapDriftError(StepDriftCollectResults, result.ErrorMessage, result.ErrorDetails)
+			failure := wrapDriftError(StepDriftCheckStacks, result.ErrorMessage, result.ErrorDetails)
+			if serverNeverAsked(err) {
+				// The server is off or not connected: the home shows the failed
+				// check, but it is no fault of Homelab (expected_server_state.go).
+				return &expectedServerStateError{Err: failure}
+			}
+			observeDriftLinkFailure(ctx, cfg, job, result.ErrorDetails)
+			return failure
 		}
 		return nil
 	}
+}
+
+// driftDetectFailure names a failed drift detect for the owner and for the
+// error report. A detect that ran out of time says whether the server never
+// took the command (off or not connected) or took it and gave no answer, and
+// keeps the original cause, which the generic timeout text used to hide.
+func driftDetectFailure(ctx context.Context, err error, timeout time.Duration) (message, details string) {
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "Drift check failed", err.Error()
+	}
+	if serverNeverAsked(err) {
+		return "Drift check could not reach the server",
+			fmt.Sprintf("The server did not take the drift check within %v; it is switched off or not connected: %v", timeout, err)
+	}
+	return "Drift check timed out",
+		fmt.Sprintf("Operation exceeded %v timeout: %v", timeout, err)
 }
 
 // DriftResolveHandler reconciles drift of a managed deployment in Advanced

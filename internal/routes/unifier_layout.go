@@ -19,6 +19,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 // LayoutRecommendationRouteConfig wires the layout recommendation routes.
@@ -40,7 +41,14 @@ func NewLayoutWorkerInventory(workers controlplane.WorkerStore) (layoutadvice.Wo
 		return nil, err
 	}
 	return func(ctx context.Context, tenantID, ownerID string) ([]kscore.Worker, error) {
-		inventory, err := api.fetchRecommendationInventory(ctx, tenantID, ownerID)
+		inventory, _, err := api.fetchRecommendationInventory(ctx, tenantID, ownerID, "")
+		// Preserve the registry's heartbeat cut-off when projecting this
+		// inventory to layout advice, which otherwise sees only workers.
+		for index, worker := range inventory.Workers {
+			if inventory.StaleWorkerIDs[worker.ID] {
+				inventory.Workers[index].Status = "stale"
+			}
+		}
 		return inventory.Workers, err
 	}, nil
 }
@@ -50,6 +58,9 @@ func NewLayoutWorkerInventory(workers controlplane.WorkerStore) (layoutadvice.Wo
 // the advice and its execution share one revalidation (owner decision D2).
 func RegisterLayoutRecommendationRoutes(r *httpx.Router, cfg LayoutRecommendationRouteConfig) {
 	h := layoutRecommendationHandlers{service: cfg.Service, features: cfg.Features}
+	r.GET("/api/v1/unifier/layout/blueprints/gallery", h.blueprintGallery)
+	r.POST("/api/v1/unifier/layout/blueprints/preview", h.previewBlueprint)
+	r.POST("/api/v1/unifier/layout/blueprints/fork", h.forkBlueprint)
 	r.POST("/api/v1/unifier/layout/recommendations", h.preview)
 	r.GET("/api/v1/unifier/layout/recommendations", h.list)
 	r.GET("/api/v1/unifier/layout/recommendations/{id}", h.get)
@@ -84,6 +95,50 @@ func (h layoutRecommendationHandlers) scope(e *httpx.Event) (layoutadvice.Scope,
 	}
 	return layoutadvice.Scope{TenantID: tenantID, OwnerID: ownerID, CloudPlacement: cloudPlacement,
 		WikiAdmitted: features.ManagedWikiInstallEnabled(e.Request.Context(), ownerID, tenantID)}, nil
+}
+
+func (h layoutRecommendationHandlers) blueprintGallery(e *httpx.Event) error {
+	scope, err := h.scope(e)
+	if err != nil {
+		return err
+	}
+	view, err := h.service.BlueprintGallery(e.Request.Context(), scope)
+	if err != nil {
+		return layoutAdviceError(e, err)
+	}
+	return httpx.Success(e, http.StatusOK, view)
+}
+
+func (h layoutRecommendationHandlers) previewBlueprint(e *httpx.Event) error {
+	scope, err := h.scope(e)
+	if err != nil {
+		return err
+	}
+	var request layoutadvice.BlueprintRequest
+	if err := decodeClosedJSON(e, &request); err != nil {
+		return err
+	}
+	preview, err := h.service.PreviewBlueprint(e.Request.Context(), scope, request)
+	if err != nil {
+		return layoutAdviceError(e, err)
+	}
+	return httpx.Success(e, http.StatusOK, preview)
+}
+
+func (h layoutRecommendationHandlers) forkBlueprint(e *httpx.Event) error {
+	scope, err := h.scope(e)
+	if err != nil {
+		return err
+	}
+	var request layoutadvice.BlueprintForkInput
+	if err := decodeClosedJSON(e, &request); err != nil {
+		return err
+	}
+	result, err := h.service.ForkBlueprint(e.Request.Context(), scope, request)
+	if err != nil {
+		return layoutAdviceError(e, err)
+	}
+	return httpx.Success(e, http.StatusOK, result)
 }
 
 func (h layoutRecommendationHandlers) preview(e *httpx.Event) error {
@@ -181,6 +236,9 @@ func decodeClosedJSON(e *httpx.Event, target any) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
+		if errors.Is(err, specv2.ErrBlueprintInput) {
+			return layoutAdviceError(e, err)
+		}
 		return httpx.BadRequest(e, "invalid request: "+err.Error())
 	}
 	var trailing any
@@ -200,7 +258,11 @@ func layoutAdviceError(e *httpx.Event, err error) error {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The recommendation changed; reload it", map[string]any{"reason_code": "layout_recommendation_changed", "retryable": true})
 	case errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted):
 		return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled for this selection", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
-	case errors.Is(err, layoutadvice.ErrUnavailable):
+	case errors.Is(err, specv2.ErrBlueprintEvaluation):
+		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "StackKits could not evaluate this configuration", map[string]any{"reason_code": "blueprint_evaluation_failed", "retryable": false})
+	case errors.Is(err, specv2.ErrBlueprintInput):
+		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "Choose one configuration and one target with a valid local binding", map[string]any{"reason_code": "blueprint_input_invalid", "retryable": false})
+	case errors.Is(err, layoutadvice.ErrUnavailable), errors.Is(err, specv2.ErrCandidateValidationBusy):
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Layout recommendations are unavailable", map[string]any{"reason_code": "layout_recommendations_unavailable", "retryable": true})
 	case errors.Is(err, layoutadvice.ErrPinServer):
 		// One answer for a foreign, unknown or bare server: nothing tells

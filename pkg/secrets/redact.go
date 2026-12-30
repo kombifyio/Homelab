@@ -97,6 +97,9 @@ func (r *Redactor) Redact(s string) string {
 	if r == nil || s == "" {
 		return s
 	}
+	if r.fields {
+		s = redactPairing(s)
+	}
 	if strings.IndexByte(s, '"') >= 0 && r.concerns(s) {
 		return r.redactJSON(s)
 	}

@@ -159,6 +159,13 @@ type WizardIntent struct {
 	// day: tool-native, self-hosted-homepage or kombify-native. Empty keeps
 	// the recorded choice (or none for older clients).
 	DashboardSurface string `json:"dashboard_surface,omitempty"`
+	// Language (a BCP 47 tag such as de-AT) and TimeZone (an IANA name) are
+	// what the person's device says about the home. They fill the spec's system
+	// section of a home that has neither yet (applyHomeRegion); an existing home
+	// therefore gets them only with a change that names them. A value StackKits
+	// would not accept keeps the default and refuses nothing.
+	Language string `json:"language,omitempty"`
+	TimeZone string `json:"time_zone,omitempty"`
 	// WorkloadBootstrapLevels overrides the stack's setup depth for the
 	// workload of a selected use case (ADR-0055 §2-§3): clean, identity or
 	// tailored. A use case without an entry inherits install.bootstrapLevel.
@@ -344,22 +351,18 @@ func (intent WizardIntent) Validate() error {
 	if len(intent.PlatformServices) > 0 && intent.KitAssignment.Mode != KitAssignmentFound {
 		return fmt.Errorf("platform services require a new deployment")
 	}
-	profiles := map[string][]string{
-		"infinity":        {"photos", "media", "smart-home", "ai", "game", "automation", "marketplace"},
-		"self-employed":   {"automation", "ai"},
-		"family":          {"smart-home", "photos", "media"},
-		"documents-media": {"photos", "media"},
-	}
+	// Projection also validates stored decisions. The release-specific list
+	// of wishes is enforced at admission, when the person makes the choice.
 	seenProfiles := map[string]bool{}
 	for _, expansion := range intent.ProfileExpansions {
-		allowed, ok := profiles[expansion.Profile]
-		if !ok || seenProfiles[expansion.Profile] {
+		id := strings.TrimSpace(expansion.Profile)
+		if id == "" || id != expansion.Profile || seenProfiles[id] {
 			return fmt.Errorf("specv2: invalid or repeated expansion profile %q", expansion.Profile)
 		}
-		seenProfiles[expansion.Profile] = true
+		seenProfiles[id] = true
 		seenGoals := map[string]bool{}
 		for _, goal := range expansion.DeferredGoals {
-			if !slices.Contains(allowed, goal) || seenGoals[goal] || slices.Contains(intent.Goals, goal) {
+			if goal == "" || goal != strings.TrimSpace(goal) || seenGoals[goal] || slices.Contains(intent.Goals, goal) {
 				return fmt.Errorf("specv2: invalid deferred goal %q for %s", goal, expansion.Profile)
 			}
 			seenGoals[goal] = true
@@ -462,6 +465,9 @@ func (intent WizardIntent) Validate() error {
 	}
 	if !slices.Contains([]string{"", environmentClassLocal, environmentClassCloud}, strings.ToLower(strings.TrimSpace(intent.Server.EnvironmentClass))) {
 		return fmt.Errorf("specv2: server environment_class must be %q or %q", environmentClassLocal, environmentClassCloud)
+	}
+	if err := intent.validateHomeRegion(); err != nil {
+		return err
 	}
 	if err := intent.validateUseCaseAccess(); err != nil {
 		return err

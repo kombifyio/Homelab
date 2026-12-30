@@ -48,7 +48,9 @@ type BackupAdmissionDecision struct {
 
 // BackupAdmission resolves the backup entitlement for one stack.
 // Implementations must be read-only and must fail closed: a missing checker or
-// a check error denies. Stored size never denies (retention-limited backups).
+// a check error denies. Uncapped plans remain retention-limited, while plans
+// carrying a fixed remote-copy byte cap (D-2026-12-25-02: Pro 200 GB Beta /
+// 500 GB regular) enforce that cap against control-plane measured usage.
 //
 // This runs BEFORE the job is enqueued, never inside the handler. Enqueuing
 // first and checking later would already have committed the platform to the

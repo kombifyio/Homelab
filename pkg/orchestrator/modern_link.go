@@ -277,7 +277,7 @@ func (s *LinkRenewalSweeper) SweepOnce(ctx context.Context) ([]string, error) {
 					return started, nil
 				}
 				now := s.cfg.Now().UTC()
-				if !linkRenewalDue(link, now) {
+				if !linkRenewalDue(link, now, runtimes) {
 					continue
 				}
 				jobID, err := s.dispatch(ctx, store, link, runtimes, runtimesKnown, now)
@@ -294,18 +294,74 @@ func (s *LinkRenewalSweeper) SweepOnce(ctx context.Context) ([]string, error) {
 	return started, nil
 }
 
-// linkRenewalDue is decision 6 without the stack's other work: active, not
-// claimed, past its backoff, not waiting for the person (unless the refusal
-// is re-checked before any command), and something due.
-func linkRenewalDue(link controlplane.FederationLink, now time.Time) bool {
-	if link.State != controlplane.FederationLinkActive || now.Before(link.NextAttemptAt) ||
+// Never accelerate a transport failure, changed binding or needs-person refusal.
+func linkAwaitingAddress(link controlplane.FederationLink, now time.Time) bool {
+	return link.Outcome == controlplane.FederationLinkFailed &&
+		link.ReasonCode == stackkitcommand.LinkReasonCloudNoPublicAddress &&
+		link.ReasonServerID == link.CloudServerID && link.CloudServerID != "" &&
+		link.HomeServerID != "" && link.HomeServerID != link.CloudServerID &&
+		link.TenantID != "" && link.StackID != "" &&
+		!link.SourceAt.IsZero() && link.SourceJobID != "" &&
+		now.Sub(link.SourceAt) >= LinkRenewalInterval &&
+		stackkitcommand.ValidLinkPeerAddress(link.CloudAddress)
+}
+
+func onlineLinkPeer(link controlplane.FederationLink, id string, now time.Time, runtimes []controlplane.ServerRuntime) *controlplane.ServerRuntime {
+	var peer *controlplane.ServerRuntime
+	for i := range runtimes {
+		server := &runtimes[i]
+		if server.ID != id {
+			continue
+		}
+		if peer != nil || server.TenantID != link.TenantID || server.StackID != link.StackID ||
+			strings.TrimSpace(server.OwnerSubjectID) == "" ||
+			!jobs.ModernLinkServerOnline(id, runtimes[i:i+1], now) ||
+			!server.LastHeartbeatAt.After(link.SourceAt) || server.LastHeartbeatAt.After(now) {
+			return nil
+		}
+		peer = server
+	}
+	return peer
+}
+
+// The tenant snapshot is only a wake-up hint. The job still resolves both
+// approved agents and re-reads the exact address before its first command.
+func linkAddressReturned(link controlplane.FederationLink, now time.Time, runtimes []controlplane.ServerRuntime) bool {
+	if !linkAwaitingAddress(link, now) {
+		return false
+	}
+	home := onlineLinkPeer(link, link.HomeServerID, now, runtimes)
+	cloud := onlineLinkPeer(link, link.CloudServerID, now, runtimes)
+	if home == nil || cloud == nil || home.OwnerSubjectID != cloud.OwnerSubjectID {
+		return false
+	}
+	address, ok := jobs.ServerPublicIPv4(cloud.Metadata)
+	return ok && address.String() == link.CloudAddress
+}
+
+// Decision 6. The ordinary backoff still applies while an address is absent.
+// The original address in an online pair's inventory can end that wait.
+func linkRenewalDue(link controlplane.FederationLink, now time.Time, runtimes []controlplane.ServerRuntime) bool {
+	if link.State != controlplane.FederationLinkActive ||
 		(link.ClaimedUntil != nil && now.Before(*link.ClaimedUntil)) {
+		return false
+	}
+	if now.Before(link.NextAttemptAt) && !linkAddressReturned(link, now, runtimes) {
 		return false
 	}
 	if link.Outcome == controlplane.FederationLinkNeedsPerson && !jobs.ModernLinkRecheckable(link) {
 		return false
 	}
 	return len(jobs.ModernLinkDue(link, now)) != 0
+}
+
+// Do not mark a newer decision offline or claim a different binding from
+// an earlier tenant snapshot. Every writer rechecks eligibility under lock.
+func sameDueLink(current *controlplane.FederationLink, listed controlplane.FederationLink, now time.Time, runtimes []controlplane.ServerRuntime) bool {
+	return current != nil && current.TenantID == listed.TenantID && current.StackID == listed.StackID &&
+		current.SourceJobID == listed.SourceJobID && current.SourceAt.Equal(listed.SourceAt) &&
+		current.BindingHash == listed.BindingHash && current.UpdatedAt.Equal(listed.UpdatedAt) &&
+		linkRenewalDue(*current, now, runtimes)
 }
 
 // dispatch applies decision 7 to one due row: other work on the stack skips
@@ -342,7 +398,7 @@ func (s *LinkRenewalSweeper) dispatch(ctx context.Context, store controlplane.Fe
 		for _, serverID := range []string{link.HomeServerID, link.CloudServerID} {
 			if !jobs.ModernLinkServerOnline(serverID, runtimes, now) {
 				return "", store.UpdateFederationLink(ctx, link.TenantID, link.StackID, func(current *controlplane.FederationLink) (*controlplane.FederationLink, error) {
-					if current == nil || current.State != controlplane.FederationLinkActive ||
+					if !sameDueLink(current, link, now, runtimes) ||
 						(current.Outcome == controlplane.FederationLinkWaiting && current.ReasonServerID == serverID) {
 						return nil, nil
 					}
@@ -357,7 +413,7 @@ func (s *LinkRenewalSweeper) dispatch(ctx context.Context, store controlplane.Fe
 	claimed := false
 	claimUntil := now.Add(linkRenewalClaimFor)
 	if err := store.UpdateFederationLink(ctx, link.TenantID, link.StackID, func(current *controlplane.FederationLink) (*controlplane.FederationLink, error) {
-		if current == nil || !linkRenewalDue(*current, now) {
+		if !sameDueLink(current, link, now, runtimes) {
 			return nil, nil
 		}
 		next := *current

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -176,7 +177,15 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 			projectCtx = specv2.WithModernPublications(projectCtx)
 		}
 	}
-	projection, projectErr := h.cfg.Projector.Project(projectCtx, seed, request.Intent, request.Intent.HomelabID)
+	// An undecided Smart Home is left out before anything is projected, and the
+	// answer is never valid: the run refuses the same selection.
+	projected := request.Intent
+	undecided := specv2.WantsHomeAssistant(projected.Goals, projected.UseCaseSettings["smart-home"]) &&
+		!specv2.HomeAssistantOriginChosen(projected.UseCaseSettings["smart-home"]) && !(existingDeployment && specv2.CarriesSmartHome(seed))
+	if undecided {
+		projected = specv2.WithoutSmartHome(projected)
+	}
+	projection, projectErr := h.cfg.Projector.Project(projectCtx, seed, projected, projected.HomelabID)
 	if projectErr != nil {
 		var blocked *specv2.UseCaseAccessProjectionError
 		if errors.As(projectErr, &blocked) {
@@ -215,6 +224,9 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 		"unmapped_goals":        projection.UnmappedGoals,
 		"unmapped_purpose":      projection.UnmappedPurpose,
 	}
+	if undecided {
+		response["unmapped_goals"] = append(slices.Clone(projection.UnmappedGoals), "smart-home")
+	}
 	if installZonePending {
 		response["install_zone_pending"] = true
 	}
@@ -222,12 +234,17 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 		response["intent_adjustments"] = request.intentAdjustments
 		response["effective_intent"] = request.Intent
 	}
-	var detectedApps []DetectedExistingApp
+	var found serverApps
 	if existingServerID := strings.TrimSpace(request.Intent.Server.ExistingServerID); existingServerID != "" {
 		tenantID, _ := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, "homelab.wizard.preview")
-		detectedApps = detectExistingServerApps(e.Request.Context(), h.cfg.Servers, h.cfg.Services, tenantID, ownerID, existingServerID)
-		if len(detectedApps) > 0 {
-			response["detected_existing_apps"] = detectedApps
+		var detectErr error
+		found, detectErr = detectExistingServerApps(e.Request.Context(), h.cfg.Servers, h.cfg.Services, tenantID, ownerID, existingServerID)
+		if detectErr != nil {
+			httpx.RecordDependencyFailure(e, "wizard_preview.detected_apps", detectErr)
+		}
+		response["existing_app_search"] = found.search(detectErr)
+		if len(found.Apps) > 0 {
+			response["detected_existing_apps"] = found.Apps
 		}
 	}
 	for _, goal := range request.Intent.Goals {
@@ -239,8 +256,11 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 					smartHomeCtx.Existing = true
 				}
 			}
-			smartHomeCtx = applyDetectedSmartHomeContext(smartHomeCtx, request.Intent.UseCaseSettings["smart-home"], detectedApps)
-			response["smart_home_recommendation"] = specv2.RecommendSmartHome(smartHomeCtx, request.Intent.UseCaseSettings["smart-home"])
+			settings := request.Intent.UseCaseSettings["smart-home"]
+			smartHomeCtx = applyDetectedSmartHomeContext(smartHomeCtx, settings, found.Apps, found.Linked)
+			if !undecided {
+				response["smart_home_recommendation"] = specv2.RecommendSmartHome(smartHomeCtx, settings)
+			}
 			break
 		}
 	}
@@ -252,6 +272,9 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 		// data for the review step, not an HTTP failure.
 		response[wizardResponseValidKey] = false
 		response["validate_error"] = validateErr.Error()
+	} else if undecided {
+		response[wizardResponseValidKey] = false
+		response["validate_error"] = "Choose whether to use a Home Assistant you already have or to set up a new one"
 	}
 	return httpx.Success(e, http.StatusOK, response)
 }
@@ -291,7 +314,7 @@ func (h wizardRouteHandlers) decodeWizardPreview(e *httpx.Event) (wizardPreviewR
 		})
 		return request, true
 	}
-	return request, !stacks.BindWizardPlatformWorkloads(e, &request.Intent)
+	return request, !stacks.AdmitWizardCatalogChoices(e, &request.Intent)
 }
 
 func (h wizardRouteHandlers) previewSeed(e *httpx.Event, request wizardPreviewRequest) (map[string]any, error) {

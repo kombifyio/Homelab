@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="NoInternetTitle" xml:space="preserve"><value>你没有连接到互联网</value></data>
+  <data name="NoInternetText" xml:space="preserve"><value>Homelab Runtime 需要互联网。请检查 Wi‑Fi 或网线。连接恢复后会自动继续。</value></data>
+  <data name="NoAnswerTitle" xml:space="preserve"><value>kombify 暂时没有响应</value></data>
+  <data name="NoAnswerText" xml:space="preserve"><value>Homelab Runtime 会继续尝试，kombify 恢复响应后会自动继续。</value></data>
+  <data name="ServerNoAnswerTitle" xml:space="preserve"><value>你的服务器暂时没有响应</value></data>
+  <data name="ServerNoAnswerText" xml:space="preserve"><value>请检查服务器是否已开机，以及这台电脑是否已连接到网络。服务器恢复响应后会自动继续。</value></data>
+  <data name="LocalNoAnswerTitle" xml:space="preserve"><value>Homelab Runtime 在这台电脑上没有响应</value></data>
+  <data name="LocalNoAnswerText" xml:space="preserve"><value>选择“重试”即可重新启动。</value></data>
+  <data name="TryAgain" xml:space="preserve"><value>重试</value></data>
+  <data name="Trying" xml:space="preserve"><value>正在重试…</value></data>
+  <data name="WhatHappened" xml:space="preserve"><value>发生了什么</value></data>
+  <data name="MaybeSignIn" xml:space="preserve"><value>有些网络（例如酒店网络）需要先在浏览器中登录。</value></data>
+  <data name="NetworkSignInTitle" xml:space="preserve"><value>此网络可能需要登录</value></data>
+  <data name="NetworkSignInText" xml:space="preserve"><value>请打开浏览器并登录该网络。之后这里会自动继续。</value></data>
+  <data name="NotSecureTitle" xml:space="preserve"><value>与 kombify 的连接不安全</value></data>
+  <data name="NotSecureText" xml:space="preserve"><value>可能有人在中间拦截，因此 Homelab Runtime 在此停止。请检查这台电脑的日期和时间。在酒店或咖啡馆，请先在浏览器中登录网络。</value></data>
+  <data name="ServerNotSecureTitle" xml:space="preserve"><value>与你的服务器的连接不安全</value></data>
+  <data name="ServerNotSecureText" xml:space="preserve"><value>可能有人在中间拦截，或者你的服务器证书无效，因此 Homelab Runtime 在此停止。请检查这台电脑和服务器的日期和时间。</value></data>
+  <data name="OpenBrowser" xml:space="preserve"><value>打开浏览器</value></data>
+  <data name="GetHelp" xml:space="preserve"><value>获取帮助</value></data>
+  <data name="ReasonDisconnected" xml:space="preserve"><value>这台电脑没有网络连接。</value></data>
+  <data name="ReasonNoInternet" xml:space="preserve"><value>Windows 报告无法访问互联网。</value></data>
+  <data name="ReasonPortal" xml:space="preserve"><value>Windows 报告互联网访问受限。该网络有自己的登录页面。</value></data>
+  <data name="ReasonProxy" xml:space="preserve"><value>网络要求先登录才允许连接（代理）。</value></data>
+  <data name="ReasonRedirect" xml:space="preserve"><value>响应指向了另一个地址，而不是 Homelab Runtime。</value></data>
+  <data name="ReasonName" xml:space="preserve"><value>找不到服务器的名称（DNS）。</value></data>
+  <data name="ReasonNoReply" xml:space="preserve"><value>服务器没有及时响应。</value></data>
+  <data name="ReasonBroken" xml:space="preserve"><value>与服务器的连接失败或中断。</value></data>
+  <data name="ReasonHttp" xml:space="preserve"><value>服务器前端的服务报告服务器不可用。</value></data>
+  <data name="ReasonCertName" xml:space="preserve"><value>证书属于另一个地址。</value></data>
+  <data name="ReasonCertDate" xml:space="preserve"><value>证书已过期或尚未生效。原因可能是这台电脑的时钟不准。</value></data>
+  <data name="ReasonCertRevoked" xml:space="preserve"><value>证书已被吊销。</value></data>
+  <data name="ReasonCertInvalid" xml:space="preserve"><value>证书不受信任。</value></data>
+</root>

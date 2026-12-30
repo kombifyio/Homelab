@@ -51,7 +51,6 @@ import (
 // HOMELAB_V2_AUTH_API_AUDIENCE=https://api.kombify.io. Unset, the sign-in asks
 // for no API audience and this route forwards nothing.
 const (
-	deviceEnrollPath = "/api/v2/auth/device/enroll"
 	// deviceEnrollBodyLimit bounds the §4 body (platform, custody_class,
 	// display_name, device_ref, app_id), not the proof.
 	deviceEnrollBodyLimit = 2048

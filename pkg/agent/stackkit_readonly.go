@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
@@ -124,6 +125,13 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	}
 	process.Dir = dir
 	process.Env = stackKitChildEnvironment(os.Environ())
+	// An observation never wakes a stopped engine, whatever the release asks. A
+	// run that finishes approved work on the home may need the engine.
+	if !run.Continues && !run.Undoes {
+		if err := containerruntime.KeepEngineAsleep(runCtx, process); err != nil {
+			return ReadOnlyResult{}, err
+		}
+	}
 	process.Stdout = stdout
 	process.Stderr = io.Writer(stderr)
 	result := ReadOnlyResult{ReleaseVersion: release.Receipt().Version}
@@ -200,4 +208,17 @@ var backupEnsureHelpLine = regexp.MustCompile(`(?m)^\s+ensure\s`)
 func (executor *StackKitExecutor) BackupEnsureSupported(ctx context.Context) bool {
 	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"backup", "--help"}, Timeout: hostSecurityHelpTimeout})
 	return err == nil && result.ExitCode == 0 && backupEnsureHelpLine.Match(result.Stdout)
+}
+
+var connectorHelpLine = regexp.MustCompile(`(?m)^\s+connector\s`)
+
+// ConnectorSupported reports whether the pinned StackKits release ships
+// `stackkit connector`, by the CLI's own command list. known is false when the
+// CLI did not answer.
+func (executor *StackKitExecutor) ConnectorSupported(ctx context.Context) (supported, known bool) {
+	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"--help"}, Timeout: hostSecurityHelpTimeout})
+	if err != nil || result.ExitCode != 0 {
+		return false, false
+	}
+	return connectorHelpLine.Match(result.Stdout), true
 }

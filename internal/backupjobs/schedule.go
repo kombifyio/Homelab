@@ -52,32 +52,6 @@ type Schedule struct {
 	Enabled        bool
 }
 
-func (s Schedule) normalize() (Schedule, error) {
-	s.TenantID = strings.TrimSpace(s.TenantID)
-	s.StackID = strings.TrimSpace(s.StackID)
-	s.OwnerID = strings.TrimSpace(s.OwnerID)
-	s.StackName = strings.TrimSpace(s.StackName)
-	if s.TenantID == "" || s.StackID == "" {
-		return Schedule{}, fmt.Errorf("backup schedule requires exact tenant and stack identity")
-	}
-	switch s.Cadence {
-	case CadenceHourly, CadenceDaily, CadenceWeekly:
-	default:
-		return Schedule{}, fmt.Errorf("backup schedule cadence %q is not admissible", s.Cadence)
-	}
-	if s.HourUTC < 0 || s.HourUTC > 23 || s.MinuteUTC < 0 || s.MinuteUTC > 59 {
-		return Schedule{}, fmt.Errorf("backup schedule time must be a valid UTC hour and minute")
-	}
-	if s.WeekdayUTC == "" {
-		s.WeekdayUTC = "sunday"
-	}
-	s.WeekdayUTC = strings.ToLower(s.WeekdayUTC)
-	if _, ok := weekdayIndex[s.WeekdayUTC]; !ok {
-		return Schedule{}, fmt.Errorf("backup schedule weekday %q is not admissible", s.WeekdayUTC)
-	}
-	return s, nil
-}
-
 // NextDue returns the first firing strictly after after. Jitter is not applied
 // here: the schedule is deterministic so a missed pass cannot silently shift a
 // stack's slot, and spreading load is the scanner's batch size to solve.
@@ -126,7 +100,17 @@ type Due struct {
 var ErrSlotClaimed = errors.New("backupjobs: schedule slot is not free")
 
 // Store persists and reads the projection.
-type Store struct{ db *sql.DB }
+type Store struct {
+	db             *sql.DB
+	checkKeyChange func(context.Context, string, string, string) error
+}
+
+// WithKeyChangeCheck gives the in-process ledger a read-only inventory
+// operation. A worker without it cannot retire a store of a pending change.
+func (s *Store) WithKeyChangeCheck(check func(context.Context, string, string, string) error) *Store {
+	s.checkKeyChange = check
+	return s
+}
 
 const dispatchAdmissionTimeout = time.Minute
 

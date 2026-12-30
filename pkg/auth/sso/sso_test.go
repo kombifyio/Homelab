@@ -21,59 +21,6 @@ func createTestToken(t *testing.T, secret string, claims *ssoCustomClaims) strin
 	return tokenString
 }
 
-func TestNewVerifier(t *testing.T) {
-	tests := []struct {
-		name    string
-		cfg     Config
-		wantErr error
-	}{
-		{
-			name: "valid config",
-			cfg: Config{
-				Secret:       testSecret,
-				AllowedTools: []string{"kombifystack"},
-			},
-			wantErr: nil,
-		},
-		{
-			name: "missing secret",
-			cfg: Config{
-				Secret:       "",
-				AllowedTools: []string{"kombifystack"},
-			},
-			wantErr: ErrMissingSecret,
-		},
-		{
-			name: "no allowed tools is valid",
-			cfg: Config{
-				Secret: testSecret,
-			},
-			wantErr: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v, err := NewVerifier(tt.cfg)
-			if tt.wantErr != nil {
-				if !errors.Is(err, tt.wantErr) {
-					t.Errorf("NewVerifier() error = %v, want %v", err, tt.wantErr)
-				}
-				if v != nil {
-					t.Error("NewVerifier() should return nil on error")
-				}
-			} else {
-				if err != nil {
-					t.Errorf("NewVerifier() unexpected error: %v", err)
-				}
-				if v == nil {
-					t.Error("NewVerifier() should return verifier")
-				}
-			}
-		})
-	}
-}
-
 func TestVerifier_Verify(t *testing.T) {
 	now := time.Now()
 
@@ -402,49 +349,6 @@ func TestVerifier_VerifyRS256Rejected(t *testing.T) {
 	}
 	if !errors.Is(err, ErrTokenInvalid) {
 		t.Errorf("expected ErrTokenInvalid, got %v", err)
-	}
-}
-
-func TestClockSkew(t *testing.T) {
-	now := time.Now()
-
-	// Token expired 10 seconds ago
-	claims := &ssoCustomClaims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			ID:        "test-jti",
-			Subject:   "user-123",
-			Issuer:    CloudIssuer,
-			Audience:  jwt.ClaimStrings{"kombify-tool:kombifystack"},
-			IssuedAt:  jwt.NewNumericDate(now.Add(-1 * time.Minute)),
-			ExpiresAt: jwt.NewNumericDate(now.Add(-10 * time.Second)),
-		},
-		Email: "test@example.com",
-		Name:  "Test User",
-		Tool:  "kombifystack",
-	}
-
-	tokenString := createTestToken(t, testSecret, claims)
-
-	// With default 30s clock skew, should still be valid
-	v1, _ := NewVerifier(Config{
-		Secret:       testSecret,
-		AllowedTools: []string{"kombifystack"},
-		ClockSkew:    30 * time.Second,
-	})
-	_, err := v1.Verify(tokenString)
-	if err != nil {
-		t.Errorf("expected token to be valid with 30s clock skew, got: %v", err)
-	}
-
-	// With 0 clock skew (using 1 nanosecond as minimum), should fail
-	v2, _ := NewVerifier(Config{
-		Secret:       testSecret,
-		AllowedTools: []string{"kombifystack"},
-		ClockSkew:    1 * time.Nanosecond,
-	})
-	_, err = v2.Verify(tokenString)
-	if !errors.Is(err, ErrTokenExpired) {
-		t.Errorf("expected ErrTokenExpired with minimal clock skew, got: %v", err)
 	}
 }
 

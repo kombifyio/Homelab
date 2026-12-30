@@ -100,9 +100,11 @@ type Release struct {
 	receipt        Receipt
 	// advancedOperations is the stackkit.advanced-operations/v1 catalog the
 	// release shipped; nil when the release predates the catalog.
-	advancedOperations []byte
-	verifyExpectedPlan bool
-	restartOwnerStop   bool
+	advancedOperations  []byte
+	verifyExpectedPlan  bool
+	restartOwnerStop    bool
+	candidateValidation bool
+	confirmAccess       bool
 	// rilPrimitiveHashes is id -> contract hash of each executor-bound
 	// primitive the authenticated executable declares exactly once.
 	rilPrimitiveHashes map[string]string
@@ -291,14 +293,16 @@ func (cache Cache) Resolve(pin Pin) (Release, error) {
 	}
 
 	return Release{
-		binaryPath:         binaryPath,
-		installDir:         installDir,
-		receiptPath:        receiptPath,
-		receipt:            receipt,
-		advancedOperations: catalog,
-		verifyExpectedPlan: current.verifyExpectedPlan,
-		restartOwnerStop:   current.restartOwnerStop,
-		rilPrimitiveHashes: current.rilPrimitiveHashes,
+		binaryPath:          binaryPath,
+		installDir:          installDir,
+		receiptPath:         receiptPath,
+		receipt:             receipt,
+		advancedOperations:  catalog,
+		verifyExpectedPlan:  current.verifyExpectedPlan,
+		restartOwnerStop:    current.restartOwnerStop,
+		candidateValidation: current.candidateValidation,
+		confirmAccess:       current.confirmAccess,
+		rilPrimitiveHashes:  current.rilPrimitiveHashes,
 	}, nil
 }
 
@@ -339,13 +343,15 @@ func resolveArtifactPin(pin Pin, pinPath string) (Release, error) {
 		channel = "internal-preview"
 	}
 	return Release{
-		advancedOperations: catalog,
-		verifyExpectedPlan: current.verifyExpectedPlan,
-		restartOwnerStop:   current.restartOwnerStop,
-		rilPrimitiveHashes: current.rilPrimitiveHashes,
-		binaryPath:         binaryPath,
-		installDir:         filepath.Dir(binaryPath),
-		receiptPath:        pinPath,
+		advancedOperations:  catalog,
+		verifyExpectedPlan:  current.verifyExpectedPlan,
+		restartOwnerStop:    current.restartOwnerStop,
+		candidateValidation: current.candidateValidation,
+		confirmAccess:       current.confirmAccess,
+		rilPrimitiveHashes:  current.rilPrimitiveHashes,
+		binaryPath:          binaryPath,
+		installDir:          filepath.Dir(binaryPath),
+		receiptPath:         pinPath,
 		receipt: Receipt{
 			Candidate:     pin.Candidate,
 			SchemaVersion: pin.SchemaVersion,
@@ -657,10 +663,12 @@ func decodeStrict(data []byte, target any) error {
 }
 
 type fileDigest struct {
-	sha256             string
-	size               int64
-	verifyExpectedPlan bool
-	restartOwnerStop   bool
+	sha256              string
+	size                int64
+	verifyExpectedPlan  bool
+	restartOwnerStop    bool
+	candidateValidation bool
+	confirmAccess       bool
 	// rilPrimitiveHashes is id -> contract hash of each executor-bound
 	// primitive the authenticated executable declares exactly once.
 	rilPrimitiveHashes map[string]string

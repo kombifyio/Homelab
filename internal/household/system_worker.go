@@ -88,7 +88,8 @@ func (r systemIdentity) Project(ctx context.Context, t Target, p IdentityProject
 		TenantID: t.TenantID, OwnerID: t.OwnerID, DeploymentID: t.StackID, Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT,
 		OwnerApproved: true, ExpectedAgentID: t.AgentID, ExpectedStackKitInstanceID: t.StackKitInstanceID,
 		HouseholdProjectionKey: p.Key, HouseholdProjectionRevision: p.Revision, HouseholdProjectionAction: p.Action,
-		HouseholdUsername: p.Username, HouseholdEmail: p.Email, HouseholdDisplayName: p.DisplayName, HouseholdApps: p.Apps.Apps, HouseholdAppsSet: p.Apps.Set})
+		HouseholdUsername: p.Username, HouseholdEmail: p.Email, HouseholdDisplayName: p.DisplayName, HouseholdApps: p.Apps.Apps, HouseholdAppsSet: p.Apps.Set,
+		HouseholdApproveExpiredReissue: p.ApproveExpiredReissue, HouseholdPasskeyReset: p.PasskeyReset})
 	if err != nil {
 		return Invitation{}, err
 	}
@@ -100,15 +101,20 @@ func (r systemIdentity) Project(ctx context.Context, t Target, p IdentityProject
 		Data json.RawMessage `json:"data"`
 	}
 	var data struct {
-		Username  string `json:"username"`
-		Status    string `json:"status"`
-		SetupURL  string `json:"setupURL"`
-		ExpiresAt string `json:"expiresAt"`
+		Username     string `json:"username"`
+		Status       string `json:"status"`
+		SetupURL     string `json:"setupURL"`
+		ExpiresAt    string `json:"expiresAt"`
+		PasskeyReset bool   `json:"passkeyReset"`
 	}
 	if json.Unmarshal(result.SensitiveResultJson, &envelope) != nil || json.Unmarshal(envelope.Data, &data) != nil {
 		return Invitation{}, errors.New("household enrollment response invalid")
 	}
 	defer clear(envelope.Data)
+	// Never report a reset the node did not confirm.
+	if p.PasskeyReset != "" && !data.PasskeyReset {
+		return Invitation{}, errors.New("household passkey reset is not confirmed by the node")
+	}
 	invite := Invitation{Username: data.Username, Status: data.Status, ActivationURL: data.SetupURL}
 	if expires, err := time.Parse(time.RFC3339, strings.TrimSpace(data.ExpiresAt)); err == nil {
 		invite.ExpiresAt = &expires
@@ -157,7 +163,7 @@ func (r systemIdentity) RemoveLegacyHouseholdUser(ctx context.Context, t Target,
 }
 
 // The private worker has no legacy unfenced mutation surface.
-func (systemIdentity) Invite(context.Context, Target, string, string, string, AppGrant) (Invitation, error) {
+func (systemIdentity) Invite(context.Context, Target, string, string, string, AppGrant, bool) (Invitation, error) {
 	return Invitation{}, errors.New("revision required")
 }
 func (systemIdentity) Remove(context.Context, Target, string) error {

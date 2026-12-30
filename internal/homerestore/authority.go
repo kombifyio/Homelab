@@ -13,6 +13,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/managedstackkit"
 	"github.com/kombifyio/homelab/internal/notifications"
+	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -69,7 +70,7 @@ func (s *Service) Pending(ctx context.Context, tenantID, stackID, jobID, serverI
 		// job to another one has an older number. A plan that is back takes back
 		// the end its copy was given for later.
 		return tx.QueryRowContext(ctx, `
-			UPDATE stack_home_restores SET attempts = attempts + 1, job_id = $3, server_id = $4, last_error = '', store_wipe_after = NULL, store_given_up = false,
+			UPDATE stack_home_restores SET attempts = attempts + 1, job_id = $3, server_id = $4, last_error = '', store_wipe_after = NULL, `+backupstore.ClearCopyRelease+`, store_given_up = false,
 				opened_at = CASE WHEN server_id = $4 THEN opened_at END,
 				data_restored_at = CASE WHEN server_id = $4 THEN data_restored_at END
 			WHERE tenant_id = $1 AND id = $2

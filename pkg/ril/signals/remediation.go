@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/incidents"
 )
 
 // RemediationSubject is the tenant-scoped identity a remediation template may
@@ -17,6 +19,12 @@ type RemediationSubject struct {
 	AlertRule      string
 	Source         Source
 	Severity       Severity
+	IncidentKey    string
+	ContainerID    string
+	RepairAction   string
+	Server         *controlplane.ServerRuntime
+	Service        *controlplane.ServiceRuntime
+	Incident       *incidents.Incident
 }
 
 // RemediationTemplate builds the governed action template for one remediable

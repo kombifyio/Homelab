@@ -5,7 +5,7 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { sentrySvelteKit } from "@sentry/sveltekit";
 import tailwindcss from "@tailwindcss/vite";
 import { mdsvex } from "mdsvex";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig, type ViteUserConfig } from "vite-plus";
 import {
@@ -13,17 +13,26 @@ import {
   wizardStepRestrictedImports,
 } from "./lint-restrictions.mjs";
 
-const appVersion = readFileSync(
-  new URL("../VERSION", import.meta.url),
-  "utf-8",
-).trim();
+// A release build passes its version. The public source tree carries it in a
+// generated VERSION file. Every other build shows the version baseline.
+const publicVersionFile = new URL("../VERSION", import.meta.url);
+const appVersion: string =
+  process.env.HOMELAB_PRODUCT_VERSION ||
+  (existsSync(publicVersionFile)
+    ? readFileSync(publicVersionFile, "utf-8").trim()
+    : JSON.parse(
+        readFileSync(
+          new URL("../.kombify/version-policy.json", import.meta.url),
+          "utf-8",
+        ),
+      ).baseline);
 if (
   !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(
     appVersion,
   )
 ) {
   throw new Error(
-    `Committed VERSION must be SemVer; got ${JSON.stringify(appVersion)}`,
+    `The product version must be SemVer; got ${JSON.stringify(appVersion)}`,
   );
 }
 

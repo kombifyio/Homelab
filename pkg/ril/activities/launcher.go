@@ -74,7 +74,10 @@ func (l *RemediationLauncher) Admit(ctx context.Context, input actions.BeginExec
 	// Decision. Begin commits the exact lease and fenced execution together,
 	// so a lost workflow-start response safely resumes that same admitted
 	// execution without minting another lease.
-	if awaitingDecision || card.Status == "executing" || card.Status == "verifying" {
+	// A revision fence belongs to the card, never to the durable workflow
+	// input. Also reject a stale approved card before starting a workflow.
+	if awaitingDecision || card.Status == "executing" || card.Status == "verifying" ||
+		(card.Status == string(actions.StatusApproved) && card.ExpectedInventoryRevision > 0) {
 		begun, beginErr := l.Authority.Begin(ctx, input)
 		if beginErr != nil {
 			return nil, false, beginErr
@@ -183,6 +186,8 @@ func failureFromReason(reason string) error {
 		return actions.ErrConnectorBindingRequired
 	case "connector_grant_insufficient":
 		return actions.ErrConnectorGrantInsufficient
+	case "outcome_unresolved":
+		return fmt.Errorf("%w: %w", actions.ErrExecutionAdmission, actions.ErrOutcomeUnresolved)
 	case "execution_admission_rejected":
 		return actions.ErrExecutionAdmission
 	case "execution_in_progress":

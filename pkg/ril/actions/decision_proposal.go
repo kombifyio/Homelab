@@ -58,10 +58,23 @@ func proposalMatchesRevision(raw string, revision int64) bool {
 // re-prepared proposal of an unchanged server and generation carries the
 // fresh bound; a VM lease's window is the lease's and stays frozen.
 func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, cardID string, requester DecisionRequester) (*DecisionProposal, error) {
+	if err := s.requireCommandChannel(); err != nil {
+		return nil, err
+	}
 	if tenant == "" || owner == "" || cardID == "" || requester.ID == "" || (requester.Kind != "service" && requester.Kind != "agent_instance") {
 		return nil, ErrExecutionAdmission
 	}
+	if s.executorBound.Decidable != nil {
+		card, err := s.Get(ctx, tenant, owner, cardID)
+		if err != nil {
+			return nil, err
+		}
+		if err = s.executorBound.Decidable(ctx, card); err != nil {
+			return nil, err
+		}
+	}
 	var result *DecisionProposal
+	var stale error
 	err := s.withTenant(ctx, tenant, func(tx *sql.Tx) error {
 		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `SELECT `+governedCardColumns+` FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND card_kind='governed-action' FOR UPDATE`, tenant, owner, cardID))
 		if err != nil {
@@ -85,6 +98,11 @@ func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, 
 		}
 		if err != nil || revision < 1 {
 			return fmt.Errorf("%w: current lifecycle unavailable", ErrExecutionAdmission)
+		}
+		// A gateway callback can prepare this card independently of Begin.
+		// Check under the same locks used to freeze the decision.
+		if stale = card.checkInventoryRevision(authority.InventoryRevision); stale != nil {
+			return retireStaleInventoryTx(ctx, tx, card, "", time.Now().UTC())
 		}
 		expires := authority.ValidUntil.Unix()
 		if stored != "" {
@@ -150,5 +168,8 @@ func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, 
 		result = &proposal
 		return nil
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	return result, stale
 }

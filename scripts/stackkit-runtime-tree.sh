@@ -23,6 +23,19 @@ candidate=${6:-}
 case "$arch" in amd64|arm64) ;; *) echo "unsupported architecture: $arch" >&2; exit 64 ;; esac
 : "${STACKKIT_RELEASE_KIT:?}" "${STACKKIT_RELEASE_TAG:?}" "${STACKKIT_RELEASE_ARCHIVE_SHA256:?}" "${STACKKIT_RELEASE_INDEX_SHA256:?}"
 
+# Check whether the exact released binary carries the typed candidate validator
+# marker. Strict enforcement is opt-in (STACKKIT_REQUIRE_CANDIDATE_VALIDATION=1)
+# until depot-matrix.json pins a StackKits CLI release containing the marker;
+# runtime import validation stays fail-closed regardless.
+candidate_validation_marker='stackkit.binary-capabilities/v1:{"capabilities":["stackkit.resolve.candidate-result.v2"]}:end-stackkit.binary-capabilities'
+if ! LC_ALL=C grep -Fq "$candidate_validation_marker" "$release/stackkit"; then
+  if [ "${STACKKIT_REQUIRE_CANDIDATE_VALIDATION:-0}" = "1" ]; then
+    echo "Pinned StackKits release $STACKKIT_RELEASE_TAG lacks native import candidate validation" >&2
+    exit 1
+  fi
+  echo "notice: pinned StackKits release $STACKKIT_RELEASE_TAG lacks stackkit.resolve.candidate-result.v2; native import candidate validation will fail closed until a newer StackKits CLI release is pinned" >&2
+fi
+
 root="$out/.stackkit"
 mkdir -p "$root/bin"
 # StackKits resolves its packaged executors and offline provider closure beside

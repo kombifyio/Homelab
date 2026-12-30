@@ -44,6 +44,25 @@ type InventoryNodeFact struct {
 	StorageGB                   int                       `json:"storageGB,omitempty"`
 	Accelerators                []InventoryAccelerator    `json:"accelerators,omitempty"`
 	StorageCapacity             *InventoryStorageCapacity `json:"storageCapacity,omitempty"`
+	// ObservedOS and ObservedUsage reach only a StackKits release that reports
+	// a technical fit (PreviewBlueprint); an earlier Inventory refuses both.
+	ObservedOS    *InventoryOS    `json:"observedOS,omitempty"`
+	ObservedUsage *InventoryUsage `json:"observedUsage,omitempty"`
+}
+
+// InventoryOS is the operating system read on the node, always complete.
+type InventoryOS struct {
+	Family       string `json:"family"`
+	Distribution string `json:"distribution"`
+	Version      string `json:"version"`
+}
+
+// InventoryUsage preserves the difference between an idle server and one
+// without an observation. Keep all three axes, including measured zeros.
+type InventoryUsage struct {
+	CPUCores  float64 `json:"cpuCores"`
+	RAMGB     float64 `json:"ramGB"`
+	StorageGB float64 `json:"storageGB"`
 }
 
 // InventoryStorageCapacity is one observed data-root filesystem fact.
@@ -63,6 +82,8 @@ type InventoryAccelerator struct {
 
 // FeasibilityReport is the StackKits feasibility evidence.
 type FeasibilityReport struct {
+	// Preserve the pinned compiler's setup steps, conflicts and repair options.
+	Setup           json.RawMessage       `json:"setup,omitempty"`
 	APIVersion      string                `json:"apiVersion"`
 	Kind            string                `json:"kind"`
 	CLIVersion      string                `json:"cliVersion"`

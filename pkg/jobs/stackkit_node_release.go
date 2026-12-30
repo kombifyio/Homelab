@@ -89,6 +89,9 @@ var (
 	ErrUpgradeNeedsTargetCLI = errors.New("the server's StackKits command is too old to run this update; start the update from the server page in Homelab")
 	// ErrUpgradeSourceTooOld refuses an upgrade before the node's CLI changes.
 	ErrUpgradeSourceTooOld = errors.New("this homelab's StackKits release is too old for an update in place; nothing was changed")
+	// errNodeStackKitsReleaseUnread refuses every operation that needs to know
+	// the node's release while its record cannot be read.
+	errNodeStackKitsReleaseUnread = errors.New("read the node's StackKits release")
 	// ErrStackKitsUpgradeUnfinished refuses every operation that would run the
 	// new CLI over the old plan outside the upgrade.
 	ErrStackKitsUpgradeUnfinished = errors.New("the server's StackKits update is not finished; run the update again before changing this homelab")
@@ -110,6 +113,12 @@ type NodeStackKitRelease struct {
 	// LongAdvancedChange says that the node's Guard admits
 	// stackkitcommand.AdvancedChangeCommandTimeout.
 	LongAdvancedChange bool
+	// HomeGraphAreaRemoval says that the node's Guard and CLI report and
+	// remove unused home graph areas.
+	HomeGraphAreaRemoval bool
+	// HomeGraphInstallation proves that Guard and CLI understand the
+	// installation in a projection or a confirmed adoption.
+	HomeGraphInstallation bool
 	// Observed is the release a deployed node last reported as installed, also
 	// while it names no update or the one before the published release.
 	Observed *agentpb.StackKitReleasePin
@@ -151,15 +160,21 @@ func SetNodeStackKitReleaseReader(reader NodeStackKitReleaseReader) {
 // no source is installed, the read fails or the node withholds no update; in
 // the last case the node still carries its InstalledVersion.
 func ReadNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (NodeStackKitRelease, bool) {
-	reader := nodeStackKitReleaseReader.Load()
-	if reader == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(agentID) == "" {
-		return NodeStackKitRelease{}, false
-	}
-	node, err := (*reader)(ctx, tenantID, agentID)
+	node, err := readNodeStackKitRelease(ctx, tenantID, agentID)
 	if err != nil {
 		return NodeStackKitRelease{}, false
 	}
 	return node, node.Installed != nil && strings.TrimSpace(node.UpdateAvailable) != ""
+}
+
+// The home graph must distinguish a failed read from a reachable node that
+// has not yet been updated. The latter must not receive the new command.
+func readNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (NodeStackKitRelease, error) {
+	reader := nodeStackKitReleaseReader.Load()
+	if reader == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(agentID) == "" {
+		return NodeStackKitRelease{}, errors.New("node release source unavailable")
+	}
+	return (*reader)(ctx, tenantID, agentID)
 }
 
 // NodeQualifiesRestartRelease reports whether a governed restart may run with
@@ -240,7 +255,7 @@ func addressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, c
 		if allowedOverUnknownPlan(command.Operation) {
 			return nil
 		}
-		return fmt.Errorf("read the node's StackKits release before %s: %w", command.Operation, err)
+		return fmt.Errorf("%w before %s: %w", errNodeStackKitsReleaseUnread, command.Operation, err)
 	}
 	if node.Unfinished != "" && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE && !allowedOverUnknownPlan(command.Operation) {
 		return fmt.Errorf("%w (%s)", ErrStackKitsUpgradeUnfinished, node.Unfinished)
@@ -446,6 +461,95 @@ func admitFirstRolloutStackKitsRelease(ctx context.Context, jobID string, req St
 		TenantID: req.TenantID, OwnerID: req.OwnerID, StackID: req.StackID, AgentID: req.AgentID,
 		JobID: jobID, Release: stackKitReleaseTag(release.Receipt().Version),
 	})
+}
+
+// RefusedHomeStackKitsRequest names a node whose older withheld StackKits CLI
+// refused the stored StackSpec description of its own home while the published
+// release is newer.
+type RefusedHomeStackKitsRequest struct {
+	TenantID        string
+	OwnerID         string
+	StackID         string
+	AgentID         string
+	JobID           string
+	ExecutedVersion string
+	Published       string
+	Reason          string
+}
+
+// RefusedHomeStackKitsAdmission records StackKitsTargetSourceRefusedHome when a
+// node's older withheld CLI refuses its own stored StackSpec description, so
+// Guard can fetch the published CLI even when backups still pass via retained
+// Apply fallback. It returns true only when it recorded the new target.
+type RefusedHomeStackKitsAdmission func(ctx context.Context, request RefusedHomeStackKitsRequest) (bool, error)
+
+var refusedHomeStackKitsAdmission atomic.Pointer[RefusedHomeStackKitsAdmission]
+
+// SetRefusedHomeStackKitsAdmission installs the admission; nil removes it.
+func SetRefusedHomeStackKitsAdmission(admit RefusedHomeStackKitsAdmission) {
+	if admit == nil {
+		refusedHomeStackKitsAdmission.Store(nil)
+		return
+	}
+	refusedHomeStackKitsAdmission.Store(&admit)
+}
+
+// AdmitRefusedHomeStackKitsRelease lifts StackKits runtime withholding for a
+// node whose older installed CLI directly refused its own stored StackSpec.
+// It fails closed unless the executed release is older than published, the
+// transition is not held by Pocket ID 3, and the reason proves the stored
+// description itself was refused.
+func AdmitRefusedHomeStackKitsRelease(ctx context.Context, request RefusedHomeStackKitsRequest) (bool, error) {
+	if !StackKitsRefusesHome(request.ExecutedVersion, request.Published, request.Reason) {
+		return false, nil
+	}
+	admit := refusedHomeStackKitsAdmission.Load()
+	if admit == nil {
+		return false, nil
+	}
+	request.ExecutedVersion = stackKitReleaseTag(request.ExecutedVersion)
+	request.Published = stackKitReleaseTag(request.Published)
+	return (*admit)(ctx, request)
+}
+
+// RefusedStoredIntentReason extracts the closed StackKits refusal reason when a
+// node command failed solely because the node's installed CLI refused its own
+// stored StackSpec description. Candidate validation errors, CAS conflicts, and
+// unrelated failures return "".
+func RefusedStoredIntentReason(operation agentpb.StackKitOperation, result *agentpb.StackKitResult) string {
+	if result == nil || result.Success {
+		return ""
+	}
+	switch operation {
+	// A log read may diagnose a refused description. It cannot authorize
+	// changing the installed command, even when a newer one is published.
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS:
+		return ""
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_START,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART:
+		if reason := typedStackKitFailureFromResult(result).ReasonCode; stackkitcommand.BackupBlockedByDescription(reason) {
+			return reason
+		}
+		return ""
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_INIT:
+		stderr := strings.ToLower(result.Stderr)
+		if strings.Contains(stderr, "validate init candidate") ||
+			strings.Contains(stderr, "validate candidate stackspec v2") ||
+			!strings.Contains(stderr, "existing intent is not cue-valid stackspec v2") {
+			return ""
+		}
+		reason := typedStackKitFailureFromResult(result).ReasonCode
+		if reason == stackkitcommand.PrivilegedRouteOwnerDecision || strings.Contains(stderr, stackkitcommand.PrivilegedRouteOwnerDecision) {
+			return stackkitcommand.PrivilegedRouteOwnerDecision
+		}
+		if reason == "invalid_stackspec" || strings.Contains(stderr, "invalid_stackspec") {
+			return "invalid_stackspec"
+		}
+		return ""
+	default:
+		return ""
+	}
 }
 
 type workerReader interface {

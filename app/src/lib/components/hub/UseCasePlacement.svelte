@@ -18,6 +18,7 @@
     type UseCaseCatalogView,
   } from "#lib/api/useCaseCatalog.js";
   import { supportsCreationChoice } from "#lib/wizard/creationGoals.js";
+  import { pickerCapability } from "#lib/wizard/setup-decisions.js";
   import type { StackConfig } from "#lib/wizard/types.js";
   import type { OperatorSelfDisclosure } from "#lib/api/operatorProfile.js";
   import { useCreationEntry } from "#lib/creation/host.js";
@@ -80,6 +81,14 @@
     for (const [goal, answers] of Object.entries(
       config.useCaseSetupAnswers ?? {},
     )) {
+      // A reopened execution plan already has its own choices. Resolving
+      // its partial guided answers as if they were a new link would reset
+      // an explicit app or turn an unchecked module back on.
+      if (
+        !config.goals?.[goal as keyof typeof config.goals] ||
+        Object.keys(config.useCaseSettings?.[goal] ?? {}).length ||
+        Object.keys(config.useCaseCapabilities?.[goal] ?? {}).length
+      ) continue;
       const view = catalog.get(goal);
       const flow = setupFlowFromCatalog(goal, view);
       if (!flow) continue;
@@ -93,8 +102,15 @@
         if (supportsCreationChoice(view, id, value))
           next.useCaseSettings[goal][id] = value;
       }
-      if (view?.capabilities?.length)
+      if (view?.capabilities?.length) {
+        // The guide also resolves a mandatory tool when no app question
+        // was answered. Only an explicit app choice belongs to the picker.
+        const picker = pickerCapability(goal, view);
+        if (picker && changes.capabilities[picker.id] === picker.default.id)
+          delete changes.capabilities[picker.id];
+        if (!Object.keys(changes.capabilities).length) continue;
         next.useCaseCapabilities[goal] = changes.capabilities;
+      }
     }
     return next;
   }

@@ -120,6 +120,7 @@ func TestProjectionExamplesValidateWithStackKitsCLI(t *testing.T) {
 				}
 				intent := foundIntent("Release Goals", "files", "photos", "vault", "smart-home")
 				intent.KitAssignment.KitSlug = kitSlug
+				intent.UseCaseSettings = map[string]map[string]any{"smart-home": {"instance-origin": "new"}}
 				// A remote Basement without a domain keeps the kombify.me install
 				// zone of foundIntent; every other kit needs the owner's domain,
 				// never the seed's template address, and a given domain excludes
@@ -266,7 +267,7 @@ func TestWizardInstallChoicesValidateWithStackKitsCLI(t *testing.T) {
 		t.Run("home-matter", func(t *testing.T) {
 			intent := foundIntent("Local Matter", "smart-home")
 			intent.UseCaseSettings = map[string]map[string]any{
-				"smart-home": {"lan-discovery": true, "matter-server": true},
+				"smart-home": {"instance-origin": "new", "lan-discovery": true, "matter-server": true},
 			}
 			projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-matter")
 			if err != nil {
@@ -287,7 +288,7 @@ func TestWizardInstallChoicesValidateWithStackKitsCLI(t *testing.T) {
 		t.Run("home-homekit-bridge", func(t *testing.T) {
 			intent := foundIntent("Apple Home Bridge", "smart-home")
 			intent.UseCaseSettings = map[string]map[string]any{
-				"smart-home": {"lan-discovery": true, "homekit-bridge-ip": "192.168.1.20"},
+				"smart-home": {"instance-origin": "new", "lan-discovery": true, "homekit-bridge-ip": "192.168.1.20"},
 			}
 			projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-homekit")
 			if err != nil {

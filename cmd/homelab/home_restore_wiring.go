@@ -16,15 +16,8 @@ import (
 // its homes or cannot tell an Owner about an opening.
 func composeHomeRestore(deps routeDeps) *homerestore.Service {
 	store := controlPlanePostgresStore(deps.v2)
-	if store == nil || deps.monitor == nil || deps.monitor.notifyOutbox == nil {
-		return nil
-	}
-	providerConfig, err := backupstore.FromEnv()
-	if err != nil {
-		return nil
-	}
-	provider, err := backupstore.NewClient(providerConfig)
-	if err != nil {
+	provider := homeCopyProvider()
+	if store == nil || provider == nil || deps.monitor == nil || deps.monitor.notifyOutbox == nil {
 		return nil
 	}
 	// As with a revocation through Connect, an open terminal on the old server
@@ -38,6 +31,18 @@ func composeHomeRestore(deps routeDeps) *homerestore.Service {
 		return nil
 	}
 	return service
+}
+
+func homeCopyProvider() *backupstore.Client {
+	config, err := backupstore.FromEnv()
+	if err != nil {
+		return nil
+	}
+	provider, err := backupstore.NewClient(config)
+	if err != nil {
+		return nil
+	}
+	return provider
 }
 
 // homeRestoreRelease names the StackKits release the next deploy of a home uses.
@@ -99,6 +104,15 @@ func homeRestorePlanState(saas bool) func(ctx context.Context, tenantID, ownerID
 
 // homeRestoreAuthority keeps a missing service an absent authority.
 func homeRestoreAuthority(service *homerestore.Service) jobs.HomeRestoreAuthority {
+	if service == nil {
+		return nil
+	}
+	return service
+}
+
+// supportReplacementCopies keeps a missing service an absent part of the move,
+// which then does not start.
+func supportReplacementCopies(service *homerestore.Service) jobs.SupportReplacementCopies {
 	if service == nil {
 		return nil
 	}

@@ -34,8 +34,11 @@ type StackKitIdentityCommandRequest struct {
 	HouseholdEmail       string
 	HouseholdDisplayName string
 	// HouseholdApps are node app ids; HouseholdAppsSet false means all apps.
-	HouseholdApps               []string
-	HouseholdAppsSet            bool
+	HouseholdApps                  []string
+	HouseholdAppsSet               bool
+	HouseholdApproveExpiredReissue bool
+	// HouseholdPasskeyReset names a lost-phone reset of an add projection.
+	HouseholdPasskeyReset       string
 	HouseholdProjectionKey      string
 	HouseholdProjectionRevision uint64
 	HouseholdProjectionAction   string
@@ -166,14 +169,16 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 		HouseholdUsername: strings.TrimSpace(request.HouseholdUsername), HouseholdEmail: strings.TrimSpace(request.HouseholdEmail),
 		HouseholdDisplayName: strings.TrimSpace(request.HouseholdDisplayName),
 		HouseholdApps:        request.HouseholdApps, HouseholdAppsSet: request.HouseholdAppsSet,
-		HouseholdProjectionKey:      request.HouseholdProjectionKey,
-		HouseholdProjectionRevision: request.HouseholdProjectionRevision,
-		HouseholdProjectionAction:   request.HouseholdProjectionAction,
-		AgentLinkRequest:            append([]byte(nil), request.AgentLinkRequest...),
-		OwnerRecoveryEnvelopeKey:    request.OwnerRecoveryEnvelopeKey,
-		OwnerRecoveryAttemptId:      request.OwnerRecoveryAttemptID,
-		OwnerRecoverySetupId:        request.OwnerRecoverySetupID,
-		OwnerRecoveryConfirmation:   request.OwnerRecoveryConfirmation,
+		HouseholdApproveExpiredReissue: request.HouseholdApproveExpiredReissue,
+		HouseholdPasskeyReset:          request.HouseholdPasskeyReset,
+		HouseholdProjectionKey:         request.HouseholdProjectionKey,
+		HouseholdProjectionRevision:    request.HouseholdProjectionRevision,
+		HouseholdProjectionAction:      request.HouseholdProjectionAction,
+		AgentLinkRequest:               append([]byte(nil), request.AgentLinkRequest...),
+		OwnerRecoveryEnvelopeKey:       request.OwnerRecoveryEnvelopeKey,
+		OwnerRecoveryAttemptId:         request.OwnerRecoveryAttemptID,
+		OwnerRecoverySetupId:           request.OwnerRecoverySetupID,
+		OwnerRecoveryConfirmation:      request.OwnerRecoveryConfirmation,
 	}
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, err

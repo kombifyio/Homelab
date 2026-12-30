@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kombifyio/homelab/pkg/appreleases"
+	"github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
@@ -154,6 +155,19 @@ type Outbox struct {
 	// applicationChange states what the verified release feed knows about an
 	// update from one version to another (DescribeApplicationChanges).
 	applicationChange func(image, from, to string) appreleases.Change
+	// encryptor opens managed backup store passwords in memory so claim-time
+	// copy-expiry eligibility verifies CopyGenerationBinding without persisting
+	// secrets.
+	encryptor *auth.SecretEncryptor
+}
+
+// WithBackupStoreEncryptor supplies the storage encryptor used by claim-time
+// expiring managed-copy eligibility checks. Without it, copy-expiry warnings
+// fail closed.
+func (o *Outbox) WithBackupStoreEncryptor(encryptor *auth.SecretEncryptor) {
+	if o != nil {
+		o.encryptor = encryptor
+	}
 }
 
 // DescribeApplicationChanges installs the source of the change facts a notice
@@ -230,6 +244,15 @@ func (o *Outbox) enqueueProductEvent(ctx context.Context, executor productEventE
 	channel := strings.TrimSpace(event.Channel)
 	if event.RequireFeedReceipt && (event.SourceApp == "" || (channel != "" && channel != "in_app")) {
 		return fmt.Errorf("notifications: a Feed receipt requires an in-app activity")
+	}
+	if isCopiesExpiringWarning(event) {
+		now := time.Now().UTC()
+		if o.now != nil {
+			now = o.now().UTC()
+		}
+		if _, _, err := validateCopiesWarningEvent(event, now); err != nil {
+			return err
+		}
 	}
 	payload, err := o.outboxPayload(event)
 	if err != nil {
@@ -692,6 +715,25 @@ func (o *Outbox) claim(ctx context.Context, now time.Time) (*outboxItem, error) 
 			_, err = tx.ExecContext(ctx, `UPDATE techstack_notification_outbox
      SET status='failed',last_error='application observation no longer matches the held update',updated_at=$2
      WHERE idempotency_key=$1 AND COALESCE(tenant_id,'')=$3 AND auth0_user_id=$4`, item.IdempotencyKey, now, item.TenantID, item.Auth0UserID)
+			if err != nil {
+				return nil, err
+			}
+			return nil, tx.Commit()
+		}
+	}
+	if isCopiesExpiringWarning(item.ProductEvent) {
+		ok, reason, err := o.currentCopiesExpiringWarning(ctx, tx, item.ProductEvent, now)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			lastError := "managed copy advance warning no longer eligible"
+			if reason != "" {
+				lastError += ": " + reason
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE techstack_notification_outbox
+     SET status='failed',last_error=$2,updated_at=$3
+     WHERE idempotency_key=$1 AND COALESCE(tenant_id,'')=$4 AND auth0_user_id=$5`, item.IdempotencyKey, lastError, now, item.TenantID, item.Auth0UserID)
 			if err != nil {
 				return nil, err
 			}

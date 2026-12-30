@@ -19,6 +19,7 @@ import type { Plugin } from "vite";
 import type { CanonicalServer } from "../src/lib/api/registry.js";
 import { driveRefusals, drivesLook } from "./drives-look.js";
 import { homeReachLook } from "./home-reach-look.js";
+import { serverRecoveryLook } from "./server-recovery-look.js";
 import { RECOVERY_COOKIE, identity, recoveryPost } from "./homelab-look.js";
 import { cookieValues } from "./move-look.js";
 
@@ -387,6 +388,9 @@ export function terminalLook(backend: string, flagOn = true): Plugin {
           );
           return send(answer.status, answer.body);
         }
+        const settings = serverRecoveryLook(path, req, AT);
+        if (settings)
+          return send(settings.status, { data: settings.data }, settings.headers);
         // The key that opens a drive's copy is made with the homelab's recovery.
         const recovery =
           /^\/api\/v1\/stacks\/look-stack\/identity(?:\/recovery\/(setup|acknowledge|set))?$/.exec(

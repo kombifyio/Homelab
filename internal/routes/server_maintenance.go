@@ -264,7 +264,7 @@ func (h serverRuntimeHandlers) maintenanceAction(e *httpx.Event) error {
 	// Before the plan: a plan is good for minutes only, a backup can take longer.
 	if request.Action == controlplane.ServerMaintenanceActionUpdate && agentOriginated(ctx) {
 		point := h.restorePointOf(ctx, *server)
-		if requirement := agentUpdateRestorePoint(point); !requirement.Met {
+		if requirement := agentRestorePoint(point); !requirement.Met {
 			return writeServerMaintenanceDenial(e, http.StatusConflict, requirement.ReasonCode, map[string]any{
 				"restore_point": point, "max_age_seconds": requirement.MaxAgeSeconds,
 			})
@@ -281,6 +281,17 @@ func (h serverRuntimeHandlers) maintenanceAction(e *httpx.Event) error {
 	}
 	if request.Action != controlplane.ServerMaintenanceActionPlan && request.ExpectedImpactDigest == "" {
 		return writeServerMaintenanceDenial(e, http.StatusConflict, maintenanceReasonImpactRequired, nil)
+	}
+	// A reboot or update hides what an unanswered change did and stops one that
+	// still runs.
+	if request.Action != controlplane.ServerMaintenanceActionPlan && h.lastChanges != nil && h.lastChanges.ActionCards != nil && h.lastChanges.ActionCards.Authority != nil {
+		conflict, conflictErr := h.lastChanges.ActionCards.mutationConflict(ctx, tenantID, server.StackID, server.ID, "", "")
+		if conflictErr != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
+		}
+		if conflict.CardID != "" {
+			return writeServerMaintenanceDenial(e, http.StatusConflict, maintenanceReasonNodeOperation, map[string]any{actionCardIDField: conflict.CardID})
+		}
 	}
 	// Node check, durable per-server fence and enqueue in one transaction
 	// under the node's advisory lock. A job the runner never starts expires at
@@ -583,8 +594,8 @@ var serverMaintenanceGuidance = map[string]maintenanceGuidance{
 	},
 	maintenanceReasonNodeOperation: {
 		title:     "Another operation is running on this server",
-		body:      "A stack or service operation is using this server's agent right now.",
-		steps:     []string{"Wait for the running operation to finish, then retry."},
+		body:      "A stack or service operation is using this server's agent right now, or its result is not known yet.",
+		steps:     []string{"Wait until that operation has a result, then retry."},
 		retryable: true,
 	},
 	maintenanceReasonPlanStale: {

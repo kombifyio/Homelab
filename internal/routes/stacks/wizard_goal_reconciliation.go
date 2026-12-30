@@ -33,6 +33,13 @@ func (h wizardRunHandlers) loadStoredWizardGoals(ctx context.Context, run *wizar
 	homelab, err := h.crud.homelabStore.GetHomelabByOwner(ctx, run.tenantID, run.ownerID)
 	if err != nil {
 		if errors.Is(err, controlplane.ErrNotFound) {
+			// Even without a saved layer, a dedicated mail server
+			// cannot also be an explicit mail client.
+			incoming := run.request.Intent
+			if incoming.UseCaseCapabilities["mail"]["node-role"] == "stalwart" && incoming.UseCaseSettings["mail"]["backend"] != nil {
+				_, _, err := wizardDecisionLayers(nil, incoming)
+				return err
+			}
 			return nil
 		}
 		return err
@@ -40,11 +47,16 @@ func (h wizardRunHandlers) loadStoredWizardGoals(ctx context.Context, run *wizar
 	homelab = h.crud.reconcileProfileExpansions(ctx, run.tenantID, run.ownerID, homelab)
 	run.homelab = homelab
 	wizard, _ := homelab.Intent["wizard"].(map[string]any)
-	stored, err := wizardIntentFromDocument(wizard)
+	previous, incoming, err := wizardDecisionLayers(wizard, run.request.Intent)
+	if err != nil {
+		return err
+	}
+	stored, err := wizardIntentFromDocument(previous)
 	if err != nil {
 		return err
 	}
 	run.priorUnmappedGoals = wizardStringValues(wizard["unmapped_goals"])
+	run.request.Intent = incoming
 	intent := &run.request.Intent
 	intent.Goals = mergeWizardGoals(run.priorUnmappedGoals, intent.Goals)
 	if prior := run.priorFailed; prior != nil && prior.RequestSHA256 == run.requestHash {

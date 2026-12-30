@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -44,7 +45,8 @@ const (
 // answered only for an address whose way in this step or an earlier one proved
 // safe; whatever ends half way is closed again.
 func runHomeAddress(ctx context.Context, binary, workDir string, args []string, command *agentpb.StackKitCommand) (stackkitcommand.HomeAddress, error) {
-	step := homeAddressStep{binary: binary, workDir: workDir, args: args, language: command.MailLanguage}
+	step := homeAddressStep{binary: binary, workDir: workDir, args: args, language: command.MailLanguage,
+		observes: !stackkitcommand.IsMutatingCommand(command)}
 	before, err := readHomeAddress(ctx, workDir)
 	if err != nil {
 		return stackkitcommand.HomeAddress{}, err
@@ -98,135 +100,6 @@ func runHomeAddress(ctx context.Context, binary, workDir string, args []string, 
 	return step.answer(ctx, step.runPrepared(ctx, homeAddressStepLimit))
 }
 
-// open makes the home reachable from the internet once the sign-in in front of
-// it is proven, and closes it when that proof fails, also for a home that was
-// open before: an app may have been added since.
-func (s homeAddressStep) open(ctx context.Context, before stackkitcommand.HomeAddress) (stackkitcommand.HomeAddress, error) {
-	if before.Domain == "" {
-		before.Reason = stackkitcommand.HomeAddressReasonOtherAddress
-		return before, nil
-	}
-	if reason := homeAddressReady(ctx, s.workDir, before.Domain); reason != "" {
-		return s.close(ctx, before, reason)
-	}
-	message := s.runPrepared(ctx, homeAddressOpenLimit)
-	after, err := s.answer(ctx, message)
-	if err != nil {
-		return after, err
-	}
-	if message != "" && before.State != stackkitcommand.HomeAddressOpen {
-		// The connector may run already although the step failed later.
-		return s.close(ctx, after, homeAddressFailure(message))
-	}
-	// A home that was open and proved its sign-in again stays open when
-	// kombify.me does not answer right now.
-	return after, nil
-}
-
-// close stops the way in and answers with reason. When that fails the answer
-// says that the home is still open.
-func (s homeAddressStep) close(ctx context.Context, before stackkitcommand.HomeAddress, reason string) (stackkitcommand.HomeAddress, error) {
-	if before.State != stackkitcommand.HomeAddressOpen {
-		before.Reason = reason
-		return before, nil
-	}
-	_ = s.run(ctx, "reach", "disable")
-	after, err := readHomeAddress(ctx, s.workDir)
-	if err != nil {
-		return stackkitcommand.HomeAddress{}, err
-	}
-	after.Reason = reason
-	if after.State == stackkitcommand.HomeAddressOpen {
-		after.Reason = stackkitcommand.HomeAddressReasonNotClosed
-	}
-	return after, nil
-}
-
-// giveBack closes the way in first and then returns the address to kombify.me.
-// done tells that nothing of it is left on this server.
-func (s homeAddressStep) giveBack(ctx context.Context, before stackkitcommand.HomeAddress) (answer stackkitcommand.HomeAddress, done bool, err error) {
-	if before.State == stackkitcommand.HomeAddressOpen {
-		// What the command says does not matter, only whether the way in is closed:
-		// kombify.me may have taken the address back already, and then it complains
-		// about a key that is gone.
-		_ = s.run(ctx, "reach", "disable")
-		if before, err = readHomeAddress(ctx, s.workDir); err != nil {
-			return stackkitcommand.HomeAddress{}, false, err
-		}
-		if before.State == stackkitcommand.HomeAddressOpen {
-			before.Reason = stackkitcommand.HomeAddressReasonNotClosed
-			return before, false, nil
-		}
-	}
-	answer, err = s.answer(ctx, s.run(ctx, "reach", "registration", "remove"))
-	return answer, err == nil && answer.State == stackkitcommand.HomeAddressNone, err
-}
-
-// answer reads what the home holds after a step. An open address carries no
-// reason: it is open, and what else the CLI said is not this answer's subject.
-func (s homeAddressStep) answer(ctx context.Context, message string) (stackkitcommand.HomeAddress, error) {
-	after, err := readHomeAddress(ctx, s.workDir)
-	if err != nil {
-		return stackkitcommand.HomeAddress{}, err
-	}
-	if message != "" && after.State != stackkitcommand.HomeAddressOpen {
-		after.Reason = stackkitcommand.HomeAddressReason(message)
-		if after.Reason == "" && after.State == stackkitcommand.HomeAddressNone {
-			after.Reason = stackkitcommand.HomeAddressReasonRefused
-		}
-	}
-	return after, nil
-}
-
-func homeAddressFailure(message string) string {
-	if reason := stackkitcommand.HomeAddressReason(message); reason != "" {
-		return reason
-	}
-	return stackkitcommand.HomeAddressReasonRefused
-}
-
-type homeAddressStep struct {
-	binary, workDir string
-	args            []string
-	// language of the confirmation mail, one of a closed list or empty.
-	language string
-}
-
-// run runs another fixed subcommand with the prepared global arguments.
-func (s homeAddressStep) run(ctx context.Context, operation ...string) string {
-	at := slices.Index(s.args, "reach")
-	if at < 0 {
-		return "the prepared StackKits arguments carry no address step"
-	}
-	return s.execute(ctx, append(slices.Clone(s.args[:at]), operation...), homeAddressStepLimit)
-}
-
-func (s homeAddressStep) runPrepared(ctx context.Context, limit time.Duration) string {
-	return s.execute(ctx, s.args, limit)
-}
-
-// execute returns "" for a success and else what the CLI said. The text stays
-// on this server: only its closed reason leaves it.
-func (s homeAddressStep) execute(ctx context.Context, args []string, limit time.Duration) string {
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	output := newBoundedStackKitBuffer(homeAddressOutputLimit)
-	process := newStackKitProcess(ctx, s.binary, args...)
-	process.Dir, process.Env = s.workDir, stackKitChildEnvironment(os.Environ())
-	if s.language != "" {
-		process.Env = append(process.Env, "KOMBIFY_LANG="+s.language)
-	}
-	process.Stdout, process.Stderr = output, output
-	err := process.Run()
-	if err == nil {
-		return ""
-	}
-	if ctx.Err() != nil {
-		return ctx.Err().Error()
-	}
-	return output.String() + "\n" + err.Error()
-}
-
 // readHomeAddress reads what this home holds: nothing, an open request, the
 // address, or the address with a running way in.
 func readHomeAddress(ctx context.Context, workDir string) (stackkitcommand.HomeAddress, error) {
@@ -275,6 +148,10 @@ func homeAddressWayInOpen(ctx context.Context, workDir string) bool {
 	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		return false
+	}
+	if containerruntime.EngineMayBeAsked(ctx) != nil {
+		// What a stopped engine holds is not known; unknown counts as in use.
+		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, homeAddressProbeLimit)
 	defer cancel()
@@ -350,6 +227,11 @@ var (
 	}
 	homeAddressContainerID = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	homeAddressHostRule    = regexp.MustCompile("^Host\\(`([a-z0-9.-]+)`\\)$")
+	// homeAddressAppHostRule is the one rule that serves more than one name: the
+	// personal server addresses StackKits gives phone apps, "app-" and 26 random
+	// letters directly under the home's own domain. The gate gives each of them
+	// out to one person and device and refuses every other name of that form.
+	homeAddressAppHostRule = regexp.MustCompile("^HostRegexp\\(`\\^app-\\[a-z2-7\\]\\{26\\}((?:\\\\\\.[a-z0-9-]+)+)\\\\z`\\)$")
 	homeAddressPathRule    = regexp.MustCompile("Path(?:Prefix)?\\(`(/[^`]*)`\\)")
 	// homeAddressStrangerPaths are asked of a route that takes every path.
 	homeAddressStrangerPaths = []string{"/", "/login", "/api/"}
@@ -503,6 +385,9 @@ func homeAddressProof(ctx context.Context, workDir, domain string) (reason strin
 func homeAddressListener(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, homeAddressProbeLimit)
 	defer cancel()
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return "", err
+	}
 	output, err := exec.CommandContext(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .}}", homeAddressRemoteRouter).Output()
 	if err != nil {
 		return "", err
@@ -560,32 +445,15 @@ func homeAddressListener(ctx context.Context) (string, error) {
 	return net.JoinHostPort(ip.String(), homeAddressListenerPort), nil
 }
 
-// homeAddressRoute is one name the public listener serves. service is the
-// container's service when it belongs to the home's own core, else "".
-// waiting is a container whose health check has not passed yet or fails.
-type homeAddressRoute struct {
-	host    string
-	paths   []string
-	service string
-	waiting bool
-}
-
-// homeAddressGateRoute is one line of the table the running Access Gate decides
-// by (StackKits internal/accessgatetable).
-type homeAddressGateRoute struct {
-	Host           string `json:"host"`
-	Path           string `json:"path"`
-	Exposure       string `json:"exposure"`
-	Privilege      string `json:"privilege"`
-	Authentication string `json:"authentication"`
-}
-
 // homeAddressRoutes lists what the public listener serves, from the labels of
 // the running containers it takes its routes from, and the gate's own table. A
 // route without an exact name, or past the HTTP gate, is an error.
 func homeAddressRoutes(ctx context.Context) ([]homeAddressRoute, []homeAddressGateRoute, error) {
 	ctx, cancel := context.WithTimeout(ctx, homeAddressProbeLimit)
 	defer cancel()
+	if err := containerruntime.EngineMayBeAsked(ctx); err != nil {
+		return nil, nil, err
+	}
 	output, err := exec.CommandContext(ctx, "docker", "ps", "--quiet", "--no-trunc", "--filter", "label="+homeAddressRemoteLabel).Output()
 	if err != nil {
 		return nil, nil, err
@@ -638,57 +506,10 @@ func homeAddressRoutes(ctx context.Context) ([]homeAddressRoute, []homeAddressGa
 	return routes, known, nil
 }
 
-// homeAddressGateTable takes the one variable with the gate's routes out of its
-// container's environment. No other one is looked at.
-func homeAddressGateTable(environment []string) ([]homeAddressGateRoute, error) {
-	for _, variable := range environment {
-		content, found := strings.CutPrefix(variable, homeAddressGateRoutes)
-		if !found {
-			continue
-		}
-		var table struct {
-			Schema string                 `json:"schema"`
-			Routes []homeAddressGateRoute `json:"routes"`
-		}
-		if json.Unmarshal([]byte(content), &table) != nil || table.Schema != homeAddressGateSchema {
-			break
-		}
-		return table.Routes, nil
-	}
-	return nil, errors.New("the access gate's routes cannot be read")
-}
-
-func homeAddressLabelRoutes(labels map[string]string, service string) ([]homeAddressRoute, error) {
-	var routes []homeAddressRoute
-	for key, rule := range labels {
-		router, isRule := strings.CutSuffix(key, ".rule")
-		if !isRule || !strings.HasPrefix(strings.ToLower(router), "traefik.") {
-			continue
-		}
-		// A route that names no entry is served on every one.
-		if entries := labels[router+".entrypoints"]; entries != "" && !slices.Contains(strings.Split(strings.ReplaceAll(entries, " ", ""), ","), "remote") {
-			continue
-		}
-		if !strings.HasPrefix(router, homeAddressHTTPRouter) {
-			return nil, errors.New("a container has a route past the access gate")
-		}
-		hosts, paths, exact := homeAddressRule(rule)
-		if !exact {
-			return nil, errors.New("a public route has no exact name")
-		}
-		if len(paths) == 0 {
-			paths = homeAddressStrangerPaths
-		}
-		for _, host := range hosts {
-			routes = append(routes, homeAddressRoute{host: host, paths: paths, service: service})
-		}
-	}
-	return routes, nil
-}
-
 // homeAddressRule reads a router rule: one or more exact names, each joined to
 // its path conditions with "and". A rule that could match any other name is not
-// exact.
+// exact. The personal server addresses of phone apps stand for all of their
+// form: hosts then holds one that nobody was given, which the gate must refuse.
 func homeAddressRule(rule string) (hosts, paths []string, exact bool) {
 	rule = strings.TrimSpace(rule)
 	if inner, wrapped := homeAddressUnwrap(rule); wrapped {
@@ -709,11 +530,13 @@ func homeAddressRule(rule string) (hosts, paths []string, exact bool) {
 	}
 	conditions := homeAddressSplit(rule, "&&")
 	if len(conditions) == 1 {
-		name := homeAddressHostRule.FindStringSubmatch(rule)
-		if name == nil {
-			return nil, nil, false
+		if name := homeAddressHostRule.FindStringSubmatch(rule); name != nil {
+			return []string{name[1]}, nil, true
 		}
-		return []string{name[1]}, nil, true
+		if parent := homeAddressAppHostRule.FindStringSubmatch(rule); parent != nil {
+			return []string{homeAddressUnknownAppHost(strings.ReplaceAll(parent[1], `\.`, "."))}, nil, true
+		}
+		return nil, nil, false
 	}
 	for _, condition := range conditions {
 		if names, _, ok := homeAddressRule(condition); ok {
@@ -736,49 +559,6 @@ func homeAddressRule(rule string) (hosts, paths []string, exact bool) {
 		}
 	}
 	return hosts, paths, len(hosts) != 0
-}
-
-// homeAddressSplit cuts a rule at every operator outside brackets and names.
-func homeAddressSplit(rule, operator string) []string {
-	var parts []string
-	depth, quoted, from := 0, false, 0
-	for at := 0; at < len(rule); at++ {
-		switch {
-		case rule[at] == '`':
-			quoted = !quoted
-		case quoted:
-		case rule[at] == '(':
-			depth++
-		case rule[at] == ')':
-			depth--
-		case depth == 0 && strings.HasPrefix(rule[at:], operator):
-			parts, from = append(parts, rule[from:at]), at+len(operator)
-			at += len(operator) - 1
-		}
-	}
-	return append(parts, rule[from:])
-}
-
-// homeAddressUnwrap removes one pair of brackets around the whole rule.
-func homeAddressUnwrap(rule string) (string, bool) {
-	if !strings.HasPrefix(rule, "(") || !strings.HasSuffix(rule, ")") {
-		return "", false
-	}
-	depth, quoted := 0, false
-	for at := 0; at < len(rule); at++ {
-		switch {
-		case rule[at] == '`':
-			quoted = !quoted
-		case quoted:
-		case rule[at] == '(':
-			depth++
-		case rule[at] == ')':
-			if depth--; depth == 0 && at != len(rule)-1 {
-				return "", false
-			}
-		}
-	}
-	return rule[1 : len(rule)-1], true
 }
 
 // homeAddressAnswer is what a stranger gets: the status and, when the Access

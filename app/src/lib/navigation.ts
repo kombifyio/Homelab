@@ -189,7 +189,9 @@ export const homelabNavItems: NavItem[] = [
 ];
 
 /**
- * Grouped navigation for the sidebar layout: the one list of entries.
+ * The one list of entries, in the arrangement nobody changed. What a shell
+ * shows is this list as the person arranged it (`#lib/rail/places.js`). Item
+ * and group ids are stored in the account's navigation: never rename one.
  */
 export const sidebarNavGroups: NavGroup[] = [
   {
@@ -203,16 +205,6 @@ export const sidebarNavGroups: NavGroup[] = [
     items: homelabNavItems,
   },
 ];
-
-/**
- * The same entries for SaaS embedded mode (inline tabs), in rail order.
- * Cloud owns account navigation around the embed; the tool's own settings
- * (the Homelab tab) and adding use cases stay reachable here, so every rail
- * entry is a tab as well.
- */
-export const embeddedNavItems: NavItem[] = sidebarNavGroups.flatMap(
-  (group) => group.items,
-);
 
 /**
  * The entries a shell shows. An item that names a `feature` is hidden while

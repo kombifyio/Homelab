@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,15 +20,21 @@ type BaselineSettings struct {
 }
 
 type InstanceBinding struct {
+	// Entry is whose operations these are: tenant, homelab and binding, for an
+	// independent recovery also its owner.
+	Entry                               []string
 	BindingRef, Origin, ManagementScope string
 	Core                                *Client
 	Supervisor                          *Supervisor
 	Custody                             OperationCustody
-	Archives                            ArchiveStore
+	Archives                            ArchiveSource
 	DependencyAssessmentRef             string
 	Settings                            BaselineSettings
 	ConfigureGranted                    bool
 	RecoveryBackupOperationID           string
+	Recovery                            *IndependentRecovery
+	ExpectedEffect                      *ExpectedEffect
+	verifyInstallationFn                func(context.Context) (string, error)
 	mu                                  sync.Mutex
 }
 
@@ -67,8 +74,14 @@ func (b *InstanceBinding) ReconcileBaseline(ctx context.Context) (BaselineObserv
 		return out, ErrUnauthorized
 	}
 	var err error
+	if _, err = b.verifyInstallation(ctx); err != nil {
+		return out, err
+	}
 	out.Core, err = b.Core.Observe(ctx)
 	if err != nil {
+		return out, err
+	}
+	if err = out.Core.RequireSupportedVersion(); err != nil {
 		return out, err
 	}
 	if b.Origin != "new" || b.ManagementScope != "managed" {
@@ -93,13 +106,24 @@ func (b *InstanceBinding) ReconcileBaseline(ctx context.Context) (BaselineObserv
 		if err = b.Core.json(ctx, http.MethodGet, "/api/config", nil, &current); err != nil {
 			return out, err
 		}
-		key := "baseline/" + operationName(b.BindingRef) + "/" + field
+		key, former := b.baselineKeys(field)
+		shared := false
+		if former != "" {
+			if _, shared, err = b.Custody.Lookup(ctx, former); err != nil {
+				return out, err
+			}
+		}
 		fresh, receipt, e := b.Custody.Claim(ctx, key)
 		if e != nil {
 			return out, e
 		}
 		if fresh {
 			receipt = map[string]any{"before": current[field], "desired": wanted, "state": "intent"}
+			if shared && current[field] != wanted {
+				// The shared record may tell of another homelab. Nothing proves that
+				// kombify set the value found here, so it counts as the person's.
+				receipt["state"] = "released"
+			}
 			if e = b.Custody.Save(ctx, key, receipt); e != nil {
 				return out, e
 			}
@@ -152,9 +176,23 @@ func (b *InstanceBinding) ReconcileBaseline(ctx context.Context) (BaselineObserv
 	}
 	if !b.verifyRetainedRecovery(ctx, out.Core.CoreVersion) {
 		out.Gaps = append(out.Gaps, "off_instance_recovery_verification")
+		if b.RecoveryBackupOperationID != "" && errors.Is(b.unused(ctx, "instance-backup", b.RecoveryBackupOperationID), ErrOperationIDUsed) {
+			out.Gaps = append(out.Gaps, "recovery_backup_needs_renewal")
+		}
 	}
 	out.Gaps = append(out.Gaps, "companion_connector_authorization")
 	return out, nil
+}
+
+// baselineKeys names the record of one setting, and the one that entries of the
+// operator file shared per binding name across homelabs. The lease of a new
+// installation is unique already.
+func (b *InstanceBinding) baselineKeys(field string) (key, former string) {
+	former = "baseline/" + operationName(b.BindingRef) + "/" + field
+	if strings.HasPrefix(b.BindingRef, leaseBindingPrefix) {
+		return former, ""
+	}
+	return "baseline/" + encoded(b.Entry...) + "/" + field, former
 }
 
 // A working authenticated HTTPS request proves the owner's existing ingress;
@@ -181,17 +219,21 @@ func (b *InstanceBinding) verifyRetainedRecovery(ctx context.Context, version st
 	if b.Custody == nil || b.Archives == nil || b.RecoveryBackupOperationID == "" {
 		return false
 	}
-	_, receipt, err := b.Custody.Claim(ctx, b.backupKey(b.RecoveryBackupOperationID))
+	archives, err := b.Archives.Bind(ctx)
+	if err != nil {
+		return false
+	}
+	receipt, _, err := b.Custody.Lookup(ctx, b.backupKey(b.RecoveryBackupOperationID))
 	if err != nil || receipt["complete"] != true {
 		return false
 	}
-	archive, err := archiveReceipt(receipt)
-	if err != nil || b.Archives.Verify(ctx, archive) != nil {
+	archive, err := retainedIn(archives, receipt)
+	if err != nil || archives.Verify(ctx, archive) != nil {
 		return false
 	}
 	if _, err = b.Custody.ReadRecoveryKey(ctx, b.backupKey(b.RecoveryBackupOperationID)); err != nil {
 		return false
 	}
-	_, proof, err := b.Custody.Claim(ctx, "verified-recovery/"+archive.SHA256)
-	return err == nil && proof["verified"] == true && str(proof, "archive_sha256") == archive.SHA256 && str(proof, "core_version") == version
+	proof, _, err := b.Custody.Lookup(ctx, "verified-recovery/"+archive.SHA256)
+	return err == nil && proof["verified"] == true && proof["values_verified"] == true && str(proof, "archive_sha256") == archive.SHA256 && str(proof, "core_version") == version
 }

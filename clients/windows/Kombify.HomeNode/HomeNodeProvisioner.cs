@@ -43,8 +43,12 @@ public sealed class HomeNodeProvisioner
     {
         ArgumentNullException.ThrowIfNull(request);
         request.Paths.Validate();
+        var serverUrl = HomeNodeTarget.NormalizeServerUrl(request.ServerUrl);
+        HomeNodeTarget.ValidateServerAndPrivateLanPin(serverUrl, request.PrivateLanPin);
+        // A build without its installer stops here, before anything changes.
+        HomeNodeBootstrap.InstallerSha256();
         var facts = await _hostProbe.ProbeAsync(request.Paths, cancellationToken);
-        return HomeNodePlan.Build(facts, request.Paths, request.ServerUrl);
+        return HomeNodePlan.Build(facts, request.Paths, serverUrl);
     }
 
     public async Task<HomeNodeProvisionResult> RunAsync(
@@ -210,8 +214,9 @@ public sealed class HomeNodeProvisioner
                 Arguments =
                 [
                     "-d", name, "--user", "root", "--exec", "bash", "-c",
-                    "set -e; install -d -m 0700 /tmp/kombify-home-node; " +
-                    "cat > /tmp/kombify-home-node/bootstrap.sh; chmod 0700 /tmp/kombify-home-node/bootstrap.sh",
+                    "set -e; umask 077; " +
+                    $"install -d -m 0700 -o root -g root {HomeNodePaths.BootstrapDirectory}; " +
+                    $"cat > {request.Paths.BootstrapScriptPath}",
                 ],
                 StandardInput = HomeNodeStandardInput.Text(HomeNodeBootstrap.Script()),
             },
@@ -226,16 +231,25 @@ public sealed class HomeNodeProvisioner
             return (false, HomeNodeMessages.ErrorPairingTokenUnavailable);
         }
 
-        var arguments = new List<string>
+        if (request.GuardBinaryPins is null)
         {
-            "-d", name, "--user", "root", "--exec", "bash", request.Paths.BootstrapScriptPath, "--server", request.ServerUrl,
-        };
-        var pin = HomeNodeTarget.NormalizePrivateLanPin(request.PrivateLanPin);
-        if (pin is not null)
-        {
-            arguments.Add("--lan-pin");
-            arguments.Add(pin);
+            return (false, HomeNodeMessages.ErrorGuardPinsUnavailable);
         }
+
+        var serverUrl = HomeNodeTarget.NormalizeServerUrl(request.ServerUrl);
+        var pin = HomeNodeTarget.ValidateServerAndPrivateLanPin(serverUrl, request.PrivateLanPin);
+
+        string guardPins;
+        try
+        {
+            guardPins = HomeNodeTarget.NormalizeGuardBinaryPins(await request.GuardBinaryPins(cancellationToken));
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return (false, HomeNodeMessages.ErrorGuardPinsUnavailable);
+        }
+
+        var arguments = BootstrapArguments(request.Paths.BootstrapScriptPath, serverUrl, guardPins, pin);
 
         string token;
         try
@@ -247,7 +261,7 @@ public sealed class HomeNodeProvisioner
             return (false, HomeNodeMessages.ErrorPairingTokenUnavailable);
         }
 
-        // One line reaches the bootstrap; anything else could break the stdin protocol.
+        // The bootstrap reads the token as one line and everything after it as the installer.
         if (token.Length == 0 || token.Any(char.IsWhiteSpace))
         {
             return (false, HomeNodeMessages.ErrorPairingTokenUnavailable);
@@ -256,11 +270,9 @@ public sealed class HomeNodeProvisioner
         try
         {
             var run = await _runner.RunAsync(
-                new HomeNodeInvocation
+                InDistribution(name, arguments) with
                 {
-                    FileName = WslExecutable,
-                    Arguments = arguments,
-                    StandardInput = HomeNodeStandardInput.Secret(token + "\n"),
+                    StandardInput = HomeNodeStandardInput.Secret(token + "\n" + HomeNodeBootstrap.InstallerScript())
                 },
                 cancellationToken);
             return Outcome(run);
@@ -269,6 +281,25 @@ public sealed class HomeNodeProvisioner
         {
             token = "";
         }
+    }
+
+    private static IReadOnlyList<string> BootstrapArguments(
+        string scriptPath, string serverUrl, string guardPins, string? privateLanPin)
+    {
+        var arguments = new List<string>
+        {
+            "bash", scriptPath,
+            "--server", serverUrl,
+            "--installer-sha256", HomeNodeBootstrap.InstallerSha256(),
+            "--guard-pins", guardPins,
+        };
+        if (privateLanPin is not null)
+        {
+            arguments.Add("--lan-pin");
+            arguments.Add(privateLanPin);
+        }
+
+        return arguments;
     }
 
     private static (bool Succeeded, string MessageKey) Outcome(HomeNodeProcessResult result) =>
@@ -303,8 +334,13 @@ public sealed class HomeNodeProvisioner
             HomeNodeStepKind.VerifyIsolation =>
                 InDistribution(name, ["bash", "-lc", IsolationCheck]).Display,
             HomeNodeStepKind.BootstrapNode =>
-                InDistribution(name, ["bash", request.Paths.BootstrapScriptPath, "--server", request.ServerUrl]).Display
-                + " <pairing token>",
+                InDistribution(name, BootstrapArguments(
+                    request.Paths.BootstrapScriptPath,
+                    HomeNodeTarget.NormalizeServerUrl(request.ServerUrl),
+                    "<guard pins>",
+                    HomeNodeTarget.ValidateServerAndPrivateLanPin(
+                        HomeNodeTarget.NormalizeServerUrl(request.ServerUrl), request.PrivateLanPin))).Display
+                + " <pairing token and carried installer>",
             HomeNodeStepKind.VerifyNode =>
                 InDistribution(name, ["bash", request.Paths.BootstrapScriptPath, "--check"]).Display,
             HomeNodeStepKind.KeepAlive =>

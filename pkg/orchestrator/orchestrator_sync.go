@@ -139,6 +139,14 @@ func (o *Orchestrator) syncJobProgress(tracked *jobs.Job, tenantID string, guard
 	// later instance of the same id registered its own, which this loop never
 	// removes.
 	defer o.releaseJobPersistGuard(jobID, guard)
+	// New always sets a lifecycle context, so a nil o.ctx means a partially
+	// constructed Orchestrator with no shutdown signal for this loop.
+	// Dereferencing it in the select below panics in this goroutine (surfacing
+	// under -race, where the goroutine is scheduled before the caller returns);
+	// a detached progress loop must not run without that lifecycle.
+	if o.ctx == nil {
+		return
+	}
 	var lastPersisted jobs.JobSnapshot
 	var lastPersistedAt time.Time
 	hasPersisted := false
@@ -161,7 +169,7 @@ func (o *Orchestrator) syncJobProgress(tracked *jobs.Job, tenantID string, guard
 			if !ok || job != tracked {
 				return
 			}
-			snapshot := job.Snapshot()
+			snapshot := job.ProgressSnapshot()
 			if snapshot.PersistenceSuppressed {
 				o.log.Info("job_sync_detached_from_local_runtime", "job_id", snapshot.ID)
 				return
@@ -281,7 +289,7 @@ func (o *Orchestrator) flushTerminalJobStateAfterShutdown(tracked *jobs.Job, ten
 	if !ok || job != tracked {
 		return
 	}
-	snapshot := job.Snapshot()
+	snapshot := job.ProgressSnapshot()
 	if snapshot.PersistenceSuppressed || !terminalJobSnapshot(snapshot) {
 		return
 	}
@@ -322,6 +330,9 @@ func terminalJobSnapshot(snapshot jobs.JobSnapshot) bool {
 
 func (o *Orchestrator) syncDurableJobExecutionSnapshot(ctx context.Context, job jobs.JobSnapshot) error {
 	tenantID := firstNonEmptyJobString(job, "tenant_id")
+	if job.ConsentDecision && (tenantID == "" || o.jobStore == nil) {
+		return jobs.ErrExecutionSnapshotFenced
+	}
 	if tenantID == "" {
 		return nil
 	}
@@ -336,7 +347,9 @@ func (o *Orchestrator) syncControlPlaneJobSnapshotContext(ctx context.Context, j
 	if ctx == nil {
 		ctx = o.ctx
 	}
-	o.ensureControlPlaneStackForJob(ctx, job, tenantID)
+	if !job.ConsentDecision {
+		o.ensureControlPlaneStackForJob(ctx, job, tenantID)
+	}
 	return o.persistControlPlaneJobSnapshotContext(ctx, job, tenantID)
 }
 
@@ -392,6 +405,9 @@ func (o *Orchestrator) persistControlPlaneJobSnapshotContext(ctx context.Context
 	guard.mu.Lock()
 	defer guard.mu.Unlock()
 	if job.Seq <= guard.written {
+		if job.ConsentDecision {
+			return controlplane.ErrConflict
+		}
 		return nil
 	}
 	if err := o.writeControlPlaneJobSnapshotContext(ctx, job, tenantID); err != nil {
@@ -444,6 +460,7 @@ func (o *Orchestrator) writeControlPlaneJobSnapshotContext(ctx context.Context, 
 		RepairPlaybook:    repairPlaybook,
 		StackKitVersion:   firstNonEmptyJobString(job, "stackkit_version"),
 		HandOver:          job.HandedOver,
+		ReleaseStack:      withdrawnFirstSetup(string(job.Type), string(job.State), job.Result),
 	})
 	if err != nil {
 		if !errors.Is(err, controlplane.ErrConflict) {
@@ -600,8 +617,14 @@ func (o *Orchestrator) updateStackStatusSnapshot(job jobs.JobSnapshot) {
 		o.projectAppliedPlan(tenantID, job)
 		o.projectPublicTLSRepair(tenantID, job)
 	}
+	if terminalJobSnapshot(job) {
+		if err := o.reconcileWizardExtendOutcome(o.ctx, job); err != nil {
+			o.log.Warn("wizard_extend_outcome_not_reconciled", "stack_id", job.TargetID, "job_id", job.ID, "error", err)
+		}
+	}
 	newStatus := stackStatusForJob(job)
 	if newStatus == "" {
+		o.projectApplicationSetup(job)
 		return
 	}
 
@@ -620,6 +643,35 @@ func (o *Orchestrator) updateStackStatusSnapshot(job jobs.JobSnapshot) {
 		o.log.Warn("stackkit_inventory_projection_failed", "stack_id", job.TargetID, "error", syncErr)
 	}
 	o.syncStackKitOutputsToWallet(tenantID, job)
+}
+
+// projectApplicationSetup records what a job that leaves the stack's status
+// alone, such as a direct Apply or a change set, set up in its applications.
+func (o *Orchestrator) projectApplicationSetup(job jobs.JobSnapshot) {
+	reported, provided := job.Result[jobs.ApplicationSetupResultField]
+	tenantID, store := firstNonEmptyJobString(job, stackTenantIDField), o.effectiveStackStore()
+	if !provided || tenantID == "" || store == nil || !terminalJobSnapshot(job) || boolResult(job.Payload["dry_run"]) {
+		return
+	}
+	current, err := store.GetStack(o.ctx, tenantID, job.TargetID)
+	if err != nil {
+		o.log.Warn("application_setup_not_projected", "stack_id", job.TargetID, "job_id", job.ID, "error", err)
+		return
+	}
+	summary := cloneProvisionSpec(current.RuntimeSummary)
+	if summary == nil {
+		summary = map[string]any{}
+	}
+	merged := jobs.MergeApplicationSetup(summary[jobs.ApplicationSetupResultField], reported)
+	delete(summary, jobs.ApplicationSetupResultField)
+	if len(merged) > 0 {
+		summary[jobs.ApplicationSetupResultField] = merged
+	}
+	if _, err := store.UpdateStackRuntime(o.ctx, tenantID, job.TargetID, controlplane.RuntimeUpdate{
+		RuntimeSummary: summary, DriftStatus: current.DriftStatus, DriftCheckedAt: current.DriftCheckedAt,
+	}); err != nil {
+		o.log.Warn("application_setup_not_projected", "stack_id", job.TargetID, "job_id", job.ID, "error", err)
+	}
 }
 
 // syncStackKitOutputsToWallet saves the StackKit outputs of a completed job in
@@ -760,7 +812,12 @@ func jobLeftStackUnchanged(job jobs.JobSnapshot) bool {
 		return state == jobs.RelocationStatePreflightFailed || state == jobs.RelocationStateAborted
 	case jobs.JobTypeStackKitLifecycle:
 		return jobs.IsStackKitObservationOperation(stringResult(job.Payload["operation"])) ||
+			// The review or trial of an own application that found something wrong.
+			jobs.OwnApplicationKeepsNothing(stringResult(job.Payload["operation"]), job.Payload) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecyclePaperworkMove) ||
+			// A setup that did not finish leaves the application running; its
+			// page says so and offers it again.
+			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleApplicationSetup) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleServicePilotLogSeed) ||
 			boolResult(job.Payload["dry_run"]) ||
 			// The home's own page carries what became of its address and offers to
@@ -810,8 +867,9 @@ func (o *Orchestrator) updateControlPlaneStackStatusContext(ctx context.Context,
 	}
 	_, signInProvided := job.Result[jobs.JoinedAppSignInResultField]
 	_, bindingProvided := job.Result[jobs.StackKitRolloutBindingResultField]
+	setup, setupProvided := job.Result[jobs.ApplicationSetupResultField]
 	var current *controlplane.Stack
-	if !signInProvided || !bindingProvided {
+	if !signInProvided || !bindingProvided || setupProvided {
 		var err error
 		if current, err = store.GetStack(ctx, tenantID, job.TargetID); err != nil && !bindingProvided {
 			o.log.Error("failed_to_read_current_stack_runtime_binding", "stack_id", job.TargetID, "error", err)
@@ -825,6 +883,16 @@ func (o *Orchestrator) updateControlPlaneStackStatusContext(ctx context.Context,
 		if recorded, ok := current.RuntimeSummary[jobs.JoinedAppSignInResultField]; ok {
 			runtimeSummary[jobs.JoinedAppSignInResultField] = recorded
 		}
+	}
+	// What an Apply set up in its applications stays recorded until an Apply
+	// reports the same application again.
+	var recordedSetup any
+	if current != nil {
+		recordedSetup = current.RuntimeSummary[jobs.ApplicationSetupResultField]
+	}
+	delete(runtimeSummary, jobs.ApplicationSetupResultField)
+	if merged := jobs.MergeApplicationSetup(recordedSetup, setup); len(merged) > 0 && newStatus != "stopped" {
+		runtimeSummary[jobs.ApplicationSetupResultField] = merged
 	}
 	if !bindingProvided {
 		// Generate, plan and service jobs replace the transient summary but

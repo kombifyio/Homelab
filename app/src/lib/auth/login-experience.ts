@@ -11,7 +11,10 @@ export type LoginExperience = "saas-auth0" | "self-hosted";
 export const SAAS_MANUAL_LOGIN_QUERY = "logged_out=1";
 export const SAAS_MANUAL_LOGOUT_QUERY = "manual=1&logged_out=1";
 export const DEFAULT_AUTH_RETURN_TO = "/dashboard";
+export const AUTH_SSO_PATH = "/auth/sso";
+export const LOGIN_PATH = "/login";
 export const V2_CLOUD_LOGIN_PATH = "/api/v2/auth/login";
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 export const auth0SessionCreationError = () =>
   tr("ui.loginExperience.kombifyCloudSignInCompleted");
 
@@ -57,22 +60,34 @@ export function unauthenticatedEntryPath(options: {
   hostNavigation?: boolean;
   windowsClient?: boolean;
   windowsLocal?: boolean;
+  /** The page that asked for the sign-in. */
+  returnTo?: string | null;
 }): string {
   if (options.embedded) {
-    const path = "/login?embedded=true";
+    const path = withAuthReturnTo("/login?embedded=true", options.returnTo);
     return options.hostNavigation ? withHostNavigation(path) : path;
   }
   if (resolveLoginExperience(options) === "saas-auth0") {
-    return "/login";
+    return withAuthReturnTo("/login", options.returnTo);
   }
   // Windows desktop client only. The browser webapp never uses this chooser.
   if (options.windowsLocal) {
-    return windowsLocalClientReturnUrl;
+    return withAuthReturnTo(windowsLocalClientReturnUrl, options.returnTo);
   }
   if (options.windowsClient) {
     return selfHostedOnboardingUrl;
   }
-  return "/login";
+  return withAuthReturnTo("/login", options.returnTo);
+}
+
+/** Carries the page to come back to through one step of the sign-in. */
+export function withAuthReturnTo(
+  path: string,
+  returnTo: string | null | undefined,
+): string {
+  const target = sanitizeAuthReturnTo(returnTo);
+  if (target === DEFAULT_AUTH_RETURN_TO) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}return_to=${encodeURIComponent(target)}`;
 }
 
 export function getPostLogoutRedirectPath(options: {
@@ -99,9 +114,37 @@ export function buildV2ProviderLogoutPath(options: {
   return `/api/v2/auth/logout?next=${encodeURIComponent(next)}`;
 }
 
+export function isAuthSsoPath(pathname: string): boolean {
+  const normalized = normalizeAuthPath(pathname);
+  return (
+    normalized === AUTH_SSO_PATH || normalized.startsWith(`${AUTH_SSO_PATH}/`)
+  );
+}
+
+/**
+ * Keep only a single unambiguous destination on the portal handoff.
+ */
+export function resolveSsoReturnTo(search: string, hash = ""): string {
+  const fragment = new URLSearchParams(hash.replace(/^#/, ""));
+  const query = new URLSearchParams(search);
+  const values = [fragment, query].flatMap((params) =>
+    params.getAll("return_url"),
+  );
+  return sanitizeAuthReturnTo(values.length === 1 ? values[0] : null);
+}
+
 export function currentAuthReturnTo(): string {
   if (typeof window === "undefined") {
     return DEFAULT_AUTH_RETURN_TO;
+  }
+
+  if (isAuthSsoPath(window.location.pathname)) {
+    return resolveSsoReturnTo(window.location.search, window.location.hash);
+  }
+
+  if (isLoginPath(window.location.pathname)) {
+    const query = new URLSearchParams(window.location.search);
+    return sanitizeAuthReturnTo(query.get("return_to"));
   }
 
   return sanitizeAuthReturnTo(
@@ -115,7 +158,11 @@ export function sanitizeAuthReturnTo(raw: string | null | undefined): string {
   if (!value || !value.startsWith("/") || value.startsWith("//")) {
     return fallback;
   }
-  if (value.includes("\\") || value.includes("://")) {
+  if (
+    CONTROL_CHARS_RE.test(value) ||
+    value.includes("\\") ||
+    value.includes("://")
+  ) {
     return fallback;
   }
 
@@ -131,7 +178,8 @@ export function sanitizeAuthReturnTo(raw: string | null | undefined): string {
   }
 
   const path = `${parsed.pathname}${parsed.search}`;
-  if (!path || isAuthEntryPath(parsed.pathname)) {
+  // "/..//host" becomes "//host", another origin, only once it is resolved.
+  if (path.startsWith("//") || isAuthEntryPath(parsed.pathname)) {
     return fallback;
   }
 
@@ -152,7 +200,7 @@ export function buildSsoContinuationPath(options: {
   if (options.embedded) params.set("embedded", "true");
   if (options.hostNavigation) params.set("host_navigation", "true");
   params.set("return_url", sanitizeAuthReturnTo(options.returnTo));
-  return `/auth/sso?${params.toString()}`;
+  return `${AUTH_SSO_PATH}?${params.toString()}`;
 }
 
 export function buildCloudAuthRedirectURL(
@@ -169,20 +217,26 @@ export function buildCloudAuthRedirectURL(
     ? new URL(target, origin)
     : new URL(target, "https://kombify.invalid");
 
+  const isV2CloudLogin = url.pathname === V2_CLOUD_LOGIN_PATH;
+  const isExactLoginPage =
+    url.pathname === LOGIN_PATH && url.searchParams.get("logged_out") !== "1";
+
   if (
     (!origin || url.origin === new URL(origin).origin) &&
-    url.pathname === V2_CLOUD_LOGIN_PATH
+    (isV2CloudLogin || isExactLoginPage)
   ) {
     if (!url.searchParams.has("return_to")) {
-      url.searchParams.set(
-        "return_to",
-        sanitizeAuthReturnTo(options.returnTo ?? currentAuthReturnTo()),
+      const targetReturnTo = sanitizeAuthReturnTo(
+        options.returnTo ?? currentAuthReturnTo(),
       );
+      if (isV2CloudLogin || targetReturnTo !== DEFAULT_AUTH_RETURN_TO) {
+        url.searchParams.set("return_to", targetReturnTo);
+      }
     }
     // The Windows client signs in through its own request (native login). A plain
     // navigation would reach the system browser without the state cookie this window
     // received, and the callback refuses it as `browser_mismatch`.
-    if (hasShellBridge()) {
+    if (isV2CloudLogin && hasShellBridge()) {
       url.searchParams.set("client", "windows");
       url.searchParams.set("open_browser", "1");
     }
@@ -208,12 +262,31 @@ export function formatLoginError(raw: string | null | undefined): string {
   return value;
 }
 
+function normalizeAuthPath(pathname: string): string {
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  return (trimmed || "/").toLowerCase();
+}
+
+function isLoginPath(pathname: string): boolean {
+  const normalized = normalizeAuthPath(pathname);
+  return normalized === "/login" || normalized.startsWith("/login/");
+}
+
 function isAuthEntryPath(pathname: string): boolean {
+  const normalized = normalizeAuthPath(pathname);
   return (
-    pathname === "/" ||
-    pathname === "/login" ||
-    pathname === "/auth/logout" ||
-    pathname.startsWith("/api/v1/auth/") ||
-    pathname.startsWith("/api/v2/auth/")
+    normalized === "/" ||
+    isLoginPath(normalized) ||
+    isAuthSsoPath(normalized) ||
+    normalized === "/auth/reauth-complete" ||
+    normalized === "/auth/renew" ||
+    normalized.startsWith("/auth/renew/") ||
+    normalized === "/auth/logout" ||
+    normalized === "/auth/cloud-logout" ||
+    normalized === "/auth/cloud-link-complete" ||
+    normalized === "/api/v1/auth" ||
+    normalized.startsWith("/api/v1/auth/") ||
+    normalized === "/api/v2/auth" ||
+    normalized.startsWith("/api/v2/auth/")
   );
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -102,36 +101,13 @@ func applyGuardInventoryProjectionTx(
 	projector ServerEventProjector,
 	observer GuardFailureProjector,
 ) (*GuardInventoryProjectionResult, error) {
-	if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
-		return nil, err
-	}
-	var databaseNow time.Time
-	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
-		return nil, fmt.Errorf("controlplane: read Guard inventory database time: %w", err)
-	}
-	current, err := scanServerRuntime(tx.QueryRowContext(ctx, `
-			SELECT `+serverRuntimeColumns+` FROM servers
-			WHERE tenant_id = $1 AND id = $2
-			FOR UPDATE
-		`, tenantID, prepared.command.Event.ServerID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("%w: Guard inventory requires a canonical server", ErrConflict)
-	}
+	current, databaseNow, err := lockGuardInventoryServerTx(ctx, tx, tenantID, prepared)
 	if err != nil {
 		return nil, err
 	}
-	if err := validateGuardInventoryCanonicalServer(*current, prepared.command); err != nil {
+	retainedServices, err := prepareGuardInventoryServicesTx(ctx, tx, current, prepared.command)
+	if err != nil {
 		return nil, err
-	}
-	retainedServices := guardInventoryRetainedServices{}
-	if !guardInventoryProjectionFenced(*current, prepared.command.Event) && prepared.command.Event.Runtime.StackID != "" {
-		if err := deleteGuardTransientServicesTx(ctx, tx, prepared.command); err != nil {
-			return nil, err
-		}
-		retainedServices, err = listGuardInventoryRetainedServicesTx(ctx, tx, prepared.command)
-		if err != nil {
-			return nil, err
-		}
 	}
 	observation := guardInventoryServerObservationEventWithExpectedServices(
 		prepared.command.Event, int64(len(prepared.command.Services)+len(retainedServices.IDs)),
@@ -157,116 +133,46 @@ func applyGuardInventoryProjectionTx(
 		return nil, fmt.Errorf("%w: accepted Guard inventory revision is unavailable", ErrConflict)
 	}
 
-	projection := guardInventoryProjectionAtRevision(prepared, serverEvent.Inventory.Revision)
-	reconciled := guardInventoryDiscoveryCanReconcile(projection)
-	if err := upsertGuardInventoryNodeTx(ctx, tx, projection.Node); err != nil {
+	write := guardInventoryWrite{
+		tenantID:    tenantID,
+		databaseNow: databaseNow,
+		serverEvent: serverEvent,
+		projection:  guardInventoryProjectionAtRevision(prepared, serverEvent.Inventory.Revision),
+	}
+	if err := write.applyTx(ctx, tx, retainedServices, projector, observer); err != nil {
 		return nil, err
-	}
-	if len(projection.Services) > 0 {
-		serviceIDs := make([]string, 0, len(projection.Services))
-		seenIDs := make(map[string]struct{}, len(projection.Services))
-		for _, service := range projection.Services {
-			id := strings.TrimSpace(service.Legacy.ID)
-			if _, ok := seenIDs[id]; !ok {
-				seenIDs[id] = struct{}{}
-				serviceIDs = append(serviceIDs, id)
-			}
-		}
-		prefetchedHeads, loadErr := loadServiceAggregateHeadsForUpdateTx(ctx, tx, tenantID, serviceIDs)
-		if loadErr != nil {
-			return nil, loadErr
-		}
-		observedNow := databaseNow.UTC()
-		for _, service := range projection.Services {
-			service.Runtime.Metadata[guardInventoryObservedKey] = true
-			// Provenance is per row: normalizeGuardInventoryServiceProjection has
-			// already resolved and validated it, defaulting to the batch source.
-			event := guardInventoryServiceEvent(service, service.Runtime.Source)
-			if reconciled {
-				event.Evidence = guardComposeEvidence(projection, service.Runtime)
-			}
-			event.FreshnessOnlyUnchanged = true
-			id := strings.TrimSpace(event.ServiceID)
-			applied, nextHead, upsertErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, observedNow)
-			if upsertErr != nil {
-				return nil, upsertErr
-			}
-			if observer, ok := projector.(GuardServiceHealthProjector); ok && applied.Applied && len(applied.Transitions) > 0 &&
-				serviceregistry.RetainedWorkflowState(nextHead.MigrationStatus, nextHead.Status) == "" {
-				if err := projectGuardServiceHealthTx(ctx, tx, observer, serverEvent.Server, applied, observedNow); err != nil {
-					return nil, err
-				}
-			}
-			prefetchedHeads[id] = nextHead
-		}
-	}
-	if projection.Event.Runtime.StackID == "" {
-		return result, nil
-	}
-	managedServiceIDs := guardInventoryServiceIDsBySource(projection, projection.ServiceSource)
-	if projection.ManifestObserved {
-		// Absence of service evidence is not evidence of absence: a manifest
-		// that exists but reports no services (e.g. written by a failed or
-		// partial apply) must not delete observed history. Only a manifest
-		// with at least one observed service may prune stale rows.
-		if len(managedServiceIDs) > 0 {
-			if err := pruneGuardInventoryServicesTx(
-				ctx, tx, tenantID, projection.Event.Runtime.StackID,
-				projection.Event.ServerID, projection.ServiceSource, managedServiceIDs,
-				serverEvent.Inventory.Revision,
-			); err != nil {
-				return nil, err
-			}
-		} else if err := markGuardInventoryServicesUnavailableTx(
-			ctx, tx, tenantID, projection.Event.Runtime.StackID,
-			projection.Event.ServerID, projection.ServiceSource,
-			serverEvent.Inventory.Revision,
-		); err != nil {
-			return nil, err
-		}
-	}
-	if err := stampGuardInventoryServicesRevisionTx(
-		ctx, tx, tenantID, projection.Event.Runtime.StackID,
-		projection.Event.ServerID, serviceSourceObserved, retainedServices.UnverifiedIDs,
-		serverEvent.Inventory.Revision, false,
-	); err != nil {
-		return nil, err
-	}
-	if len(retainedServices.DiscoveredIDs) > 0 {
-		if reconciled {
-			if err := markGuardDiscoveredServicesAbsentTx(
-				ctx, tx, projection, retainedServices.discoveredPresentIDs(),
-				serverEvent.Inventory.Revision, databaseNow.UTC(),
-			); err != nil {
-				return nil, err
-			}
-		}
-		if err := stampGuardInventoryServicesRevisionTx(
-			ctx, tx, tenantID, projection.Event.Runtime.StackID,
-			projection.Event.ServerID, serviceSourceObserved, retainedServices.DiscoveredIDs,
-			serverEvent.Inventory.Revision, reconciled,
-		); err != nil {
-			return nil, err
-		}
-	}
-	if observer != nil && !serverEvent.InventoryRefreshed {
-		for i := range projection.Services {
-			service := &projection.Services[i].Runtime
-			if service.Source != serviceregistry.SourceStackKitsInventory || service.HealthState != string(serviceregistry.HealthUnhealthy) {
-				continue
-			}
-			// All services in this inventory share the Guard event time.
-			// Report excessive skew once without logging service or owner data.
-			if lead := projection.Event.ObservedAt.Sub(databaseNow); lead > maxMeasurementLead {
-				slog.WarnContext(ctx, "managed_recovery_clock_ahead", "lead_ms", lead.Milliseconds(), "limit_ms", maxMeasurementLead.Milliseconds())
-				break
-			}
-			if err := observeManagedFailureTx(ctx, tx, observer, serverEvent.Server, service); err != nil {
-				return nil, err
-			}
-		}
 	}
 	return result, nil
+}
+
+func lockGuardInventoryServerTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	tenantID string,
+	prepared *preparedGuardInventoryProjection,
+) (*ServerRuntime, time.Time, error) {
+	if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+		return nil, time.Time{}, err
+	}
+	var databaseNow time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
+		return nil, time.Time{}, fmt.Errorf("controlplane: read Guard inventory database time: %w", err)
+	}
+	current, err := scanServerRuntime(tx.QueryRowContext(ctx, `
+			SELECT `+serverRuntimeColumns+` FROM servers
+			WHERE tenant_id = $1 AND id = $2
+			FOR UPDATE
+		`, tenantID, prepared.command.Event.ServerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, time.Time{}, fmt.Errorf("%w: Guard inventory requires a canonical server", ErrConflict)
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if err := validateGuardInventoryCanonicalServer(*current, prepared.command); err != nil {
+		return nil, time.Time{}, err
+	}
+	return current, databaseNow, nil
 }
 
 func guardInventoryReplayTx(
@@ -332,44 +238,6 @@ func upsertGuardInventoryNodeTx(ctx context.Context, tx *sql.Tx, node Node) erro
 		return err
 	}
 	return requireTenantBoundUpsert(result, "Guard inventory node")
-}
-
-// guardInventoryServiceEvent binds the legacy compatibility row and the
-// measured runtime row of one Guard service observation into a single
-// authority-labeled command against the shared physical row.
-func guardInventoryServiceEvent(
-	projection GuardInventoryServiceProjection,
-	serviceSource string,
-) ServiceEvent {
-	legacy, runtime := projection.Legacy, projection.Runtime
-	patch := *cloneServiceRuntime(runtime)
-	patch.InstanceID = firstNonEmpty(runtime.InstanceID, legacy.InstanceID)
-	patch.Name = firstNonEmpty(runtime.Name, legacy.Name, runtime.ServiceKey)
-	patch.Source = serviceSource
-	patch.Metadata = mergeMaps(legacy.Metadata, runtime.Metadata)
-	if patch.Capabilities == nil {
-		patch.Capabilities = []string{}
-	}
-	if patch.Access == nil {
-		patch.Access = map[string]any{}
-	}
-	accessURL, _ := runtime.Access["url"].(string)
-	observedAt := time.Time{}
-	if runtime.ObservedAt != nil {
-		observedAt = runtime.ObservedAt.UTC()
-	}
-	return ServiceEvent{
-		TenantID:               legacy.TenantID,
-		ServiceID:              legacy.ID,
-		Authority:              ServiceEventAuthorityGuard,
-		Source:                 serviceSource,
-		ObservedAt:             observedAt,
-		Runtime:                patch,
-		NodeID:                 legacy.NodeID,
-		URL:                    firstNonEmpty(strings.TrimSpace(accessURL), legacy.URL),
-		MigrationStatus:        legacy.MigrationStatus,
-		EnforceIdentityBinding: true,
-	}
 }
 
 func listGuardInventoryRetainedServicesTx(

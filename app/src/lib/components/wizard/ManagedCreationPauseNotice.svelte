@@ -89,6 +89,8 @@
 <section
   class="pause"
   role="status"
+  tabindex="-1"
+  data-provider-hold
   data-testid="managed-creation-pause"
   data-state={capacityHold ? "provider_unavailable" : pause.state}
   data-availability-reason={capacityHold ? capacityReason : undefined}

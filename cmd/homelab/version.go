@@ -25,7 +25,7 @@ func init() {
 }
 
 // compiledProductVersion deliberately ignores runtime environment variables.
-// VERSION and the linker-injected main.version identify the reviewed artifact;
+// The linker-injected main.version identifies the reviewed artifact;
 // allowing a running container to override them would make old code appear to
 // be a newer product release.
 func compiledProductVersion(value string) string {

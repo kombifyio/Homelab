@@ -7,10 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
+	"strings"
 
 	"github.com/kombifyio/homelab/pkg/auth"
-	"github.com/kombifyio/homelab/pkg/backupstore"
 	"github.com/kombifyio/stackkits/contracts/runtimeexecutor"
 )
 
@@ -33,16 +32,14 @@ type LocalOwnerConfig struct {
 	Supervisor                LocalAPIConfig                 `json:"supervisor"`
 	Settings                  BaselineSettings               `json:"settings"`
 	ConfigureGranted          bool                           `json:"configure_granted"`
+	ExpectedEffect            *ExpectedEffectConfig          `json:"expected_effect,omitempty"`
+	IndependentRecovery       *LocalRecoveryConfig           `json:"independent_recovery,omitempty"`
 }
 
 func LoadLocalOwnerBindings(ctx context.Context, db *sql.DB, path string) ([]OwnerBinding, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1024*1024 {
-		return nil, errors.New("private regular Home Assistant owner file required")
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readPrivateFile(path, 1024*1024)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("private regular Home Assistant owner file required")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -55,18 +52,41 @@ func LoadLocalOwnerBindings(ctx context.Context, db *sql.DB, path string) ([]Own
 		return nil, errors.New("trailing owner configuration")
 	}
 	bindings := []OwnerBinding{}
+	named := map[[3]string]bool{}
 	for _, cfg := range configs {
 		if cfg.TenantID == "" || cfg.StackID == "" || cfg.RuntimeAgentID == "" || cfg.BindingRef == "" || cfg.Target.InstanceRef == "" || cfg.Target.ExecutionChannelRef == "" {
 			return nil, errors.New("exact enrolled Home Assistant owner required")
 		}
-		if (cfg.Origin != "new" && cfg.Origin != "existing" && cfg.Origin != "imported") || (cfg.ManagementScope != "observed" && cfg.ManagementScope != "managed") || (cfg.Origin == "existing" && cfg.ManagementScope != "observed") {
+		// Its owner disconnects an entry by this name, so it names one entry only
+		// and never a stored attachment.
+		name := [3]string{cfg.TenantID, cfg.StackID, cfg.BindingRef}
+		if named[name] || strings.HasPrefix(cfg.BindingRef, storedBindingPrefix) || strings.HasPrefix(cfg.BindingRef, leaseBindingPrefix) {
+			return nil, errors.New("home Assistant owner entry needs its own binding_ref: " + cfg.BindingRef)
+		}
+		named[name] = true
+		if (cfg.Origin != "new" && cfg.Origin != "existing" && cfg.Origin != "imported") ||
+			(cfg.ManagementScope != "observed" && cfg.ManagementScope != "managed") ||
+			(cfg.Origin == "existing" && cfg.ManagementScope != "observed") ||
+			(cfg.Origin == "new" && cfg.ManagementScope != "managed") {
 			return nil, ErrUnauthorized
 		}
 		core, err := localCore(ctx, cfg.Core)
 		if err != nil {
 			return nil, err
 		}
-		instance := &InstanceBinding{RecoveryBackupOperationID: cfg.RecoveryBackupOperationID, BindingRef: cfg.BindingRef, Origin: cfg.Origin, ManagementScope: cfg.ManagementScope, Core: core, Settings: cfg.Settings, ConfigureGranted: cfg.ConfigureGranted}
+		instance := &InstanceBinding{Entry: []string{cfg.TenantID, cfg.StackID, cfg.BindingRef}, RecoveryBackupOperationID: cfg.RecoveryBackupOperationID, BindingRef: cfg.BindingRef, Origin: cfg.Origin, ManagementScope: cfg.ManagementScope, Core: core, Settings: cfg.Settings, ConfigureGranted: cfg.ConfigureGranted}
+		if cfg.ExpectedEffect != nil {
+			effect, err := cfg.ExpectedEffect.ExpectedEffect()
+			if err != nil {
+				return nil, err
+			}
+			instance.ExpectedEffect = effect
+		}
+		if cfg.IndependentRecovery != nil {
+			if err = attachIndependentRecovery(db, cfg, instance); err != nil {
+				return nil, err
+			}
+		}
 		if cfg.Origin == "new" || cfg.ManagementScope == "managed" {
 			if db == nil || auth.GetEncryptor() == nil {
 				return nil, errors.New("durable baseline custody unavailable")
@@ -80,22 +100,27 @@ func LoadLocalOwnerBindings(ctx context.Context, db *sql.DB, path string) ([]Own
 				if cfg.OwnerID == "" || cfg.BackupStackID != cfg.StackID || cfg.DependencyAssessmentRef == "" {
 					return nil, ErrUnauthorized
 				}
-				store, err := backupstore.NewPostgresCustodyStore(db, auth.GetEncryptor())
-				if err != nil {
-					return nil, err
-				}
-				credentials, err := store.Get(ctx, cfg.TenantID, cfg.BackupStackID, "")
-				if err != nil {
-					return nil, err
-				}
-				instance.Archives, err = backupstore.NewHomeAssistantArchive(ctx, credentials)
+				instance.Archives, err = stackArchive(db, auth.GetEncryptor(), cfg.TenantID, cfg.BackupStackID)
 				if err != nil {
 					return nil, err
 				}
 				instance.DependencyAssessmentRef = cfg.DependencyAssessmentRef
 			}
 		}
-		bindings = append(bindings, OwnerBinding{OwnerID: cfg.OwnerID, RecoveryBindingRef: cfg.RecoveryBindingRef, TenantID: cfg.TenantID, StackID: cfg.StackID, RuntimeAgentID: cfg.RuntimeAgentID, Target: cfg.Target, Health: cfg.Health, Instance: instance})
+		binding := OwnerBinding{OwnerID: cfg.OwnerID, RecoveryBindingRef: cfg.RecoveryBindingRef, TenantID: cfg.TenantID, StackID: cfg.StackID, RuntimeAgentID: cfg.RuntimeAgentID, Target: cfg.Target, Health: cfg.Health, Instance: instance}
+		if _, inconsistent := bindingContainerIdentity(&binding); inconsistent {
+			return nil, ErrUnauthorized
+		}
+		if instance.requiresObservedInstallation() {
+			if db == nil {
+				return nil, errors.New("durable inventory unavailable for Home Assistant installation proof")
+			}
+			bound := binding
+			instance.verifyInstallationFn = func(ctx context.Context) (string, error) {
+				return verifyBindingInstallation(ctx, db, &bound, bound.OwnerID, "")
+			}
+		}
+		bindings = append(bindings, binding)
 	}
 	return bindings, nil
 }

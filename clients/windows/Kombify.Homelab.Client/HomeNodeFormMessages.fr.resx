@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="DialogTitle" xml:space="preserve"><value>Configurer le Home Node</value></data>
+  <data name="MenuSetUpHomeNode" xml:space="preserve"><value>Configurer le Home Node…</value></data>
+  <data name="OverviewAccessibleName" xml:space="preserve"><value>Présentation du Home Node</value></data>
+  <data name="ExplanationIntro" xml:space="preserve"><value>Un Home Node exécute Homelab dans un nœud Ubuntu Linux isolé sous WSL2, avec son propre Guard et Docker Engine natif (Docker Desktop n’est pas utilisé). Rien n’est modifié sur Windows en dehors de l’activation et de l’utilisation de WSL2.</value></data>
+  <data name="ExplanationUptime" xml:space="preserve"><value>Le Home Node continue de fonctionner tant que ce PC est allumé et que vous êtes connecté à Windows. Un PC de bureau n’est pas un hôte 24 h/24 et 7 j/7 : ce homelab et ses applications se mettent en pause lorsque le PC passe en veille ou s’éteint. Passez sur un serveur dédié lorsqu’il doit rester en ligne en permanence.</value></data>
+  <data name="ExplanationPasteToken" xml:space="preserve"><value>Le jeton d’appairage provient de Homelab (Ajouter un appareil). Il est utilisé une seule fois et n’est pas enregistré.</value></data>
+  <data name="ExplanationAutoPairing" xml:space="preserve"><value>Homelab appaire ce nœud avec le compte connecté ici ; aucun jeton n’est à copier.</value></data>
+  <data name="ServerLabel" xml:space="preserve"><value>Serveur</value></data>
+  <data name="ServerAccessibleDescription" xml:space="preserve"><value>URL du serveur Homelab auprès duquel ce Home Node s’inscrit.</value></data>
+  <data name="PairingTokenLabel" xml:space="preserve"><value>Jeton d’appairage</value></data>
+  <data name="PairingTokenAccessibleDescription" xml:space="preserve"><value>Jeton d’appairage à usage unique copié depuis Homelab (Ajouter un appareil).</value></data>
+  <data name="RootfsLabel" xml:space="preserve"><value>Système de fichiers racine Ubuntu</value></data>
+  <data name="RootfsAccessibleDescription" xml:space="preserve"><value>Chemin vers l’archive du système de fichiers racine Ubuntu pour WSL.</value></data>
+  <data name="CheckButton" xml:space="preserve"><value>Vérifier</value></data>
+  <data name="CheckButtonAccessibleDescription" xml:space="preserve"><value>Vérifie si ce PC remplit les conditions du Home Node sans effectuer de modification.</value></data>
+  <data name="SetupButton" xml:space="preserve"><value>Configurer</value></data>
+  <data name="SetupButtonAccessibleDescription" xml:space="preserve"><value>Configure le Home Node sur ce PC.</value></data>
+  <data name="CloseButton" xml:space="preserve"><value>Fermer</value></data>
+  <data name="CancelButton" xml:space="preserve"><value>Annuler</value></data>
+  <data name="CloseButtonAccessibleDescription" xml:space="preserve"><value>Ferme cette boîte de dialogue ou annule la configuration en cours.</value></data>
+  <data name="StatusAccessibleName" xml:space="preserve"><value>État du Home Node</value></data>
+  <data name="StatusAccessibleDescription" xml:space="preserve"><value>État actuel de la vérification ou de la configuration du Home Node.</value></data>
+  <data name="StatusReady" xml:space="preserve"><value>Prêt à vérifier ou configurer ce PC comme Home Node.</value></data>
+  <data name="StatusChecking" xml:space="preserve"><value>Vérification de ce PC…</value></data>
+  <data name="StatusSettingUp" xml:space="preserve"><value>Configuration du Home Node…</value></data>
+  <data name="StatusCheckSucceeded" xml:space="preserve"><value>Plan vérifié ; rien n’a été modifié.</value></data>
+  <data name="StatusSetupSucceeded" xml:space="preserve"><value>Le Home Node est prêt.</value></data>
+  <data name="StatusRestartRequired" xml:space="preserve"><value>Redémarrez Windows pour terminer l’activation de WSL2.</value></data>
+  <data name="StatusBlocked" xml:space="preserve"><value>Ce PC ne peut pas encore servir de Home Node.</value></data>
+  <data name="StatusFailed" xml:space="preserve"><value>Configuration arrêtée.</value></data>
+  <data name="StatusCancelled" xml:space="preserve"><value>Annulé.</value></data>
+  <data name="LogAccessibleName" xml:space="preserve"><value>Journal de configuration</value></data>
+  <data name="LogAccessibleDescription" xml:space="preserve"><value>Affiche les résultats de vérification, les étapes de provisionnement et les messages d’erreur du Home Node.</value></data>
+  <data name="PairingTokenRequired" xml:space="preserve"><value>Un jeton d’appairage est requis. Copiez-le depuis Homelab (Ajouter un appareil).</value></data>
+  <data name="StoppedBeforePairing" xml:space="preserve"><value>La configuration s’est arrêtée avant l’appairage : {0}</value></data>
+  <data name="PasteTokenRetry" xml:space="preserve"><value>Collez un jeton d’appairage depuis Homelab (Ajouter un appareil), puis choisissez à nouveau Configurer.</value></data>
+  <data name="Cancelled" xml:space="preserve"><value>Annulé.</value></data>
+  <data name="ErrorInvalidServerUrl" xml:space="preserve"><value>Saisissez une URL de serveur Homelab valide (HTTPS, ou HTTP sur localhost).</value></data>
+  <data name="ErrorInvalidRootfsPath" xml:space="preserve"><value>Saisissez un chemin absolu vers le fichier du système de fichiers racine Ubuntu.</value></data>
+  <data name="ErrorInvalidStateDirectory" xml:space="preserve"><value>Le répertoire d’état du client doit être un chemin absolu.</value></data>
+  <data name="ErrorInvalidInput" xml:space="preserve"><value>L’un des paramètres du Home Node n’est pas valide. Vérifiez l’URL du serveur et le chemin du fichier, puis réessayez.</value></data>
+  <data name="ErrorPermissionDenied" xml:space="preserve"><value>Windows a refusé l’accès lors de la préparation du Home Node. Vérifiez les autorisations de fichier et réessayez.</value></data>
+  <data name="ErrorFileSystem" xml:space="preserve"><value>Un fichier ou un dossier nécessaire au Home Node n’a pas pu être lu ou écrit. Vérifiez l’espace disque disponible et les chemins de fichier, puis réessayez.</value></data>
+  <data name="ErrorProcessStartFailed" xml:space="preserve"><value>Windows n’a pas pu démarrer un outil de configuration requis (tel que WSL). Vérifiez que WSL est disponible et réessayez.</value></data>
+  <data name="ErrorUnexpectedFailure" xml:space="preserve"><value>La configuration du Home Node s’est arrêtée en raison d’une erreur inattendue. Réessayez ou redémarrez le client.</value></data>
+  <data name="BlockedPrefix" xml:space="preserve"><value>Ce PC ne peut pas encore servir de Home Node : {0}</value></data>
+  <data name="RestartRequired" xml:space="preserve"><value>Windows doit redémarrer pour terminer l’activation de WSL2. Relancez le client après le redémarrage.</value></data>
+  <data name="PlanChecked" xml:space="preserve"><value>Plan vérifié ; rien n’a été modifié.</value></data>
+  <data name="SetupReady" xml:space="preserve"><value>Le Home Node est prêt. Il continue de fonctionner tant que ce PC est allumé et que vous êtes connecté à Windows.</value></data>
+  <data name="StoppedAtStep" xml:space="preserve"><value>Configuration arrêtée à l’étape « {0} » : {1}</value></data>
+  <data name="UnknownStep" xml:space="preserve"><value>une étape inconnue</value></data>
+  <data name="StatePlanned" xml:space="preserve"><value>planifié</value></data>
+  <data name="StateStarted" xml:space="preserve"><value>démarré</value></data>
+  <data name="StateSucceeded" xml:space="preserve"><value>réussi</value></data>
+  <data name="StateFailed" xml:space="preserve"><value>échec</value></data>
+  <data name="StepEnableWsl" xml:space="preserve"><value>Activer WSL2 (Windows demande l’autorisation une fois)</value></data>
+  <data name="StepImportDistribution" xml:space="preserve"><value>Créer le nœud Ubuntu isolé</value></data>
+  <data name="StepConfigureSystemd" xml:space="preserve"><value>Activer systemd dans le nœud</value></data>
+  <data name="StepRestartDistribution" xml:space="preserve"><value>Redémarrer le nœud</value></data>
+  <data name="StepVerifySystemd" xml:space="preserve"><value>Vérifier systemd</value></data>
+  <data name="StepVerifyIsolation" xml:space="preserve"><value>Vérifier que le nœud ne peut pas accéder à Windows</value></data>
+  <data name="StepInstallGuard" xml:space="preserve"><value>Installer Docker Engine et appairer Guard</value></data>
+  <data name="StepVerifyNode" xml:space="preserve"><value>Vérifier le nœud</value></data>
+  <data name="StepKeepAlive" xml:space="preserve"><value>Maintenir le nœud actif tant que vous êtes connecté</value></data>
+  <data name="BlockedNotWindows" xml:space="preserve"><value>Le Home Node fonctionne uniquement sous Windows.</value></data>
+  <data name="BlockedWindowsTooOld" xml:space="preserve"><value>Windows 10 21H2 ou Windows 11 est requis pour WSL2.</value></data>
+  <data name="BlockedDiskLow" xml:space="preserve"><value>Au moins 20 GB d’espace disque libre sont requis.</value></data>
+  <data name="BlockedRootfsMissing" xml:space="preserve"><value>Le système de fichiers racine Ubuntu est absent de cette installation ; réparez ou réinstallez le client.</value></data>
+  <data name="ErrorCommandFailed" xml:space="preserve"><value>Une étape a échoué ; les détails ci-dessus l’indiquent.</value></data>
+  <data name="ErrorPairingTokenUnavailable" xml:space="preserve"><value>Un jeton d’appairage est requis. Copiez-le depuis Homelab (Ajouter un appareil).</value></data>
+  <data name="ErrorKeepAliveUnavailable" xml:space="preserve"><value>Le Home Node est configuré et appairé et fonctionne tant que cette fenêtre est ouverte, mais la tâche d’ouverture de session qui le maintient actif sans la fenêtre n’a pas pu être créée ; choisissez à nouveau Configurer pour réessayer.</value></data>
+  <data name="ErrorSystemdUnavailable" xml:space="preserve"><value>Impossible d’activer systemd dans le nœud.</value></data>
+  <data name="ErrorIsolationUnavailable" xml:space="preserve"><value>Le nœud n’a pas pu être isolé de Windows (l’interopérabilité et le montage des lecteurs restent actifs).</value></data>
+  <data name="ErrorIsolationNotProven" xml:space="preserve"><value>Le nœud peut encore accéder à Windows (un lecteur est monté ou l’interopérabilité est active) ; la configuration s’est donc arrêtée.</value></data>
+  <data name="PairingAccountChanged" xml:space="preserve"><value>Cette fenêtre est maintenant connectée à un autre compte. Fermez cette boîte de dialogue et rouvrez-la.</value></data>
+  <data name="PairingDeviceSignedOut" xml:space="preserve"><value>Cet appareil n’est plus connecté à ce compte.</value></data>
+  <data name="PairingDeviceKeyMissing" xml:space="preserve"><value>Cet appareil ne dispose plus de clé d’appareil.</value></data>
+  <data name="PairingSessionEnded" xml:space="preserve"><value>La connexion Homelab dans cette fenêtre a expiré. Reconnectez-vous, puis configurez le Home Node.</value></data>
+  <data name="PairingKeyStoreBusy" xml:space="preserve"><value>Le magasin de clés de l’appareil est occupé. Réessayez dans une minute.</value></data>
+  <data name="PairingUnavailable" xml:space="preserve"><value>Homelab n’a pas pu créer le jeton d’appairage pour le moment. Réessayez dans une minute.</value></data>
+  <data name="PairingMembershipRequired" xml:space="preserve"><value>Ce compte n’est pas un membre actif de son homelab.</value></data>
+  <data name="PairingAccountMismatch" xml:space="preserve"><value>Cet appareil est connecté à un autre compte que cette fenêtre.</value></data>
+  <data name="PairingDeviceInvalid" xml:space="preserve"><value>La connexion de cet appareil n’est plus valable. Reconnectez-vous dans cette fenêtre.</value></data>
+  <data name="PairingDeviceUnconfirmed" xml:space="preserve"><value>Homelab n’a pas pu confirmer cet appareil.</value></data>
+</root>

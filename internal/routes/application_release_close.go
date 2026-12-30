@@ -189,7 +189,7 @@ func (h *serviceRuntimeHandlers) refuseKeyHeldByServiceActionCard(e *httpx.Event
 		return nil
 	}
 	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect service action replay", nil)
+		return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect service action replay", nil)
 	}
 	return idempotencyKeyReused(e)
 }
@@ -202,11 +202,11 @@ func (h *serviceRuntimeHandlers) refuseKeyHeldByServiceActionJob(e *httpx.Event,
 		return nil
 	}
 	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect service action replay", nil)
+		return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect service action replay", nil)
 	}
 	return idempotencyKeyReused(e)
 }
 
 func idempotencyKeyReused(e *httpx.Event) error {
-	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different request", nil)
+	return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different request", nil)
 }

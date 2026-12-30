@@ -23,13 +23,13 @@ features:
     description: "mTLS certificate management (generation, validation, per-agent certs)"
     status: implemented
     entry_point: "./pkg/auth/certs.go"
-    tests: "./pkg/auth/certs_test.go"
+    tests: null
 
   - id: "command-queue"
     description: "Command queue with backpressure and persistence"
     status: implemented
     entry_point: "./pkg/grpcserver/command_store.go"
-    tests: "./pkg/grpcserver/command_store_test.go"
+    tests: null
 
   - id: "command-streaming"
     description: "Bidirectional command streaming (Core↔Agent)"

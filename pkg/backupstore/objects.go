@@ -2,6 +2,7 @@ package backupstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -14,9 +15,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// retainedCopies is where the only copies of a person's Home Assistant lie. A
+// store that holds one is emptied only once its copies were released (copy_release.go).
+const retainedCopies = "home-assistant/migrations/"
+
+// ErrRetainedCopy stops the emptying of every store of a home: one of them
+// holds a Home Assistant copy, or one may still be on its way there.
+var ErrRetainedCopy = errors.New("a retained Home Assistant copy keeps the stores of this home")
+
 // s3ObjectAPI is the slice of the S3 client the purger uses; faked in tests.
 type s3ObjectAPI interface {
 	s3.ListObjectsV2APIClient
+	s3.ListMultipartUploadsAPIClient
 	DeleteObjects(ctx context.Context, params *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
 }
 
@@ -93,9 +103,81 @@ func NewS3Purger(endpoint, accessKey, secretKey string) (*S3Purger, error) {
 	return &S3Purger{client: client}, nil
 }
 
+// CheckKeyChange is read-only. Check the original jurisdiction and the
+// stack's bucket before using the platform's store inventory. An empty
+// answer from a different jurisdiction is not evidence about this store.
+func (c *Client) CheckKeyChange(ctx context.Context, stackID, bucket, endpoint string) error {
+	if stackID == "" || !isBucketOf(bucket, stackID, "") || strings.TrimSuffix(endpoint, "/") != c.S3Endpoint() {
+		return ErrInvalidCustody
+	}
+	objects, err := S3PurgerFromEnv(c.cfg.AccountID, c.cfg.Jurisdiction)
+	if err != nil {
+		return err
+	}
+	return objects.CheckRetained(ctx, bucket)
+}
+
+// CheckRetained only reads. It answers nil when the store says that it holds no
+// Home Assistant copy and that none is being uploaded in parts, or that the
+// bucket does not exist. Anything it cannot read clearly is an error.
+func (p *S3Purger) CheckRetained(ctx context.Context, bucket string) error {
+	held, err := p.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(retainedCopies), MaxKeys: aws.Int32(1)})
+	if isNoSuchBucket(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look for retained copies: %w", err)
+	}
+	if held != nil && len(held.Contents) > 0 && strings.HasPrefix(aws.ToString(held.Contents[0].Key), retainedCopies) {
+		return ErrRetainedCopy
+	}
+	if held == nil || len(held.Contents) > 0 || aws.ToBool(held.IsTruncated) {
+		return errors.New("look for retained copies: the store gave no clear answer")
+	}
+	return p.CheckUnfinished(ctx, bucket)
+}
+
+// CheckUnfinished only reads. It answers nil when no copy is being uploaded in
+// parts, or the bucket does not exist. A release says nothing about a copy that
+// is not complete, so one keeps the store until the provider ends the upload.
+func (p *S3Purger) CheckUnfinished(ctx context.Context, bucket string) error {
+	running, err := p.client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket), Prefix: aws.String(retainedCopies), MaxUploads: aws.Int32(1)})
+	if isNoSuchBucket(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("look for running copies: %w", err)
+	}
+	if running != nil && len(running.Uploads) > 0 && strings.HasPrefix(aws.ToString(running.Uploads[0].Key), retainedCopies) {
+		return fmt.Errorf("%w: an upload is not finished", ErrRetainedCopy)
+	}
+	if running == nil || len(running.Uploads) > 0 || aws.ToBool(running.IsTruncated) {
+		return errors.New("look for running copies: the store gave no clear answer")
+	}
+	return nil
+}
+
 // PurgeBucket deletes every object in the bucket in batches. A missing
-// bucket is treated as already purged.
+// bucket is treated as already purged. It looks for retained copies before the
+// first deletion and again on every page, because one may arrive in between.
+// The provider refuses to delete a bucket that is not empty, so one that arrives
+// after the last page leaves the store open too.
 func (p *S3Purger) PurgeBucket(ctx context.Context, bucket string) error {
+	if err := p.CheckRetained(ctx, bucket); err != nil {
+		return err
+	}
+	return p.purge(ctx, bucket, false)
+}
+
+// PurgeReleased is PurgeBucket for a store whose copies were released.
+func (p *S3Purger) PurgeReleased(ctx context.Context, bucket string) error {
+	if err := p.CheckUnfinished(ctx, bucket); err != nil {
+		return err
+	}
+	return p.purge(ctx, bucket, true)
+}
+
+func (p *S3Purger) purge(ctx context.Context, bucket string, released bool) error {
 	paginator := s3.NewListObjectsV2Paginator(p.client, &s3.ListObjectsV2Input{
 		Bucket: aws.String(bucket),
 	})
@@ -112,8 +194,8 @@ func (p *S3Purger) PurgeBucket(ctx context.Context, bucket string) error {
 		}
 		objects := make([]types.ObjectIdentifier, 0, len(page.Contents))
 		for _, object := range page.Contents {
-			if strings.HasPrefix(aws.ToString(object.Key), "home-assistant/migrations/") {
-				return fmt.Errorf("retained Home Assistant migration archives require explicit retention authorization before bucket cleanup")
+			if !released && strings.HasPrefix(aws.ToString(object.Key), retainedCopies) {
+				return ErrRetainedCopy
 			}
 			objects = append(objects, types.ObjectIdentifier{Key: object.Key})
 		}

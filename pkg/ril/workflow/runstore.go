@@ -15,6 +15,7 @@ type RunStore interface {
 	// Runs
 	CreateRun(run *Run) error
 	GetRun(runID string) (*Run, error)
+	ListRunsForTarget(kind RunType, target string) ([]*Run, error)
 	UpdateRun(run *Run) error
 	// SuspendRun atomically stores the suspended checkpoint and optional timer.
 	SuspendRun(run *Run, timer *Timer) error

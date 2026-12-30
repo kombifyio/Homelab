@@ -1,5 +1,9 @@
 <script lang="ts">
   import { UseCaseFirstSteps } from "@kombiverselabs/ui/usecase";
+  import {
+    existingHomeAssistantHref,
+    loadKeptAdoption,
+  } from "#lib/adoption/existing-home-assistant.js";
   import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { creation } from "./creation-controller.svelte.js";
   import HomeNamesStep from "#lib/components/HomeNamesStep.svelte";
@@ -33,11 +37,31 @@
   );
   const checkingHome = $derived(!connectServer && installed && homeNames.waiting);
 
+  // The Home Assistant chosen before this creation is reviewed after it.
+  let keptInstallation = $state<{ ref: string; server_id: string } | null>(
+    null,
+  );
+  $effect(() => {
+    void loadKeptAdoption().then(
+      (kept) =>
+        (keptInstallation = kept.installation
+          ? {
+              ref: kept.installation.ref,
+              server_id: kept.installation.server_id,
+            }
+          : null),
+      () => undefined,
+    );
+  });
+
   // Once the rollout is done: the use cases it made ready show their first steps
   // above the way on to the homelab.
   const locale = $derived(getLocale());
   const choices = new FirstStepChoices();
   let ready = $state<ReadyUseCase[]>([]);
+  const installedSmartHome = $derived(
+    ready.some((entry) => entry.slug === "smart-home"),
+  );
   $effect(() => {
     // Chosen use cases are only "ready" when the setup has run.
     const stackId =
@@ -159,4 +183,15 @@
           ? tr("creation.next.dashboard")
           : tr("creation.next.review")}
   </button>
+  {#if keptInstallation && !installedSmartHome}
+    <a
+      class="mt-3 block text-sm text-primary underline"
+      href={existingHomeAssistantHref({
+        installation: keptInstallation.ref,
+        server: keptInstallation.server_id,
+      })}
+      data-testid="continue-existing-home-assistant"
+      >{tr("ui.existingHomeAssistant.continue")}</a
+    >
+  {/if}
 </section>

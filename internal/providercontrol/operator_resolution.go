@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
+	"github.com/kombifyio/homelab/internal/providerevidence"
 	"github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -30,7 +32,113 @@ var (
 	// ErrProvisionResolutionEvidence identifies discovery or operator evidence
 	// which cannot authorize a local custody decision.
 	ErrProvisionResolutionEvidence = errors.New("providercontrol: provision resolution evidence is not verified")
+	// ErrProvisionOutcomeUnsettled means the provider shows no resource yet for
+	// a create with an unclear outcome, and still may.
+	ErrProvisionOutcomeUnsettled = errors.New("providercontrol: the outcome of the create is not settled yet")
 )
+
+// ProvisionOutcomeUnsettledError is ErrProvisionOutcomeUnsettled with the time
+// from which an empty provider read counts as "nothing was created". A zero
+// Until means no later read counts by itself: an operator has to settle the
+// create with the provider and confirm it through Discover and Commit.
+type ProvisionOutcomeUnsettledError struct {
+	Until time.Time
+	// ReadAgainIn is how long the provider need not be read again. It is zero
+	// while the resource of a normal create may still turn up.
+	ReadAgainIn time.Duration
+}
+
+// UnconfirmedCreateReadInterval is how often an unanswered create is read again
+// after its visibility window, until an operator settles it.
+const UnconfirmedCreateReadInterval = 15 * time.Minute
+
+func (e *ProvisionOutcomeUnsettledError) Error() string {
+	if e.Until.IsZero() {
+		return ErrProvisionOutcomeUnsettled.Error() + "; the provider read does not show whether it still runs, an operator has to confirm it"
+	}
+	return ErrProvisionOutcomeUnsettled.Error() + "; an empty provider read counts from " + e.Until.UTC().Format(time.RFC3339)
+}
+
+func (e *ProvisionOutcomeUnsettledError) Unwrap() error { return ErrProvisionOutcomeUnsettled }
+
+// provisionOutcomeSettled refuses an empty read taken while the provider may
+// still bring up the resource of an unclear create. That read would release the
+// capacity slot, a new order would create a second server, and nobody would
+// own the first. A create the provider definitively refused needs no wait.
+func provisionOutcomeSettled(record OperationRecord, binding provisionDiscoveryBinding, req RecordProvisionDiscoveryRequest) error {
+	if len(req.Candidates) != 0 {
+		return nil
+	}
+	if record.Head.Status == providerexecutor.StatusFailed && record.Head.Reason != nil {
+		switch record.Head.Reason.Code {
+		case providerexecutor.ReasonCodeProviderQuota, providerexecutor.ReasonCodeProviderRateLimit,
+			providerexecutor.ReasonCodeProviderPermission, providerexecutor.ReasonCodeProviderInvalidSpec,
+			providerexecutor.ReasonCodeProviderAuth, providerexecutor.ReasonCodeProviderNotFound:
+			return nil
+		}
+	}
+	until := binding.GuardedAt.Add(req.VisibilityWindow)
+	if req.CollectedAt.Before(until) {
+		return &ProvisionOutcomeUnsettledError{Until: until}
+	}
+	return nil
+}
+
+// requireProvenAbsence refuses to conclude "nothing was created" without an
+// operator while the provider never answered the create and its read says
+// nothing about a create that still runs. Elapsed time is no such answer: the
+// decision would release the slot and lift the create lock, and because one
+// operation holds only one decision, a late server could never be adopted.
+func requireProvenAbsence(record OperationRecord, req RecordProvisionDiscoveryRequest) error {
+	if len(req.Candidates) != 0 || req.EmptyReadProvesAbsence || CreateAnswered(record.Head) {
+		return nil
+	}
+	unsettled := &ProvisionOutcomeUnsettledError{}
+	if !req.CollectedAt.Before(record.Head.PhaseEnteredAt.Add(req.VisibilityWindow)) {
+		unsettled.ReadAgainIn = UnconfirmedCreateReadInterval
+	}
+	return unsettled
+}
+
+// provisionReadPauses spaces the provider reads of unanswered creates. Such a
+// create can stay held for days while the passes that retry it run every few
+// seconds. It is process-local: a restart only reads once more.
+type provisionReadPauses struct{ until sync.Map }
+
+func (p *provisionReadPauses) resolve(
+	key OperationRef, now time.Time, read func() (ProvisionResolutionWorkflowResult, error),
+) (ProvisionResolutionWorkflowResult, error) {
+	if until, paused := p.until.Load(key); paused {
+		if remaining := until.(time.Time).Sub(now); remaining > 0 {
+			return ProvisionResolutionWorkflowResult{}, &ProvisionOutcomeUnsettledError{ReadAgainIn: remaining}
+		}
+		p.until.Delete(key)
+	}
+	result, err := read()
+	var unsettled *ProvisionOutcomeUnsettledError
+	if errors.As(err, &unsettled) && unsettled.ReadAgainIn > 0 {
+		p.until.Store(key, now.Add(unsettled.ReadAgainIn))
+	}
+	return result, err
+}
+
+// CreateAnswered reports a failed create that cannot still be running at the
+// provider: the provider refused it, or (transient) it failed before the
+// request left. Adapters report an unanswered request as partial_create, or
+// leave the head accepted.
+func CreateAnswered(head providerexecutor.Receipt) bool {
+	if head.Status != providerexecutor.StatusFailed || head.Reason == nil {
+		return false
+	}
+	switch head.Reason.Code {
+	case providerexecutor.ReasonCodeProviderQuota, providerexecutor.ReasonCodeProviderRateLimit,
+		providerexecutor.ReasonCodeProviderPermission, providerexecutor.ReasonCodeProviderInvalidSpec,
+		providerexecutor.ReasonCodeProviderAuth, providerexecutor.ReasonCodeProviderNotFound,
+		providerexecutor.ReasonCodeProviderConflict, providerexecutor.ReasonCodeProviderTransient:
+		return true
+	}
+	return false
+}
 
 // ProvisionResolutionOutcome is Homelab-local decision state. It is not a
 // providerexecutor receipt phase and never authorizes another provider call.
@@ -67,6 +175,17 @@ type RecordProvisionDiscoveryRequest struct {
 	AttestationDigest          string
 	CollectedAt                time.Time
 	Candidates                 []ProvisionCandidateGraph
+	// VisibilityWindow is how long after its dispatch a create can stay
+	// invisible to this read. Zero is only for a read that itself proves no
+	// create is still running.
+	VisibilityWindow time.Duration
+	// EmptyReadProvesAbsence is set only by an adapter whose read also covers
+	// the provider's running operations. Without it an empty read of an
+	// unanswered create needs an operator (requireProvenAbsence).
+	EmptyReadProvesAbsence bool
+	// CorrelationName is the name this create carries at the provider. A
+	// provider statement must name it to settle the create.
+	CorrelationName string
 }
 
 // ProvisionDiscoveryObservation is an immutable, secret-free provider
@@ -113,6 +232,9 @@ type ProvisionResolutionRequest struct {
 	OperatorAttestationRef     string `json:"operator_attestation_ref"`
 	OperatorAttestationDigest  string `json:"operator_attestation_digest"`
 	RequestDigest              string `json:"request_digest"`
+	// ProviderStatement is what settled an unanswered create with an empty
+	// read. The attestation reference carries it into the decision.
+	ProviderStatement *providerevidence.SealedStatement `json:"provider_statement,omitempty"`
 }
 
 // ProvisionResolutionDecision is an append-only local custody decision. Only
@@ -233,6 +355,9 @@ func validateProvisionDiscoveryObservationAdmission(
 	}
 	if !provisionDiscoveryCollectedAfterGuard(record, binding, req.CollectedAt) {
 		return fmt.Errorf("%w: discovery must be collected after guarded dispatch", ErrProvisionResolutionEvidence)
+	}
+	if err := provisionOutcomeSettled(record, binding, req); err != nil {
+		return err
 	}
 	if len(req.Candidates) > maxProvisionDiscoveryCandidates {
 		return fmt.Errorf("%w: discovery has more than %d candidates", ErrInvalidRequest, maxProvisionDiscoveryCandidates)

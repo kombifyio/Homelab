@@ -31,7 +31,7 @@ func (s *PostgresStore) ObserveSession(ctx context.Context, req ObserveSessionRe
 			if req.StackID == "" {
 				return ErrConflict
 			}
-			if err := lockLiveStackTx(ctx, tx, req.TenantID, req.StackID); err != nil {
+			if err := LockLiveStackTx(ctx, tx, req.TenantID, req.StackID); err != nil {
 				return err
 			}
 			// A pre-dial admission is valid for 90 s and the host command for

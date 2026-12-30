@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
+	"github.com/kombifyio/homelab/internal/routes"
 	"github.com/kombifyio/homelab/internal/routes/trust"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/middleware"
@@ -50,6 +52,9 @@ func newHomeNodePairingHandler(boot *v2Boot, provider *oidcclient.Provider, orig
 		Stores: func() trust.RouteStores {
 			return trust.RouteStores{Workers: workerControlPlaneStore(boot)}
 		},
+		GuardBinaryPins: func() (string, error) {
+			return routes.VerifiedGuardBinaryPins(time.Now().UTC())
+		},
 		Log: logger.Default().Logger,
 	})
 	if handler == nil {
@@ -61,20 +66,20 @@ func newHomeNodePairingHandler(boot *v2Boot, provider *oidcclient.Provider, orig
 	return limitDeviceSignInByIP(limiter, trustedproxy.FromEnv(), handler)
 }
 
-// homeNodeGatewayForwarder is the device sign-in's Gateway forward for the
-// pairing route; the assertion itself never leaves this adapter.
+// homeNodeGatewayForwarder has the Gateway check the device proof of the
+// pairing route; no assertion is issued for it.
 type homeNodeGatewayForwarder struct {
 	call *servicecall.Client
 }
 
 func (f homeNodeGatewayForwarder) ForwardDeviceProof(ctx context.Context, deviceID, proof string) (trust.HomeNodeDeviceAssertion, *trust.DeviceGatewayRefusal, error) {
-	answer, refusal, err := forwardDeviceProof(ctx, f.call, deviceID, proof)
+	answer, refusal, err := checkDeviceProof(ctx, f.call, deviceID, proof)
 	if err != nil || refusal != nil {
 		return trust.HomeNodeDeviceAssertion{}, refusal, err
 	}
 	return trust.HomeNodeDeviceAssertion{
 		DeviceID: answer.DeviceID,
 		ClientID: answer.ClientID,
-		Subject:  answer.subject(),
+		Subject:  answer.Subject,
 	}, nil, nil
 }

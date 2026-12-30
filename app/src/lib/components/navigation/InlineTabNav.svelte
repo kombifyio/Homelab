@@ -4,9 +4,7 @@
    * Full App action. Cloud owns account and site-level navigation around it.
    */
   import { page } from "$app/state";
-  import { MediaQuery } from "svelte/reactivity";
-  import { embeddedNavItems, visibleNavItems } from "#lib/navigation.js";
-  import { features } from "#lib/stores/features.js";
+  import { embeddedSections } from "./embedded-sections.svelte.js";
   import { toPackageNavItems } from "./nav-items.js";
   import { HOST_NAVIGATION_QUERY } from "#lib/embedded-navigation.js";
   import { tr } from "#lib/i18n.svelte.js";
@@ -23,19 +21,8 @@
 
   let { onOpenFullApp, class: className = "" }: Props = $props();
   const currentPath = $derived(page.url.pathname);
-  // Phone-only entries (Apps) follow the same 48rem breakpoint as the rail.
-  const phone = new MediaQuery("max-width: 47.99rem");
-
-  const packageItems = $derived.by<NavItem[]>(() => {
-    void $features;
-    return toPackageNavItems(
-      visibleNavItems(
-        embeddedNavItems,
-        (feature) => features.isEnabled(feature),
-        phone.current,
-      ),
-    );
-  });
+  const sections = embeddedSections();
+  const packageItems = $derived<NavItem[]>(toPackageNavItems(sections()));
 
   function handleOpenFullApp() {
     if (onOpenFullApp) {
@@ -54,5 +41,23 @@
   {currentPath}
   onOpenFullApp={handleOpenFullApp}
   fullAppLabel={tr("nav.fullApp")}
-  class={className}
+  class="embedded-tabs {className}"
 ></PackageInlineTabNav>
+
+<style>
+  /* A person's own names can be long: a tab cuts its name, and tabs that do
+     not fit scroll instead of running under "Full app", as on a phone. */
+  :global(.embedded-tabs nav) {
+    min-width: 0;
+    margin-inline: -0.25rem;
+    padding-inline: 0.25rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  :global(.embedded-tabs .inline-tab-nav__link > span) {
+    max-width: 13rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

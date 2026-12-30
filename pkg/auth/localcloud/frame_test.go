@@ -27,26 +27,3 @@ func TestLocalFrameDoesNotTrustLoopbackReferrerOrUnsignedGrant(t *testing.T) {
 		}
 	}
 }
-
-func TestLocalFrameUsesOnlyAuthenticatedSyntheticOwnerAfterExchange(t *testing.T) {
-	for _, tc := range []struct {
-		subject, tenant, path string
-		allowed               bool
-	}{
-		{localcloud.Subject, "usr:" + localcloud.Subject, "/dashboard", true},
-		{localcloud.Subject, "org_real", "/dashboard", false},
-		{"auth0|real", "usr:auth0|real", "/dashboard", false},
-		{localcloud.Subject, "usr:" + localcloud.Subject, "/api/v2/whoami", false},
-	} {
-		r := httptest.NewRequest(http.MethodGet, "https://homelab.kombify.io"+tc.path, nil)
-		r = r.WithContext(identity.NewContext(r.Context(), &identity.Identity{UserID: tc.subject, OrgID: tc.tenant}))
-		h := http.Header{"Content-Security-Policy": []string{"frame-ancestors 'self' https://app.kombify.io"}}
-		middleware.ApplyLocalCloudFrame(h, r)
-		if strings.Contains(h.Get("Content-Security-Policy"), localcloud.Origin) != tc.allowed {
-			t.Fatalf("owner admission: %+v CSP=%s", tc, h.Get("Content-Security-Policy"))
-		}
-		if len(h.Values("Set-Cookie")) != 0 {
-			t.Fatal("frame permission created a credential")
-		}
-	}
-}

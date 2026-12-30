@@ -64,31 +64,9 @@ func sensitiveMetadataKey(key string) bool {
 	} else {
 		buf = make([]byte, 0, len(key))
 	}
-	ascii := true
-	for i := 0; i < len(key); i++ {
-		c := key[i]
-		if c >= 0x80 {
-			ascii = false
-			break
-		}
-		if c == '-' || c == '_' || c == '.' {
-			continue
-		}
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		buf = append(buf, c)
-	}
+	buf, ascii := appendFoldedASCII(buf, key)
 	if !ascii {
-		lower := strings.ToLower(key)
-		buf = make([]byte, 0, len(lower))
-		for i := 0; i < len(lower); i++ {
-			c := lower[i]
-			if c == '-' || c == '_' || c == '.' {
-				continue
-			}
-			buf = append(buf, c)
-		}
+		buf = foldedUnicodeKey(key)
 	}
 	for _, sensitive := range sensitiveMetadataTokens {
 		if bytes.Contains(buf, sensitive) {
@@ -96,4 +74,39 @@ func sensitiveMetadataKey(key string) bool {
 		}
 	}
 	return false
+}
+
+func isKeySeparator(c byte) bool {
+	return c == '-' || c == '_' || c == '.'
+}
+
+// appendFoldedASCII appends key lowercased and without separators. It reports
+// false at the first non-ASCII byte.
+func appendFoldedASCII(buf []byte, key string) ([]byte, bool) {
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if c >= 0x80 {
+			return buf, false
+		}
+		if isKeySeparator(c) {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf = append(buf, c)
+	}
+	return buf, true
+}
+
+// foldedUnicodeKey is appendFoldedASCII for keys that need Unicode lowercasing.
+func foldedUnicodeKey(key string) []byte {
+	lower := strings.ToLower(key)
+	buf := make([]byte, 0, len(lower))
+	for i := 0; i < len(lower); i++ {
+		if c := lower[i]; !isKeySeparator(c) {
+			buf = append(buf, c)
+		}
+	}
+	return buf
 }

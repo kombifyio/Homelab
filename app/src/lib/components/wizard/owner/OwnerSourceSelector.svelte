@@ -10,6 +10,8 @@
   import type { OwnerSlice } from "#lib/creation/core/index.js";
   import type { OwnerStepState } from "#lib/wizard/owner-state.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import { useWizardField } from "#lib/wizard/validation-context.js";
+  import WizardFieldError from "../WizardFieldError.svelte";
   import CloudLinkCard from "./CloudLinkCard.svelte";
   import LocalOwnerForm from "./LocalOwnerForm.svelte";
   import OwnerProfileSummary from "./OwnerProfileSummary.svelte";
@@ -22,6 +24,8 @@
     owner: OwnerStepState;
     lane: WizardDeploymentLane;
   } = $props();
+  const legendId = $props.id();
+  const profile = useWizardField("owner-profile");
   const profileSelected = $derived(
     owner.bootstrapAuto || config.owner.source === "cloud-linked",
   );
@@ -47,8 +51,14 @@
     </div>
   </div>
 {:else}
-  <fieldset class="owner-options">
-    <legend class="sr-only">{tr("wizard.login.owner.title")}</legend>
+  <fieldset
+    class="owner-options"
+    role="radiogroup"
+    aria-labelledby={legendId}
+    aria-invalid={profile.invalid ? "true" : undefined}
+    aria-describedby={profile.describedBy()}
+  >
+    <legend id={legendId} class="sr-only">{tr("wizard.login.owner.title")}</legend>
     <label class="owner-choice" class:selected={profileSelected}>
       <input
         type="radio"
@@ -98,11 +108,13 @@
     </label>
   </fieldset>
   <div class="owner-detail">
+    <WizardFieldError field={profile} />
     {#if profileSelected}
       {#if lane !== "saas"}<CloudLinkCard {config} {owner} flat />
       {:else}
         <OwnerProfileSummary {name} {email} verified={profileReady} />
       {/if}
+      {#if !profile.invalid || lane !== "saas"}
       <p
         class="profile-note"
         class:needs-verification={lane === "saas" && !profileReady}
@@ -113,7 +125,8 @@
             : "wizard.login.profile.dataOnly",
         )}
       </p>
-    {:else}<LocalOwnerForm {config} />{/if}
+      {/if}
+    {:else}<LocalOwnerForm {config} onedit={owner.editLocalOwner} />{/if}
   </div>
 {/if}
 

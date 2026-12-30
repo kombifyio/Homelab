@@ -3,6 +3,7 @@ package appcatalog
 import (
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -122,6 +123,31 @@ func releasedCatalogIdentity(id string) (displayName, category, brandDomain stri
 		}
 	}
 	return entry.DisplayName, entry.Category, entry.BrandDomain, true
+}
+
+// releasedApplication reports whether the StackKits release Homelab reads
+// installs this application itself. An unreadable catalog rules nothing out, so
+// it answers yes: the answer keeps a running application from being rebuilt.
+func releasedApplication(id string) bool {
+	if id == "ntfy" {
+		id = "ntfy-live" // the catalog's name for the same application
+	}
+	if strings.TrimSpace(os.Getenv(stackkitrelease.UseCaseCatalogEnv)) == "" {
+		if _, err := pinnedApplicationCatalog(); err != nil {
+			return true
+		}
+		_, ok := pinnedApplications()[id]
+		return ok
+	}
+	catalog, _, err := stackkitrelease.UseCaseCatalogFromEnv()
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(catalog.UseCases, func(useCase stackkitrelease.UseCase) bool {
+		return slices.ContainsFunc(useCase.Components, func(component stackkitrelease.UseCaseComponent) bool {
+			return component.Kind == "application" && component.ID == id
+		})
+	})
 }
 
 // Runtime recognition retains image/name hints for custom installations. The

@@ -119,11 +119,27 @@ function isCatalogApp(service: CanonicalService): boolean {
 }
 
 /**
+ * The container that speaks for an application somebody brought: its only one,
+ * or the one its record names as the container people open.
+ */
+function isOwnApplicationEntry(service: CanonicalService): boolean {
+  const own = service.own_application;
+  if (!own) return false;
+  const entry = own.status?.entry_service;
+  return !entry || entry === service.runtime_identity?.service;
+}
+
+/**
  * Whether an owner opens this component in a browser: it has a web address,
- * or the catalog knows it as an application with a web UI.
+ * the catalog knows it as an application with a web UI, or the owner brought it
+ * as an application.
  */
 export function hasUserInterface(service: CanonicalService): boolean {
-  return Boolean(componentOpenUrl(service)) || isCatalogApp(service);
+  return (
+    Boolean(componentOpenUrl(service)) ||
+    isCatalogApp(service) ||
+    isOwnApplicationEntry(service)
+  );
 }
 
 /** The component that speaks for an application on its tile. */
@@ -132,6 +148,11 @@ function representative(
 ): CanonicalService | undefined {
   return (
     members.find((member) => serviceAccessUrl(member)) ??
+    members.find(
+      (member) =>
+        member.own_application?.status?.entry_service &&
+        isOwnApplicationEntry(member),
+    ) ??
     members.find(isCatalogApp) ??
     members.find((member) => componentOpenUrl(member)) ??
     members[0]
@@ -159,7 +180,9 @@ export function applicationOpenUrl(
  * sign-in when the address carries the identifier of its one sign-in.
  */
 export function applicationEntryUrl(
-  members: readonly CanonicalService[],
+  members: ReadonlyArray<
+    Partial<Pick<CanonicalService, "management_state" | "catalog">>
+  >,
   url: string | undefined,
 ): string | undefined {
   const vault = members.some(
@@ -526,7 +549,8 @@ export function buildNodeViews(
     const kit = serverStackKitName(server);
     return {
       key: `${server.kit_deployment_id}:${server.id}`,
-      deploymentId: server.kit_deployment_id,
+      deploymentId:
+        server.assignment === "stack" ? server.kit_deployment_id : "",
       server,
       canonical,
       nodeId: canonical?.id || server.server_id || server.id,
@@ -603,22 +627,29 @@ export interface NodeGroup<T> {
  * single Node is not a federation and gets no bundle. Order follows the
  * first appearance of each deployment, so the list does not jump around.
  */
-export function groupNodesByDeployment<T extends { deploymentId: string }>(
+export function groupNodesByDeployment<
+  T extends { key: string; deploymentId: string },
+>(
   nodes: readonly T[],
   deploymentName: (id: string) => string,
 ): NodeGroup<T>[] {
   const byDeployment = new Map<string, T[]>();
   for (const node of nodes) {
-    const id = node.deploymentId;
-    const list = byDeployment.get(id);
+    // Stackless servers belong to no deployment and must never be bundled as a
+    // federated multi-node deployment.
+    const groupKey = node.deploymentId || `unassigned:${node.key}`;
+    const list = byDeployment.get(groupKey);
     if (list) list.push(node);
-    else byDeployment.set(id, [node]);
+    else byDeployment.set(groupKey, [node]);
   }
-  return [...byDeployment.entries()].map(([deploymentId, list]) => ({
-    key: deploymentId,
-    federated: list.length >= 2,
-    deploymentId,
-    label: deploymentName(deploymentId),
-    nodes: list,
-  }));
+  return [...byDeployment.entries()].map(([key, list]) => {
+    const deploymentId = list[0]?.deploymentId ?? "";
+    return {
+      key,
+      federated: Boolean(deploymentId) && list.length >= 2,
+      deploymentId,
+      label: deploymentId ? deploymentName(deploymentId) : "",
+      nodes: list,
+    };
+  });
 }

@@ -79,6 +79,10 @@ type canonicalStackSpec struct {
 	// primary address (D-2026-12-16-07), carried through address bind so
 	// routes.*.addresses are authored against the bound route hosts.
 	AdditionalDomains []string
+	// RemovedAdditionalDomains are additional domains explicitly detached so
+	// rollouts strip their routes.*.addresses entries while preserving
+	// unrelated node-local entries (platform-xm4nlw).
+	RemovedAdditionalDomains []string
 }
 
 // It reports whether the document was derived rather than already canonical.
@@ -92,6 +96,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 		return canonicalStackSpec{}, err
 	}
 	additionalDomains := handoffAdditionalDomains(handoff)
+	removedAdditionalDomains := handoffRemovedAdditionalDomains(handoff)
 	if specv2.RequireCanonicalV2(handoff) == nil {
 		outputRoot, rootErr := stackSpecOutputRoot(handoff)
 		if rootErr != nil {
@@ -104,14 +109,16 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 		if applyHandoffStoragePlacement(handoff, handoff) {
 			derived, writeErr := writeDerivedStackSpec(stackSpecPath, handoff, outputRoot)
 			derived.AdditionalDomains = additionalDomains
+			derived.RemovedAdditionalDomains = removedAdditionalDomains
 			return derived, writeErr
 		}
-		return canonicalStackSpec{Path: stackSpecPath, OutputRoot: outputRoot, AdditionalDomains: additionalDomains}, nil
+		return canonicalStackSpec{Path: stackSpecPath, OutputRoot: outputRoot, AdditionalDomains: additionalDomains, RemovedAdditionalDomains: removedAdditionalDomains}, nil
 	}
 	if canonical, ok, projErr := canonicalFromProjected(stackSpecPath, handoff); projErr != nil {
 		return canonicalStackSpec{}, projErr
 	} else if ok {
 		canonical.AdditionalDomains = additionalDomains
+		canonical.RemovedAdditionalDomains = removedAdditionalDomains
 		return canonical, nil
 	}
 	if specv2.DeclaresArchitectureV2(handoff) {
@@ -154,7 +161,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 
 	// The canonical document is deterministic JSON, and the CLI reads it as
 	// YAML. Encoding it as JSON keeps the bytes closest to what init wrote.
-	stackrouting.ApplyAdditionalDomainsToCanonicalV2(template, handoffAdditionalDomains(handoff))
+	stackrouting.ReconcileAdditionalDomainsInCanonicalV2(template, additionalDomains, removedAdditionalDomains)
 	applyFirstPartyTelemetryToStackSpec(template)
 	applyHandoffStoragePlacement(template, handoff)
 
@@ -171,7 +178,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 	if err := os.WriteFile(canonicalPath, next, 0o600); err != nil {
 		return canonicalStackSpec{}, fmt.Errorf("persist canonical StackSpec: %w", err)
 	}
-	return canonicalStackSpec{Path: canonicalPath, Derived: true, OutputRoot: outputRoot, AdditionalDomains: additionalDomains}, nil
+	return canonicalStackSpec{Path: canonicalPath, Derived: true, OutputRoot: outputRoot, AdditionalDomains: additionalDomains, RemovedAdditionalDomains: removedAdditionalDomains}, nil
 }
 
 // applyHandoffStoragePlacement copies a recorded external placement onto the
@@ -294,7 +301,7 @@ func canonicalFromProjected(stackSpecPath string, handoff map[string]interface{}
 			projected["network"] = network
 		}
 	}
-	stackrouting.ApplyAdditionalDomainsToCanonicalV2(projected, handoffAdditionalDomains(handoff))
+	stackrouting.ReconcileAdditionalDomainsInCanonicalV2(projected, handoffAdditionalDomains(handoff), handoffRemovedAdditionalDomains(handoff))
 	applyFirstPartyTelemetryToStackSpec(projected)
 	applyHandoffStoragePlacement(projected, handoff)
 
@@ -319,6 +326,14 @@ func handoffAdditionalDomains(handoff map[string]interface{}) []string {
 	}
 	metadata := mapFromInterface(handoff["metadata"])
 	return splitMetadataList(stringFromInterface(metadata[stackrouting.MetadataKeyAdditionalDomains]))
+}
+
+func handoffRemovedAdditionalDomains(handoff map[string]interface{}) []string {
+	if handoff == nil {
+		return nil
+	}
+	metadata := mapFromInterface(handoff["metadata"])
+	return splitMetadataList(stringFromInterface(metadata[stackrouting.MetadataKeyRemovedAdditionalDomains]))
 }
 
 // persistProjectedStackSpec persists the wizard-run projection carried in the

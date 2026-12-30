@@ -1,5 +1,6 @@
 /** `existing:<server>`: an enrolled server joins as the new node. */
 export type WizardJoinAdditionMode = "join" | "found" | `existing:${string}`;
+export type WizardAttemptMode = WizardJoinAdditionMode | "extend" | "new";
 
 const JOIN_WIZARD_IDEMPOTENCY_STORAGE_PREFIX = "wizardJoinIdempotencyKey:";
 
@@ -143,6 +144,29 @@ export function clearSubmittedJoinWizardIdempotencyKey(
 
 function extendWizardIdempotencyStorageKey(stackId: string): string {
   return `${JOIN_WIZARD_IDEMPOTENCY_STORAGE_PREFIX}extend:${stackId}`;
+}
+
+/** Reading a restored draft must neither start an attempt nor rotate a key. */
+export function hasWizardAttempt(
+  stackId: string,
+  mode: WizardAttemptMode,
+): boolean {
+  try {
+    if (mode === "new")
+      return Boolean(
+        sessionStorage.getItem(STACK_CREATION_IDEMPOTENCY_STORAGE_KEY),
+      );
+    if (mode === "extend")
+      return Boolean(
+        sessionStorage.getItem(extendWizardIdempotencyStorageKey(stackId)),
+      );
+    return Boolean(
+      sessionStorage.getItem(joinWizardIdempotencyStorageKey(stackId, mode)) ||
+        sessionStorage.getItem(legacyJoinWizardIdempotencyStorageKey(stackId)),
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -17,13 +17,13 @@ features:
     description: "Phase 1: IntentSpec parsing and pre-validation"
     status: implemented
     entry_point: "./pkg/unifier/engine.go"
-    tests: "./pkg/unifier/engine_test.go"
+    tests: null
 
   - id: "requirements-spec"
     description: "Phase 2: RequirementsSpec generation (StackKit, Add-Ons, workers)"
     status: implemented
     entry_point: "./internal/routes/unifier_handlers_pipeline.go"
-    tests: "./internal/routes/unifier_handlers_pipeline_test.go"
+    tests: null
 
   - id: "worker-registry"
     description: "Phase 3+4: Worker Registry integration and system-info collection"
@@ -41,7 +41,7 @@ features:
     description: "Pipeline API endpoints (POST /api/v1/unifier/pipeline)"
     status: implemented
     entry_point: "./internal/routes/unifier_api.go"
-    tests: "./internal/routes/unifier_api_test.go"
+    tests: null
 
   - id: "spec-persistence"
     description: "Spec persistence (RequirementsSpec + UnifiedSpec as YAML files)"

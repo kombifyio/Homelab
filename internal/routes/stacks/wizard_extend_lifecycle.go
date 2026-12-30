@@ -25,6 +25,7 @@ const wizardExtendCheckpointKey = "extend_checkpoint"
 // applies a newer request under an earlier acceptance.
 type wizardExtendCheckpoint struct {
 	BaseDigest     string                          `json:"base_digest"`
+	BaseSpec       map[string]any                  `json:"base_spec,omitempty"`
 	Projection     *specv2.Projection              `json:"projection"`
 	Requests       []jobs.StackKitLifecycleRequest `json:"requests"`
 	Recommendation string                          `json:"recommendation_id,omitempty"`
@@ -50,6 +51,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The original extension acceptance is unavailable", nil)
 	}
 	if checkpoint == nil {
+		if refusal := tenantguard.ExecutionRefusal(controlplane.RequireDecidedRollback(stack.Config)); refusal != nil {
+			return refusal
+		}
 		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), run.tenantID, run.ownerID); refusal != nil {
 			return refusal
 		}
@@ -64,7 +68,7 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			return nil
 		}
 		run.captureGoalActivations(projection)
-		if strings.TrimSpace(stack.Status) == stackStatusRunning && wizardExtendSpecDigest(projection.Spec) == wizardExtendSpecDigest(specv2.WithSortedCapabilities(base)) {
+		if strings.TrimSpace(stack.Status) == stackStatusRunning && wizardExtendSpecDigest(specv2.WithRegionOf(projection.Spec, base)) == wizardExtendSpecDigest(specv2.WithSortedCapabilities(base)) {
 			// The home runs exactly this setup. StackKits refuses a change set
 			// without a change, and that refusal would mark the home as failed.
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This homelab already has these use cases", wizardRunDetails(
@@ -81,6 +85,10 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			change = &jobs.ModernChange{RunID: run.runID, RequestDigest: run.requestHash, Operation: "use_case_add", CandidateDigest: wizardExtendSpecDigest(projection.Spec)}
 		} else {
 			requests, err = h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, run.ownerID, run.tenantID), run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, base, projection.Spec)
+			var firstSetup *jobs.FirstSetupRefusal
+			if errors.As(err, &firstSetup) {
+				return firstSetupJoinRefused(e, stack.ID, firstSetup)
+			}
 			if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 				return managedWikiInstallRefusal(e)
 			}
@@ -91,7 +99,7 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 				return wizardExtendUnavailable(e, err.Error())
 			}
 		}
-		checkpoint = &wizardExtendCheckpoint{BaseDigest: wizardExtendSpecDigest(base), Projection: projection,
+		checkpoint = &wizardExtendCheckpoint{BaseDigest: wizardExtendSpecDigest(base), BaseSpec: cloneMapForMutation(base), Projection: projection,
 			Requests: requests, Recommendation: run.layoutRecommendationID, Modern: change}
 		if handled := h.ensureWizardHomelab(e, run, stack.Name); handled {
 			return nil
@@ -113,16 +121,75 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 	}
 	currentDigest := wizardExtendSpecDigest(base)
 	candidateDigest := wizardExtendSpecDigest(checkpoint.Projection.Spec)
+	isAdvanced := len(checkpoint.Requests) > 0 && checkpoint.Modern == nil
+	expectedAdvancedJobIDs := make([]string, 0, len(checkpoint.Requests))
+	for _, request := range checkpoint.Requests {
+		if request.DurableJobID != "" {
+			expectedAdvancedJobIDs = append(expectedAdvancedJobIDs, request.DurableJobID)
+		}
+	}
+	// Never re-save the candidate on top of a rolled-back run or an already
+	// terminal failed job during a same-Idempotency-Key retry.
+	if jobs.IsWizardExtendRunRolledBack(stack.Config, run.runID) {
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This extension attempt was already rolled back", wizardRunDetails(
+			"wizard_extend_rolled_back", false, "Try adding the use cases again", "The previous extension attempt was rolled back. Submit a new request to try again."))
+	}
+	if h.crud.jobStore != nil && currentDigest != candidateDigest {
+		checkIDs := append([]string(nil), expectedAdvancedJobIDs...)
+		if checkpoint.Modern != nil {
+			if modernID, idErr := h.crud.orch.ModernChangeJobID(e.Request.Context(), run.tenantID, run.ownerID, stack.ID, checkpoint.Modern.RunID); idErr == nil && modernID != "" {
+				checkIDs = append(checkIDs, modernID)
+			}
+		}
+		for _, id := range checkIDs {
+			existing, getErr := h.crud.jobStore.GetJob(e.Request.Context(), run.tenantID, id)
+			if getErr == nil && existing != nil && existing.StackID == stack.ID {
+				state := strings.ToLower(strings.TrimSpace(existing.State))
+				if state == string(jobs.JobStateFailed) || state == string(jobs.JobStateCancelled) || state == "cancelled" {
+					return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This extension attempt already failed", wizardRunDetails(
+						"wizard_extend_rolled_back", false, "Try adding the use cases again", "The previous extension attempt already ended without completing. Submit a new request to try again."))
+				}
+			}
+		}
+	}
+	rollbackBaseSpec := checkpoint.BaseSpec
+	if rollbackBaseSpec == nil && currentDigest == checkpoint.BaseDigest {
+		rollbackBaseSpec = cloneMapForMutation(base)
+	}
+	rollbackSpecDigest := jobs.WizardExtendDocumentDigest(checkpoint.Projection.Spec)
 	if currentDigest != candidateDigest {
+		if refusal := tenantguard.ExecutionRefusal(controlplane.RequireDecidedRollback(stack.Config)); refusal != nil {
+			return refusal
+		}
 		if currentDigest != checkpoint.BaseDigest {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The homelab changed after this extension was accepted", wizardRunDetails(
 				"wizard_extend_config_changed", false, "Review the current setup", "The accepted extension was not applied to a different setup."))
 		}
-		config := make(map[string]any, len(stack.Config))
+		config := make(map[string]any, len(stack.Config)+1)
 		for key, value := range stack.Config {
 			config[key] = value
 		}
 		config[stackConfigKeySpecV2] = checkpoint.Projection.Spec
+		if isAdvanced && checkpoint.Requests[0].WizardExtend != nil {
+			encodedRollback, encErr := jobs.EncodeWizardExtendRollback(jobs.WizardExtendRollback{
+				RunID:           run.runID,
+				TenantID:        run.tenantID,
+				OwnerID:         run.ownerID,
+				StackID:         stack.ID,
+				HomelabID:       run.homelab.ID,
+				BaseDigest:      checkpoint.BaseDigest,
+				CandidateDigest: checkpoint.Requests[0].WizardExtend.CandidateDigest,
+				SpecDigest:      rollbackSpecDigest,
+				JobIDs:          append([]string(nil), checkpoint.Requests[0].WizardExtend.JobIDs...),
+				BaseSpec:        cloneMapForMutation(base),
+			})
+			if encErr != nil {
+				return wizardExtendUnavailable(e, "The extended setup could not be saved; retry with the same Idempotency-Key")
+			}
+			config[jobs.WizardExtendRollbackConfigKey] = encodedRollback
+		} else {
+			delete(config, jobs.WizardExtendRollbackConfigKey)
+		}
 		proof := controlplane.ManagedWikiCommitProof{}
 		if len(checkpoint.Requests) > 0 {
 			proof.Admission = checkpoint.Requests[0].WikiInstallAdmission
@@ -151,19 +218,52 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			return wizardExtendUnavailable(e, "The extended setup could not be saved; retry with the same Idempotency-Key")
 		}
 	}
+	rollbackIfUnenqueued := func() {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(e.Request.Context()), 10*time.Second)
+		defer cancel()
+		if isAdvanced {
+			_ = h.crud.orch.RollbackWizardExtendIfUnenqueued(rollbackCtx, run.tenantID, run.ownerID, stack.ID, run.homelab.ID, run.runID, expectedAdvancedJobIDs)
+		} else if checkpoint.Modern != nil {
+			if jobID, idErr := h.crud.orch.ModernChangeJobID(rollbackCtx, run.tenantID, run.ownerID, stack.ID, checkpoint.Modern.RunID); idErr == nil && jobID != "" {
+				_ = h.crud.orch.RollbackModernExtendIfUnenqueued(rollbackCtx, run.tenantID, run.ownerID, stack.ID, run.homelab.ID, run.runID, rollbackSpecDigest, rollbackBaseSpec, jobID)
+			}
+		}
+	}
+	run.recordIntentRollback = isAdvanced || checkpoint.Modern != nil
 	if err := h.persistWizardHomelabIntent(e.Request.Context(), run, stack.ID, checkpoint.Projection); err != nil {
+		rollbackIfUnenqueued()
+		if details := setupChangeDetails(err, true); details != nil {
+			details["run_id"], details["stack_id"] = run.runID, stack.ID
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The saved application choices conflict", details)
+		}
 		return wizardExtendUnavailable(e, "The extension decisions could not be saved; retry with the same Idempotency-Key")
 	}
 	jobIDs := make([]string, 0, len(checkpoint.Requests))
 	for _, request := range checkpoint.Requests {
 		jobID, err := h.crud.orch.EnqueueStackKitLifecycle(e.Request.Context(), request)
+		var firstSetup *jobs.FirstSetupRefusal
+		if errors.As(err, &firstSetup) {
+			if len(jobIDs) == 0 {
+				rollbackIfUnenqueued()
+			}
+			return firstSetupJoinRefused(e, stack.ID, firstSetup)
+		}
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+			if len(jobIDs) == 0 {
+				rollbackIfUnenqueued()
+			}
 			return managedWikiInstallRefusal(e)
 		}
 		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			if len(jobIDs) == 0 {
+				rollbackIfUnenqueued()
+			}
 			return refusal
 		}
 		if err != nil {
+			if len(jobIDs) == 0 {
+				rollbackIfUnenqueued()
+			}
 			return wizardExtendUnavailable(e, "The accepted extension could not be dispatched; retry with the same Idempotency-Key")
 		}
 		jobIDs = append(jobIDs, jobID)
@@ -172,14 +272,20 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 	if checkpoint.Modern != nil {
 		jobID, err := h.crud.orch.DispatchModernChange(e.Request.Context(), run.tenantID, run.ownerID, stack.ID, *checkpoint.Modern)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+			rollbackIfUnenqueued()
 			return managedWikiInstallRefusal(e)
 		}
 		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			rollbackIfUnenqueued()
 			return refusal
 		}
 		if err != nil {
+			rollbackIfUnenqueued()
 			return wizardExtendUnavailable(e, "The accepted extension could not be dispatched; retry with the same Idempotency-Key")
 		}
+		// Modern Homelab tracks an unfinished change through ModernChangeUnfinished
+		// and finishes it on RetryRollout rather than rolling back the saved intent.
+		_ = h.crud.orch.ClearWizardExtendIntentRollback(e.Request.Context(), run.tenantID, run.homelab.ID, stack.ID, run.runID)
 		jobIDs = append(jobIDs, jobID)
 		h.linkLayoutExecution(e, run, jobID)
 	}

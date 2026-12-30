@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/providerevidence"
 	"github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -64,6 +65,7 @@ type Runtime struct {
 	capacityLatch   *ProviderCapacityLatch
 	now             func() time.Time
 	auxiliary       []func(context.Context)
+	readPauses      provisionReadPauses
 }
 
 // NewRuntime constructs the fail-closed production composition. A verifier and
@@ -206,13 +208,47 @@ func (r *Runtime) DiscoverProvisionOperation(ctx context.Context, request Provis
 }
 
 // CommitProvisionOperation performs the separately confirmed append-only CAS
-// against an already persisted discovery observation.
+// against a fresh or re-verified provider read.
 func (r *Runtime) CommitProvisionOperation(ctx context.Context, request ProvisionResolutionWorkflowRequest) (ProvisionResolutionWorkflowResult, error) {
 	workflow, err := r.provisionResolutionWorkflow(ctx, request.TenantID, request.OperationID)
 	if err != nil {
 		return ProvisionResolutionWorkflowResult{}, err
 	}
 	return workflow.Commit(ctx, request)
+}
+
+// SettleUnreadableCreateRequest presents the provider's statement about the
+// create job that a waiting decommission is held on.
+type SettleUnreadableCreateRequest struct {
+	TenantID          string
+	OperationID       string
+	OperatorSubjectID string
+	Confirmation      string
+	ProviderStatement *providerevidence.ProviderStatement
+}
+
+// SettleUnreadableCreate records the statement for exactly this decommission.
+// The operation itself is advanced by the next decommission pass.
+func (r *Runtime) SettleUnreadableCreate(ctx context.Context, request SettleUnreadableCreateRequest) (OperationRecord, error) {
+	operator := strings.TrimSpace(request.OperatorSubjectID)
+	if required := "settle-create-job:" + strings.TrimSpace(request.OperationID); operator == "" || strings.TrimSpace(request.Confirmation) != required {
+		return OperationRecord{}, fmt.Errorf("%w: operator and exact confirmation %q are required", ErrInvalidRequest, required)
+	}
+	record, err := r.LoadProvisionResolutionOperation(ctx, request.TenantID, request.OperationID)
+	if err != nil {
+		return OperationRecord{}, err
+	}
+	if record.Command.Operation != providerexecutor.OperationDecommission || record.Head.Status != providerexecutor.StatusPending {
+		return record, fmt.Errorf("%w: only a waiting decommission can be settled", ErrInvalidRequest)
+	}
+	adapter, err := r.registry.resolveAdapter(record.Command.AdapterID)
+	if err != nil {
+		return record, err
+	}
+	if adapter.settleUnreadable == nil {
+		return record, fmt.Errorf("%w: adapter %s has no unreadable create jobs", ErrAdapterSafety, record.Command.AdapterID)
+	}
+	return record, adapter.settleUnreadable(ctx, record, request.ProviderStatement, operator)
 }
 
 // ResolveProvisionOperation runs the existing certified discovery and
@@ -224,7 +260,10 @@ func (r *Runtime) ResolveProvisionOperation(ctx context.Context, request Provisi
 	if err != nil {
 		return ProvisionResolutionWorkflowResult{}, err
 	}
-	return workflow.Resolve(ctx, request)
+	operation := OperationRef{TenantID: strings.TrimSpace(request.TenantID), OperationID: strings.TrimSpace(request.OperationID)}
+	return r.readPauses.resolve(operation, time.Now(), func() (ProvisionResolutionWorkflowResult, error) {
+		return workflow.Resolve(ctx, request)
+	})
 }
 
 func (r *Runtime) provisionResolutionWorkflow(ctx context.Context, tenantID, operationID string) (*ProvisionResolutionWorkflow, error) {

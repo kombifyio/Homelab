@@ -22,6 +22,7 @@
     type CanonicalService,
   } from "#lib/api/services.js";
   import { listCanonicalServers } from "#lib/api/registry.js";
+  import AddOwnApplication from "#lib/components/services/AddOwnApplication.svelte";
   import ApplicationCard from "#lib/components/dashboard/ApplicationCard.svelte";
   import ApplicationDetailSheet from "#lib/components/dashboard/ApplicationDetailSheet.svelte";
   import { createAppQuickActions } from "#lib/services/app-quick-actions.svelte.js";
@@ -48,8 +49,10 @@
       const key = service.server_id || `workload:${service.id}`;
       (byServer[key] ??= []).push(service);
     }
-    const entries: { service: CanonicalService; members: CanonicalService[] }[] =
-      [];
+    const entries: {
+      service: CanonicalService;
+      members: CanonicalService[];
+    }[] = [];
     for (const placed of Object.values(byServer)) {
       const { apps, members } = foldApplications(placed);
       for (const app of apps)
@@ -62,14 +65,16 @@
     );
   });
 
+  async function refresh() {
+    try {
+      services = await listCanonicalServices();
+    } catch {
+      // Keep the last list; the next action or reload tries again.
+    }
+  }
+
   const { provider: quick, start: startQuickActions } = createAppQuickActions({
-    refresh: async () => {
-      try {
-        services = await listCanonicalServices();
-      } catch {
-        // Keep the last list; the next action or reload tries again.
-      }
-    },
+    refresh,
     services: () => services,
   });
   onMount(startQuickActions);
@@ -142,6 +147,7 @@
         <Plus class="h-4 w-4" />
         {tr("layout.addUseCases.entry")}
       </Button>
+      <AddOwnApplication onAdded={() => void refresh()} />
       <!-- The same switch as the server list: a view switcher is a group of
            toggle buttons (aria-pressed), not a tablist: it changes how the
            same content is drawn, not which panel is shown. -->
@@ -161,7 +167,11 @@
   </PageHeader>
 
   {#if quick.error}
-    <ErrorCallout class="mt-3" testId="apps-action-error" message={quick.error} />
+    <ErrorCallout
+      class="mt-3"
+      testId="apps-action-error"
+      message={quick.error}
+    />
   {/if}
 
   {#if loading}
@@ -222,7 +232,6 @@
       {/each}
     </div>
   {/if}
-
 </div>
 
 {#if sheetEntry}

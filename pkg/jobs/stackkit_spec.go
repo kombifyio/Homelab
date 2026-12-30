@@ -102,25 +102,57 @@ func hydratePersistedStackSpecTarget(persister *unifier.SpecPersister, target *M
 	if persister == nil || target == nil || !persister.StackSpecExists() {
 		return "", "", nil
 	}
+	spec, err := loadPersistedV1StackSpec(persister)
+	if err != nil || spec == nil {
+		return "", "", err
+	}
+
+	host := firstNonEmpty(target.Host, target.PublicIP, target.PrivateIP)
+	publicIP := firstNonEmpty(target.PublicIP, target.Host)
+	hydrateStackSpecPrimaryNode(spec, target, host, publicIP)
+	hydrateStackSpecSSH(spec, target)
+	hydrateStackSpecRuntimeMetadata(spec, target, host, publicIP)
+
+	return savePersistedStackSpec(persister, spec, "hydrated StackKits handoff spec")
+}
+
+// loadPersistedV1StackSpec reads the persisted handoff spec for hydration. It
+// returns a nil map and no error for a canonical v2 document: Architecture v2
+// rejects top-level ssh and nodes[].ip, so runtime target facts stay in Homelab
+// metadata, never on the CLI document.
+func loadPersistedV1StackSpec(persister *unifier.SpecPersister) (map[string]interface{}, error) {
 	data, err := os.ReadFile(persister.GetStackSpecPath())
 	if err != nil {
-		return "", "", fmt.Errorf("read StackKits handoff spec: %w", err)
+		return nil, fmt.Errorf("read StackKits handoff spec: %w", err)
 	}
 	var spec map[string]interface{}
 	if unmarshalErr := yaml.Unmarshal(data, &spec); unmarshalErr != nil {
-		return "", "", fmt.Errorf("parse StackKits handoff spec: %w", unmarshalErr)
+		return nil, fmt.Errorf("parse StackKits handoff spec: %w", unmarshalErr)
 	}
 	if spec == nil {
 		spec = map[string]interface{}{}
 	}
 	if specv2.RequireCanonicalV2(spec) == nil {
-		// Architecture v2 rejects top-level ssh and nodes[].ip. Runtime
-		// target facts stay in Homelab metadata, never on the CLI document.
-		return "", "", nil
+		return nil, nil
 	}
+	return spec, nil
+}
 
-	host := firstNonEmpty(target.Host, target.PublicIP, target.PrivateIP)
-	publicIP := firstNonEmpty(target.PublicIP, target.Host)
+func savePersistedStackSpec(persister *unifier.SpecPersister, spec map[string]interface{}, description string) (string, string, error) {
+	next, err := yaml.Marshal(spec)
+	if err != nil {
+		return "", "", fmt.Errorf("serialize %s: %w", description, err)
+	}
+	path, hash, err := persister.SaveStackSpecBytes(next)
+	if err != nil {
+		return "", "", err
+	}
+	return path, hash, nil
+}
+
+// hydrateStackSpecPrimaryNode fills the first node, creating it when the spec
+// has none, and keeps every other user-authored field.
+func hydrateStackSpecPrimaryNode(spec map[string]interface{}, target *ManagedRuntimeTarget, host, publicIP string) {
 	nodes := interfaceSlice(spec["nodes"])
 	node := mapFromInterface(nil)
 	if len(nodes) > 0 {
@@ -145,12 +177,7 @@ func hydratePersistedStackSpecTarget(persister *unifier.SpecPersister, target *M
 	if host != "" {
 		nodeSSH["host"] = host
 	}
-	if target.SSHUser != "" {
-		nodeSSH["user"] = target.SSHUser
-	}
-	if target.SSHPort > 0 {
-		nodeSSH["port"] = target.SSHPort
-	}
+	applyStackSpecSSHLogin(nodeSSH, target)
 	if len(nodeSSH) > 0 {
 		node["ssh"] = nodeSSH
 	}
@@ -160,21 +187,29 @@ func hydratePersistedStackSpecTarget(persister *unifier.SpecPersister, target *M
 		nodes[0] = node
 	}
 	spec["nodes"] = nodes
+}
 
-	ssh := mapFromInterface(spec["ssh"])
-	if len(ssh) == 0 {
-		ssh = map[string]interface{}{}
-	}
+func applyStackSpecSSHLogin(ssh map[string]interface{}, target *ManagedRuntimeTarget) {
 	if target.SSHUser != "" {
 		ssh["user"] = target.SSHUser
 	}
 	if target.SSHPort > 0 {
 		ssh["port"] = target.SSHPort
 	}
+}
+
+func hydrateStackSpecSSH(spec map[string]interface{}, target *ManagedRuntimeTarget) {
+	ssh := mapFromInterface(spec["ssh"])
+	if len(ssh) == 0 {
+		ssh = map[string]interface{}{}
+	}
+	applyStackSpecSSHLogin(ssh, target)
 	if len(ssh) > 0 {
 		spec["ssh"] = ssh
 	}
+}
 
+func hydrateStackSpecRuntimeMetadata(spec map[string]interface{}, target *ManagedRuntimeTarget, host, publicIP string) {
 	metadata := mapFromInterface(spec["metadata"])
 	if len(metadata) == 0 {
 		metadata = map[string]interface{}{}
@@ -189,16 +224,6 @@ func hydratePersistedStackSpecTarget(persister *unifier.SpecPersister, target *M
 		metadata[metadataKeyRuntimeSSHUser] = target.SSHUser
 	}
 	spec["metadata"] = metadata
-
-	next, err := yaml.Marshal(spec)
-	if err != nil {
-		return "", "", fmt.Errorf("serialize hydrated StackKits handoff spec: %w", err)
-	}
-	path, hash, err := persister.SaveStackSpecBytes(next)
-	if err != nil {
-		return "", "", err
-	}
-	return path, hash, nil
 }
 
 func hydratePersistedStackSpecPlatformNodes(persister *unifier.SpecPersister, platformNodes []PlatformNode) (string, string, error) {
@@ -206,22 +231,23 @@ func hydratePersistedStackSpecPlatformNodes(persister *unifier.SpecPersister, pl
 	if persister == nil || len(platformNodes) == 0 || !persister.StackSpecExists() {
 		return "", "", nil
 	}
-	data, err := os.ReadFile(persister.GetStackSpecPath())
-	if err != nil {
-		return "", "", fmt.Errorf("read StackKits handoff spec: %w", err)
-	}
-	var spec map[string]interface{}
-	if unmarshalErr := yaml.Unmarshal(data, &spec); unmarshalErr != nil {
-		return "", "", fmt.Errorf("parse StackKits handoff spec: %w", unmarshalErr)
-	}
-	if spec == nil {
-		spec = map[string]interface{}{}
-	}
-	if specv2.RequireCanonicalV2(spec) == nil {
-		return "", "", nil
+	spec, err := loadPersistedV1StackSpec(persister)
+	if err != nil || spec == nil {
+		return "", "", err
 	}
 
-	nodes := interfaceSlice(spec["nodes"])
+	nodes := mergeStackSpecPlatformNodes(interfaceSlice(spec["nodes"]), platformNodes)
+	if len(nodes) == 0 {
+		return "", "", nil
+	}
+	spec["nodes"] = nodes
+
+	return savePersistedStackSpec(persister, spec, "StackKits supplemental node handoff spec")
+}
+
+// mergeStackSpecPlatformNodes merges each platform node into the node with the
+// same identity and appends the unknown ones.
+func mergeStackSpecPlatformNodes(nodes []interface{}, platformNodes []PlatformNode) []interface{} {
 	byKey := map[string]int{}
 	for i, raw := range nodes {
 		node := mapFromInterface(raw)
@@ -243,20 +269,7 @@ func hydratePersistedStackSpecPlatformNodes(persister *unifier.SpecPersister, pl
 		byKey[key] = len(nodes)
 		nodes = append(nodes, nodeMap)
 	}
-	if len(nodes) == 0 {
-		return "", "", nil
-	}
-	spec["nodes"] = nodes
-
-	next, err := yaml.Marshal(spec)
-	if err != nil {
-		return "", "", fmt.Errorf("serialize StackKits supplemental node handoff spec: %w", err)
-	}
-	path, hash, err := persister.SaveStackSpecBytes(next)
-	if err != nil {
-		return "", "", err
-	}
-	return path, hash, nil
+	return nodes
 }
 
 func stackSpecNodeFromPlatformNode(node PlatformNode) map[string]interface{} {

@@ -31,15 +31,16 @@ type deployRollout struct {
 	unifiedSpec    *core.UnifiedSpec
 	actionReq      RuntimeActionRequest
 
-	e2eProof          map[string]any
-	runtimeProof      map[string]interface{}
-	stackKitOutputs   map[string]interface{}
-	runtimeMetrics    map[string]string
-	finalRuntimePhase RuntimePhase
-	portGeneration    *portinventory.GenerationRef
-	portRequirements  []portinventory.Requirement
-	generatedPlanHash string
-	addressPrefix     string
+	e2eProof            map[string]any
+	runtimeProof        map[string]interface{}
+	stackKitOutputs     map[string]interface{}
+	runtimeMetrics      map[string]string
+	finalRuntimePhase   RuntimePhase
+	portGeneration      *portinventory.GenerationRef
+	portRequirements    []portinventory.Requirement
+	generatedPlanHash   string
+	addressPrefix       string
+	sourceStackSpecPath string
 	// routeHosts are the registered kombify.me route hostnames of a managed
 	// install; non-empty marks a managed kombify.me rollout.
 	routeHosts          []string
@@ -165,21 +166,22 @@ func newDeployRollout(cfg *ProvisionConfig, job *Job, q *Queue, prep *deployPrep
 		e2eProof["lease_id"] = enrollment.LeaseID
 	}
 	return &deployRollout{
-		cfg:               cfg,
-		job:               job,
-		q:                 q,
-		managedRuntime:    prep.managedRuntime,
-		targetKind:        targetKind,
-		unifiedSpec:       art.unifiedSpec,
-		actionReq:         actionReq,
-		generatedPlanHash: strings.TrimSpace(art.metadata["resolved_plan_hash"]),
-		addressPrefix:     strings.TrimSpace(art.metadata[metadataKeyKombifyMeAddressPrefix]),
-		routeHosts:        splitMetadataList(art.metadata[metadataKeyKombifyMeRouteHosts]),
-		e2eProof:          e2eProof,
-		runtimeProof:      map[string]interface{}{},
-		stackKitOutputs:   map[string]interface{}{},
-		runtimeMetrics:    map[string]string{},
-		finalRuntimePhase: RuntimePhaseDeployed,
+		cfg:                 cfg,
+		job:                 job,
+		q:                   q,
+		managedRuntime:      prep.managedRuntime,
+		targetKind:          targetKind,
+		unifiedSpec:         art.unifiedSpec,
+		actionReq:           actionReq,
+		generatedPlanHash:   strings.TrimSpace(art.metadata["resolved_plan_hash"]),
+		addressPrefix:       strings.TrimSpace(art.metadata[metadataKeyKombifyMeAddressPrefix]),
+		sourceStackSpecPath: strings.TrimSpace(art.sourceSpecPath),
+		routeHosts:          splitMetadataList(art.metadata[metadataKeyKombifyMeRouteHosts]),
+		e2eProof:            e2eProof,
+		runtimeProof:        map[string]interface{}{},
+		stackKitOutputs:     map[string]interface{}{},
+		runtimeMetrics:      map[string]string{},
+		finalRuntimePhase:   RuntimePhaseDeployed,
 	}, nil
 }
 
@@ -410,7 +412,7 @@ func (r *deployRollout) runSimulationGate(ctx context.Context) error {
 	})
 	result, err := runRuntimeAction(ctx, r.cfg.RuntimeActions.SimulationGate, r.actionReq)
 	if err != nil {
-		captureJobError(ctx, err, map[string]interface{}{stepField: StepSimulationGate, stackIDField: r.job.TargetID})
+		breadcrumbStep(ctx, StepSimulationGate, "simulation gate failed", map[string]interface{}{stackIDField: r.job.TargetID})
 		return wrapProvisionCause(StepSimulationGate, fmt.Errorf("simulation gate failed: %w", err),
 			"Could not validate the rollout against the simulation gate.")
 	}
@@ -459,7 +461,7 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 			if isJobWaitError(err) || ctx.Err() == context.Canceled {
 				return err
 			}
-			captureJobError(ctx, err, map[string]interface{}{stepField: StepStackKitPrepare, stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
+			breadcrumbStep(ctx, StepStackKitPrepare, "managed runtime bootstrap failed", map[string]interface{}{stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
 			return wrapProvisionCause(StepStackKitPrepare, fmt.Errorf("managed runtime target bootstrap failed: %w", err),
 				"Homelab Runtime could not prepare the managed VPS for the StackKits rollout.")
 		}
@@ -488,7 +490,7 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 				}
 				r.persistRuntimeProgress()
 			}
-			captureJobError(ctx, err, map[string]interface{}{stepField: StepRolloutRunner, stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
+			breadcrumbStep(ctx, StepRolloutRunner, "StackKits rollout failed", map[string]interface{}{stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
 			return wrapProvisionCause(StepRolloutRunner, fmt.Errorf("StackKits rollout failed: %w", err), rolloutFailureDetails(err))
 		}
 		proof := runtimeActionProof(string(runtimeaction.ActionStackKitRollout), result, string(runtimeaction.StatusApplied))
@@ -502,6 +504,7 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 				"Managed kombify Cloud rollouts require an applied StackKits rollout result.")
 		}
 		mergeStackKitOutputs(r.stackKitOutputs, result)
+		r.job.mutateResult(func(jobResult map[string]interface{}) { addRolloutApplicationSetup(jobResult, result) })
 		if components, ok := result[DegradedComponentsResultField]; ok {
 			r.job.mutateResult(func(jobResult map[string]interface{}) { jobResult[DegradedComponentsResultField] = components })
 			r.q.addLog(r.job, "warn", "Some independent rollout components could not complete; inspect their individual reasons")
@@ -529,6 +532,10 @@ const (
 	// apply that had stopped reporting progress. It names no owner or position:
 	// those travel in the failure record, not in customer prose.
 	rolloutApplyStalledDetails = "Setting up the server stopped responding and was ended, so it may be partly set up; restart the rollout to continue on the same server."
+	// rolloutCapacityShortfallDetails is what the owner reads when StackKits
+	// refused the rollout before it changed anything because the server has
+	// less CPU, memory or disk than the selected apps need.
+	rolloutCapacityShortfallDetails = "This server has less CPU, memory or disk than the selected apps need, so the rollout changed nothing. Use a larger server or choose fewer apps, then start the rollout again."
 )
 
 // rolloutFailureDetails is the stored, customer-readable failure message of a
@@ -541,6 +548,8 @@ func rolloutFailureDetails(err error) string {
 			return rolloutApplyStalledDetails
 		case operationErr.TimedOut():
 			return rolloutApplyTimeoutDetails
+		case stackKitApplyCapacityShortfall(operationErr):
+			return rolloutCapacityShortfallDetails
 		}
 	}
 	return rolloutFailureDetailsDefault
@@ -654,7 +663,7 @@ func (r *deployRollout) finalize(ctx context.Context, prep *deployPreparation, a
 	}
 	copyDeployArtifactMetadataToResult(result, art.metadata)
 	// A managed auto-deploy starts inside ProvisionHandler, but an enrollment
-	// wait yields back to the queue after prepareDeployPayload has changed the
+	// wait yields back to the queue after startRollout has changed the
 	// job type to deploy. The resumed attempt therefore enters DeployHandler
 	// directly and cannot reach ProvisionHandler's post-deploy defaults merge.
 	// Preserve the prepared lease, requirements, registration, and billing

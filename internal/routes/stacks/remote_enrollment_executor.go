@@ -102,6 +102,22 @@ func (x *RemoteEnrollmentExecutor) ExecuteRemoteEnrollment(
 		}
 	}
 
+	if h.cfg.GuardBinaryPins == nil {
+		return jobs.RemoteEnrollmentOutcome{}, &jobs.RemoteEnrollmentRetryableError{
+			Reason:  "guard_release_unavailable",
+			Message: "The signed Guard release is temporarily unavailable.",
+			Cause:   errors.New("guard release pin verification is not configured"),
+		}
+	}
+	binaryPins, pinErr := h.cfg.GuardBinaryPins()
+	if pinErr != nil {
+		return jobs.RemoteEnrollmentOutcome{}, &jobs.RemoteEnrollmentRetryableError{
+			Reason:  "guard_release_unavailable",
+			Message: "The signed Guard release is temporarily unavailable.",
+			Cause:   pinErr,
+		}
+	}
+
 	plannedServerID := strings.TrimSpace(req.PlannedServerID)
 	if specNodeID := joinSpecNodeIDFromStack(stack); specNodeID != "" {
 		resolved, ensureErr := h.crud.persistJoinServerIntent(
@@ -131,6 +147,7 @@ func (x *RemoteEnrollmentExecutor) ExecuteRemoteEnrollment(
 		Credentials:     creds,
 		ControlPlaneURL: origin,
 		LANPin:          lanPin,
+		BinaryPins:      binaryPins,
 		PairingToken:    token,
 	}, progress)
 	if enrollErr != nil {

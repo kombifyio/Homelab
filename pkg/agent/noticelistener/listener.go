@@ -29,6 +29,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,8 +118,9 @@ func Run(ctx context.Context, cfg Config) {
 }
 
 type supervisor struct {
-	cfg Config
-	log *slog.Logger
+	refused bool
+	cfg     Config
+	log     *slog.Logger
 
 	mu      sync.Mutex
 	server  *http.Server
@@ -131,16 +133,22 @@ func (s *supervisor) reconcile(ctx context.Context) {
 	s.mu.Lock()
 	running := s.server != nil
 	unchanged := running && token == s.token && address == s.address
+	wasRefused := s.refused
+	s.refused = err != nil && !errors.Is(err, os.ErrNotExist)
 	s.mu.Unlock()
 	switch {
-	case errors.Is(err, os.ErrNotExist) || token == "":
+	case errors.Is(err, os.ErrNotExist):
 		if running {
 			s.log.Info("user_notification_listener_stopped", "reason", "token removed")
 			s.stop()
 		}
 		return
 	case err != nil:
-		s.log.Warn("user_notification_listener_refused", "error", err.Error())
+		// File errors can include the private path and invalid addresses
+		// can contain arbitrary file content. Neither belongs in a log.
+		if !wasRefused {
+			s.log.Warn("user_notification_listener_refused", "reason", "check private token and listen files")
+		}
 		s.stop()
 		return
 	case unchanged:
@@ -191,7 +199,22 @@ func (s *supervisor) stop() {
 // readSettings returns the bearer token and the address to bind. A missing
 // token file is os.ErrNotExist: the integration is off.
 func readSettings(dir string) (token, address string, err error) {
-	raw, err := os.ReadFile(filepath.Join(dir, TokenFile))
+	directory, err := os.Lstat(dir)
+	if err != nil {
+		return "", "", err
+	}
+	if !directory.IsDir() || !privateMode(directory) {
+		return "", "", errors.New("kombify notify needs an owner-only directory")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", "", err
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(directory, opened) {
+		return "", "", errors.New("kombify notify directory changed")
+	}
+	raw, err := readPrivateSetting(root, TokenFile)
 	if err != nil {
 		return "", "", err
 	}
@@ -200,7 +223,7 @@ func readSettings(dir string) (token, address string, err error) {
 		return "", "", fmt.Errorf("the token in %s is shorter than %d characters", TokenFile, minTokenLength)
 	}
 	address = DefaultListen
-	if listen, listenErr := os.ReadFile(filepath.Join(dir, ListenFile)); listenErr == nil {
+	if listen, listenErr := readPrivateSetting(root, ListenFile); listenErr == nil {
 		if value := strings.TrimSpace(string(listen)); value != "" {
 			address = value
 		}
@@ -211,6 +234,36 @@ func readSettings(dir string) (token, address string, err error) {
 		return "", "", err
 	}
 	return token, address, nil
+}
+
+// Match the permissions StackKits sets. An exposed credential must
+// stop working even before the next Apply replaces it.
+func privateMode(info os.FileInfo) bool {
+	return runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0
+}
+
+func readPrivateSetting(root *os.Root, name string) ([]byte, error) {
+	before, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || !privateMode(before) {
+		return nil, fmt.Errorf("kombify notify needs a private regular file for %s", name)
+	}
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !os.SameFile(before, info) || !privateMode(info) {
+		return nil, fmt.Errorf("kombify notify %s changed", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 257))
+	if err != nil || len(data) > 256 {
+		return nil, fmt.Errorf("invalid kombify notify %s file", name)
+	}
+	return data, nil
 }
 
 // checkInternalAddress admits only an IP literal that is loopback or private

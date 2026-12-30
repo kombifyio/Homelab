@@ -102,6 +102,9 @@ type EdgeIdentityConfig struct {
 	// replayGuard is consumed only on the first verification, never on the
 	// decision-header recheck of the same authenticated envelope.
 	replayGuard commonedgeauth.ReplayGuard
+	// bodyVerifiedOnReceipt is set only by ReverifyEdgeEnvelope: the body was
+	// compared where the request was received and is not part of the envelope.
+	bodyVerifiedOnReceipt bool
 	// Mode is the deployment mode (self-hosted or saas).
 	Mode config.DeploymentMode
 	// EdgeAuthSecret verifies HMAC-signed Cloudflare edge identity headers.
@@ -138,10 +141,14 @@ func EdgeIdentityMiddlewareWithReplayGuard(cfg *config.Config, guard commonedgea
 	if guard == nil {
 		panic("Homelab edge identity requires a replay guard")
 	}
+	return edgeIdentityMiddleware(edgeIdentityConfigFrom(cfg, guard))
+}
+
+func edgeIdentityConfigFrom(cfg *config.Config, guard commonedgeauth.ReplayGuard) EdgeIdentityConfig {
 	if cfg == nil {
-		return edgeIdentityMiddleware(EdgeIdentityConfig{replayGuard: guard})
+		return EdgeIdentityConfig{replayGuard: guard}
 	}
-	return edgeIdentityMiddleware(EdgeIdentityConfig{
+	return EdgeIdentityConfig{
 		replayGuard:         guard,
 		Mode:                cfg.DeploymentMode,
 		EdgeSignatureWindow: cfg.EdgeSignatureWindow,
@@ -153,7 +160,7 @@ func EdgeIdentityMiddlewareWithReplayGuard(cfg *config.Config, guard commonedgea
 		EdgeFlagsNextSecret: cfg.EdgeFlagsNextSecret,
 		EdgeFlagsKeyID:      cfg.EdgeFlagsKeyID,
 		EdgeFlagsNextKeyID:  cfg.EdgeFlagsNextKeyID,
-	})
+	}
 }
 
 // Edge-auth constants — headers set by the Cloudflare Edge Router after Auth0
@@ -469,6 +476,7 @@ func edgeIdentityCommonConfig(cfg EdgeIdentityConfig, withMiddleware bool) commo
 		out.Enabled = true
 		out.RequireEdgeAuth = true
 		out.ReplayGuard = cfg.replayGuard
+		out.BodyAlreadyVerified = cfg.bodyVerifiedOnReceipt
 	}
 	return out
 }
@@ -620,6 +628,10 @@ func verifyEdgeSignature(r *http.Request, cfg EdgeIdentityConfig) (stepUp common
 	reqCopy := *r
 	commonedgeauth.Middleware(commonCfg)(http.HandlerFunc(func(_ http.ResponseWriter, accepted *http.Request) {
 		verified = true
+		// go-common reads a bound body to compare it with the signed digest
+		// and hands the complete bytes back on the request it was given. That
+		// is the copy: without this the handler would read an empty body.
+		r.Body = accepted.Body
 		stepUp, bound = commonedgeauth.StepUpFromContext(accepted.Context())
 		if id := identity.FromContext(accepted.Context()); id != nil {
 			emailVerified = id.EmailVerified

@@ -99,6 +99,49 @@ func (h crudRouteHandlers) putStackRouting(e *httpx.Event) error {
 	return httpx.Success(e, status, view)
 }
 
+func (h crudRouteHandlers) deleteStackRoutingAdditionalDomain(e *httpx.Event) error {
+	principal, err := routingPrincipal(e, "homelab.stack.routing.update")
+	if err != nil {
+		return err
+	}
+	domain := strings.TrimSpace(e.Request.PathValue("domain"))
+	expectedRevision, err := parseRoutingIfMatch(e.Request.Header.Get("If-Match"))
+	if err != nil {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, err.Error(), map[string]any{detailsKeyReasonCode: "invalid_if_match"})
+	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), principal.TenantID, principal.OwnerSubjectID); refusal != nil {
+		stack, stackErr := h.findOwnedStoreStack(e, e.Request.PathValue("id"))
+		if stackErr != nil {
+			return stackErr
+		}
+		if HomeRuns(stack) {
+			return refusal
+		}
+	}
+	ensureRollout := strings.EqualFold(strings.TrimSpace(e.Request.URL.Query().Get("ensure_rollout")), "true")
+	view, err := h.routingService().RemoveAdditionalDomain(e.Request.Context(), principal, strings.TrimSpace(e.Request.PathValue("id")), stackrouting.RemoveAdditionalDomainInput{
+		Domain:        domain,
+		EnsureRollout: ensureRollout,
+	}, stackrouting.MutationOptions{
+		IdempotencyKey:   e.Request.Header.Get("Idempotency-Key"),
+		ExpectedRevision: expectedRevision,
+	})
+	if err != nil {
+		logger.Default().Error("stack_routing_remove_additional_domain_failed",
+			"stack_id", strings.TrimSpace(e.Request.PathValue("id")),
+			"domain", domain,
+			"error", err,
+		)
+		return writeRoutingError(e, err)
+	}
+	writeRoutingHeaders(e, view.Desired.Revision)
+	status := http.StatusOK
+	if ensureRollout && view.Rollout.Status == stackrouting.RolloutPending {
+		status = http.StatusAccepted
+	}
+	return httpx.Success(e, status, view)
+}
+
 func (h crudRouteHandlers) routingService() stackrouting.Service {
 	leases := h.routingLeases
 	if leases == nil {

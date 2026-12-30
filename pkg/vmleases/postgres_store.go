@@ -266,12 +266,13 @@ func (s *PostgresStore) Update(ctx context.Context, tenantID string, lease vmlea
 	var out *vmlease.Lease
 	storeErr := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var existingPayload []byte
+		var cancelledAt sql.NullTime
 		if err := tx.QueryRowContext(ctx, `
-			SELECT lease_json::text
+			SELECT lease_json::text, cancelled_at
 			FROM techstack_vm_leases
 			WHERE tenant_id = $1 AND id = $2
 			FOR UPDATE
-		`, tenantID, lease.ID).Scan(&existingPayload); err != nil {
+		`, tenantID, lease.ID).Scan(&existingPayload, &cancelledAt); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -284,8 +285,20 @@ func (s *PostgresStore) Update(ctx context.Context, tenantID string, lease vmlea
 		if generationErr := ensureResourceGenerationUnchanged(*existing, lease); generationErr != nil {
 			return generationErr
 		}
+		// Check the same locked cancellation instant returned by Get and List.
+		// Old JSON can still include nanoseconds that PostgreSQL cannot store.
+		// A cancellation recorded only in JSON must also stay irreversible.
+		if cancelledAt.Valid {
+			value := cancelledAt.Time.UTC()
+			existing.CancelledAt = &value
+		}
 		if cancellationErr := ensureCancellationMonotonic(*existing, lease); cancellationErr != nil {
 			return cancellationErr
+		}
+		if lease.CancelledAt != nil {
+			// Keep the row, the document and the returned lease in agreement.
+			value := lease.CancelledAt.UTC().Truncate(time.Microsecond)
+			lease.CancelledAt = &value
 		}
 		if claimErr := ensureDecommissionClaimUnchanged(*existing, lease); claimErr != nil {
 			return claimErr

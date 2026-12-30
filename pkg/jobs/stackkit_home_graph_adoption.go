@@ -86,24 +86,41 @@ func runApplicationHomeGraphAdoptionJob(ctx context.Context, cfg StackKitLifecyc
 		return NewPermanentError(fmt.Errorf("adoption import requires the original connector binding"))
 	}
 	spaceID := req.Connector.HomeGraphSpaceID
-	fail := func(code string) {
-		job.replaceResult(map[string]interface{}{HomeGraphAdoptionSpaceResultField: spaceID, HomeGraphAdoptionOwnerResultField: req.OwnerID, HomeGraphAdoptionErrorCodeResultField: code})
+	save := func(field string, value any) {
+		result := map[string]any{
+			HomeGraphAdoptionSpaceResultField: spaceID, HomeGraphAdoptionOwnerResultField: req.OwnerID,
+			field: value,
+		}
+		addLifecycleReceipts(result, req)
+		job.replaceResult(result)
 	}
+	fail := func(code string) { save(HomeGraphAdoptionErrorCodeResultField, code) }
 	request, header, err := stackkitcommand.DecodeHomeGraphAdoptionRequest(req.Connector.HomeGraphAdoption)
 	if err != nil {
 		return NewPermanentError(err)
 	}
 	state, err := cfg.HomeGraph.GetHomeGraph(ctx, req.TenantID, req.OwnerID, spaceID)
 	if errors.Is(err, controlplane.ErrNotFound) {
-		if !request.EmptyNetworkLookup(header) {
+		if !request.BeforeFirstProjection(header) {
 			fail("home_graph_request_invalid")
 			return NewPermanentError(fmt.Errorf("no home graph is stored for the space"))
 		}
 	} else if err != nil {
 		return NewResourceError(err)
-	} else if state.GraphRevision != header.Revision || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
+	} else if state.GraphRevision != header.Revision || request.Installation != stackkitcommand.GraphInstallation(state.Installation) ||
+		(request.Mode == "network" && state.ServiceID != "" && state.ServiceID != req.ServiceID) ||
+		request.AdoptionDigest != state.AdoptionDigest || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
 		fail("home_graph_adoption_stale")
 		return NewPermanentError(fmt.Errorf("adoption graph changed; inventory again"))
+	}
+	node, err := readNodeStackKitRelease(ctx, req.TenantID, req.AgentID)
+	if err != nil {
+		fail("home_graph_connector_unavailable")
+		return NewResourceError(err)
+	}
+	if !node.HomeGraphInstallation {
+		fail("home_graph_installation_unproven")
+		return NewPermanentError(fmt.Errorf("home graph adoption requires an installation-aware node"))
 	}
 	catalog, err := release.AdvancedOperations()
 	if err == nil {
@@ -154,11 +171,7 @@ func runApplicationHomeGraphAdoptionJob(ctx context.Context, cfg StackKitLifecyc
 	if err != nil || json.Unmarshal(raw, &document) != nil {
 		return NewPermanentError(fmt.Errorf("invalid adoption result"))
 	}
-	job.replaceResult(map[string]interface{}{
-		HomeGraphAdoptionSpaceResultField: spaceID,
-		HomeGraphAdoptionOwnerResultField: req.OwnerID,
-		HomeGraphAdoptionResultField:      document,
-	})
+	save(HomeGraphAdoptionResultField, document)
 	q.UpdateProgress(job.ID, 100, "Home Assistant adoption step completed")
 	return nil
 }

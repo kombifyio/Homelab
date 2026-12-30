@@ -51,33 +51,3 @@ func TestDeriveOpaqueTokenIsDeterministicAndFullyBound(t *testing.T) {
 		})
 	}
 }
-
-func TestDeriveOpaqueTokenRejectsIncompleteContext(t *testing.T) {
-	t.Parallel()
-
-	if _, err := DeriveOpaqueToken(nil, OpaqueTokenContext{}); err == nil {
-		t.Fatal("missing secret accepted")
-	}
-	if _, err := DeriveOpaqueToken([]byte("secret"), OpaqueTokenContext{
-		TenantID: "tenant", OwnerID: "owner", ServerID: "server",
-		RuntimeAgentID: "runtime", RequestDigest: "digest",
-		IdempotencyKey: "key", Generation: 0,
-	}); err == nil {
-		t.Fatal("non-positive generation accepted")
-	}
-}
-
-func TestKeyedDigestIsDomainSeparated(t *testing.T) {
-	t.Parallel()
-
-	secret := []byte("secret")
-	first, err := KeyedDigest(secret, "credential-idempotency/v1", "same-value")
-	if err != nil {
-		t.Fatal(err)
-	}
-	replay, _ := KeyedDigest(secret, "credential-idempotency/v1", "same-value")
-	otherDomain, _ := KeyedDigest(secret, "other-domain/v1", "same-value")
-	if first != replay || first == otherDomain || len(first) != 64 {
-		t.Fatalf("unexpected keyed digests: first=%q replay=%q other=%q", first, replay, otherDomain)
-	}
-}

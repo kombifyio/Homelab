@@ -4,12 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
-	"sync"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 // Household identity references implement the link authority of Kombify
@@ -99,97 +95,4 @@ func normalizeHouseholdRef(ref HomelabIdentityRef) (HomelabIdentityRef, error) {
 	ref.Status = HouseholdLinkInvited
 	ref.LinkedAt = nil
 	return ref, nil
-}
-
-// MemoryHouseholdLinkStore is the in-memory HouseholdLinkStore of tests and the
-// embedded development loop without a database.
-type MemoryHouseholdLinkStore struct {
-	mu   sync.Mutex
-	now  func() time.Time
-	refs map[string]HomelabIdentityRef
-}
-
-func NewMemoryHouseholdLinkStore() *MemoryHouseholdLinkStore {
-	return &MemoryHouseholdLinkStore{now: func() time.Time { return time.Now().UTC() }, refs: map[string]HomelabIdentityRef{}}
-}
-
-func householdKey(tenantID, stackID, cloudSubject string) string {
-	return tenantID + "\x00" + stackID + "\x00" + cloudSubject
-}
-
-func (s *MemoryHouseholdLinkStore) UpsertHouseholdInvite(_ context.Context, ref HomelabIdentityRef) (*HomelabIdentityRef, error) {
-	ref, err := normalizeHouseholdRef(ref)
-	if err != nil {
-		return nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, existing := range s.refs {
-		if existing.TenantID == ref.TenantID && existing.StackID == ref.StackID &&
-			existing.Username == ref.Username && existing.CloudSubject != ref.CloudSubject {
-			return nil, ErrHouseholdUsernameTaken
-		}
-	}
-	key := householdKey(ref.TenantID, ref.StackID, ref.CloudSubject)
-	now := s.now()
-	if existing, ok := s.refs[key]; ok {
-		existing.Username, existing.Email, existing.DisplayName = ref.Username, ref.Email, ref.DisplayName
-		existing.OwnerSubjectID, existing.UpdatedAt = ref.OwnerSubjectID, now
-		s.refs[key] = existing
-		out := existing
-		return &out, nil
-	}
-	ref.ReferenceID = uuid.NewString()
-	ref.InvitedAt, ref.UpdatedAt = now, now
-	s.refs[key] = ref
-	out := ref
-	return &out, nil
-}
-
-func (s *MemoryHouseholdLinkStore) MarkHouseholdLinked(_ context.Context, expected HomelabIdentityRef, at time.Time) (*HomelabIdentityRef, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := householdKey(expected.TenantID, expected.StackID, expected.CloudSubject)
-	ref, ok := s.refs[key]
-	if !ok || expected.ReferenceID == "" || ref.ReferenceID != expected.ReferenceID ||
-		ref.OwnerSubjectID != expected.OwnerSubjectID || ref.Username != expected.Username || ref.IdP != expected.IdP || ref.Email != expected.Email {
-		return nil, ErrNotFound
-	}
-	if ref.Status != HouseholdLinkLinked {
-		at = at.UTC()
-		ref.Status, ref.LinkedAt, ref.UpdatedAt = HouseholdLinkLinked, &at, s.now()
-		s.refs[key] = ref
-	}
-	out := ref
-	return &out, nil
-}
-
-func (s *MemoryHouseholdLinkStore) DeleteHouseholdRef(_ context.Context, tenantID, stackID, cloudSubject string) (*HomelabIdentityRef, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := householdKey(strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(cloudSubject))
-	ref, ok := s.refs[key]
-	if !ok {
-		return nil, ErrNotFound
-	}
-	delete(s.refs, key)
-	return &ref, nil
-}
-
-func (s *MemoryHouseholdLinkStore) ListHouseholdRefsByOwner(_ context.Context, tenantID, ownerSubjectID string) ([]HomelabIdentityRef, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []HomelabIdentityRef
-	for _, ref := range s.refs {
-		if ref.TenantID == strings.TrimSpace(tenantID) && ref.OwnerSubjectID == strings.TrimSpace(ownerSubjectID) {
-			out = append(out, ref)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].StackID != out[j].StackID {
-			return out[i].StackID < out[j].StackID
-		}
-		return out[i].Username < out[j].Username
-	})
-	return out, nil
 }

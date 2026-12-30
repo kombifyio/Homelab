@@ -33,11 +33,13 @@ if (Test-Path $frontendEmbedDir) { Remove-Item -Recurse -Force $frontendEmbedDir
 
 $previousCGOEnabled = $env:CGO_ENABLED
 $previousGoWork = $env:GOWORK
+$previousProductVersion = $env:HOMELAB_PRODUCT_VERSION
 $previousDesktopStatic = $env:HOMELAB_DESKTOP_STATIC
 $previousViteDesktopStatic = $env:VITE_HOMELAB_DESKTOP_STATIC
 try {
     $env:CGO_ENABLED = "0"
     $env:GOWORK = "off"
+    $env:HOMELAB_PRODUCT_VERSION = $Version
     $env:HOMELAB_DESKTOP_STATIC = "1"
     $env:VITE_HOMELAB_DESKTOP_STATIC = "1"
     Push-Location (Join-Path $root "app")
@@ -75,6 +77,7 @@ try {
 } finally {
     $env:CGO_ENABLED = $previousCGOEnabled
     $env:GOWORK = $previousGoWork
+    $env:HOMELAB_PRODUCT_VERSION = $previousProductVersion
     $env:HOMELAB_DESKTOP_STATIC = $previousDesktopStatic
     $env:VITE_HOMELAB_DESKTOP_STATIC = $previousViteDesktopStatic
     if (Test-Path $frontendEmbedDir) { Remove-Item -Recurse -Force $frontendEmbedDir }

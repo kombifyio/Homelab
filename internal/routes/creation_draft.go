@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
@@ -37,10 +39,11 @@ const (
 
 // creationDraftWriteRequest is the closed wire contract of one write.
 type creationDraftWriteRequest struct {
-	Process  string          `json:"process"`
-	Step     string          `json:"step"`
-	Furthest string          `json:"furthest"`
-	Answers  json.RawMessage `json:"answers"`
+	Process           string          `json:"process"`
+	Step              string          `json:"step"`
+	Furthest          string          `json:"furthest"`
+	Answers           json.RawMessage `json:"answers"`
+	ExpectedUpdatedAt *string         `json:"expected_updated_at,omitempty"`
 }
 
 // creationDraftView is what a frame reads back.
@@ -110,16 +113,24 @@ func (api *creationDraftAPI) handlePut(e *httpx.Event) error {
 		return creationDraftRefusal(e, creationDraftReasonInvalid, "Creation draft is not valid: "+decodeErr.Error())
 	}
 
+	expected, err := draftWriteVersion(e, key, request.ExpectedUpdatedAt)
+	if err != nil {
+		return err
+	}
 	saved, err := api.drafts.PutCreationDraft(e.Request.Context(), controlplane.CreationDraft{
-		ID:             uuid.NewString(),
-		TenantID:       tenantID,
-		OwnerSubjectID: ownerID,
-		Key:            key,
-		Process:        strings.TrimSpace(request.Process),
-		Step:           strings.TrimSpace(request.Step),
-		Furthest:       strings.TrimSpace(request.Furthest),
-		Answers:        request.Answers,
+		ID:                uuid.NewString(),
+		TenantID:          tenantID,
+		OwnerSubjectID:    ownerID,
+		Key:               key,
+		Process:           strings.TrimSpace(request.Process),
+		Step:              strings.TrimSpace(request.Step),
+		Furthest:          strings.TrimSpace(request.Furthest),
+		Answers:           request.Answers,
+		ExpectedUpdatedAt: expected,
 	})
+	if errors.Is(err, controlplane.ErrConflict) {
+		return draftChanged(e)
+	}
 	// The message names the refused field, never its value.
 	if errors.Is(err, controlplane.ErrCreationDraftSecret) {
 		return creationDraftRefusal(e, creationDraftReasonSecret, "The "+err.Error())
@@ -138,10 +149,55 @@ func (api *creationDraftAPI) handleDelete(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
-	if err := api.drafts.DeleteCreationDraft(e.Request.Context(), tenantID, ownerID, key); err != nil {
+	stamp := e.Request.URL.Query().Get("expected_updated_at")
+	expected, err := draftWriteVersion(e, key, &stamp)
+	if err != nil {
+		return err
+	}
+	if err := api.drafts.DeleteCreationDraft(e.Request.Context(), tenantID, ownerID, key, expected); errors.Is(err, controlplane.ErrConflict) {
+		return draftChanged(e)
+	} else if err != nil {
 		return httpx.InternalError(e, "failed to discard the creation draft")
 	}
 	return httpx.Success(e, http.StatusOK, creationDraftResponse{})
+}
+
+// Two tabs can prepare or edit the same Home Assistant review. This
+// process alone must compare its last read before replacing or dropping it.
+func draftWriteVersion(e *httpx.Event, key string, value *string) (*time.Time, error) {
+	if key != "adopt-existing" {
+		return nil, nil
+	}
+	if value != nil {
+		if *value == "" && e.Request.Method == http.MethodPut {
+			return &time.Time{}, nil
+		}
+		if stamp, err := time.Parse(time.RFC3339Nano, *value); err == nil && !stamp.IsZero() {
+			return &stamp, nil
+		}
+	}
+	return nil, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "The last read of the adoption draft is required", nil)
+}
+
+func draftChanged(e *httpx.Event) error {
+	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The creation draft changed on another device", map[string]any{"reason_code": "creation_draft_changed"})
+}
+
+// The browser's page session and Gateway identity can change independently.
+// This optional precondition can only refuse a request. The authenticated
+// identity alone determines the rows that can be read or changed.
+func checkCreationScope(e *httpx.Event, tenantID, ownerID string) error {
+	query, err := url.ParseQuery(e.Request.URL.RawQuery)
+	values, present := query["expected_creation_scope"]
+	if err == nil && (!present || (len(values) == 1 && values[0] != "" &&
+		values[0] == sessionpolicy.CreationScope(tenantID, ownerID))) {
+		return nil
+	}
+	return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict,
+		"The signed-in account changed", map[string]any{
+			"reason_code": "creation_account_changed",
+			"retryable":   false,
+		})
 }
 
 // scope authenticates the caller, resolves the tenant and the key, and fails
@@ -153,6 +209,9 @@ func (api *creationDraftAPI) scope(e *httpx.Event) (string, string, string, erro
 	}
 	tenantID, err := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, creationDraftCapability)
 	if err != nil {
+		return "", "", "", err
+	}
+	if err := checkCreationScope(e, tenantID, ownerID); err != nil {
 		return "", "", "", err
 	}
 	key := e.Request.PathValue("key")

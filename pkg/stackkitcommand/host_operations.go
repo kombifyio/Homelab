@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/containerpackages"
+	"github.com/kombifyio/homelab/pkg/containerruntime"
 )
 
 // Guard host operations: typed, read-only inspection of a node's processes and
@@ -40,6 +42,9 @@ const (
 	// template instance that ran on the node before. An earlier Guard cannot
 	// read the reference of such a unit and would refuse it without a reason.
 	HostUnitNamesCapability = "stackkit.host-unit-names.v1"
+	// HostRuntimePrepareCapability marks a split Guard that can prepare the
+	// container runtime after the owner's approval of its measured state.
+	HostRuntimePrepareCapability = "stackkit.host-runtime-prepare.v1"
 	// HostOperationsSchema identifies the data document of every Guard host
 	// operation result.
 	HostOperationsSchema = "kombify.guard-host-operations/v1"
@@ -120,6 +125,7 @@ func IsGuardHostOperation(operation agentpb.StackKitOperation) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 		return true
 	default:
@@ -127,7 +133,9 @@ func IsGuardHostOperation(operation agentpb.StackKitOperation) bool {
 	}
 }
 
-// IsGuardHostMutation reports the two operations that change the node.
+// IsGuardHostMutation reports the two governed actions that change the node. The
+// preparation of the container runtime changes it too, under the owner's
+// approval instead of a Gateway proof (IsMutatingOperation covers all three).
 func IsGuardHostMutation(operation agentpb.StackKitOperation) bool {
 	return operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION ||
 		operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION
@@ -348,6 +356,8 @@ type HostOperationData struct {
 	// Journal is the answer of HOST_UNIT_JOURNAL; Truncated then reports that
 	// older entries of the window were left out.
 	Journal *HostUnitJournal `json:"journal,omitempty"`
+	// ContainerRuntime is the receipt of HOST_RUNTIME_PREPARE.
+	ContainerRuntime *containerruntime.Receipt `json:"container_runtime,omitempty"`
 	// Total is the row count before the limit; Truncated reports a cut list.
 	Total     int  `json:"total,omitempty"`
 	Truncated bool `json:"truncated,omitempty"`
@@ -372,7 +382,19 @@ func validateGuardHostCommand(command *agentpb.StackKitCommand) error {
 		return fmt.Errorf("StackKit host_journal_since_minutes is only valid for a unit journal read")
 	}
 	target, action := strings.TrimSpace(command.HostTarget), strings.TrimSpace(command.HostAction)
+	if (command.HostRuntimePrepare != nil) != (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE) {
+		return fmt.Errorf("StackKit host_runtime_prepare belongs to the container runtime preparation alone")
+	}
 	switch command.Operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE:
+		if !command.OwnerApproved || command.RilExecutionProof != nil || target != "" || action != "" || command.HostListLimit != 0 {
+			return fmt.Errorf("StackKit container runtime preparation needs Owner approval and takes no target, action or proof")
+		}
+		prepare := command.HostRuntimePrepare
+		if !containerruntime.ValidDigest(prepare.ObservedDigest) || !containerruntime.ValidDigest(prepare.ApprovalDigest) || !containerruntime.ValidChanges(prepare.Changes) {
+			return fmt.Errorf("StackKit container runtime preparation needs the measured state, its approved changes and the approval")
+		}
+		return nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		// A read of one named container: no approval, proof, action or bound.
 		// The Guard admits the container only after checking it on the node.
@@ -449,6 +471,8 @@ func guardHostCommandName(operation agentpb.StackKitOperation) string {
 		return "kombify guard host container-packages"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 		return "kombify guard host unit-journal"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE:
+		return "kombify guard host runtime-prepare"
 	default:
 		return ""
 	}
@@ -493,7 +517,15 @@ func decodeHostOperationData(command *agentpb.StackKitCommand, result *agentpb.S
 	if (data.Journal != nil) != (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL) {
 		return data, fmt.Errorf("guard host operation returned a journal it was not asked for, or none")
 	}
+	if (data.ContainerRuntime != nil) != (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE) {
+		return data, fmt.Errorf("guard host operation returned a preparation receipt it was not asked for, or none")
+	}
 	switch command.Operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_RUNTIME_PREPARE:
+		if data.Processes != nil || data.Containers != nil || data.Receipt != nil || data.Packages != nil ||
+			!AnswersRuntimePreparation(command, data.ContainerRuntime) || data.ContainerRuntime.Outcome != containerruntime.OutcomeReady {
+			return data, fmt.Errorf("guard preparation receipt does not match the approved preparation")
+		}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES:
 		if data.Containers != nil || data.Receipt != nil || data.Packages != nil {
 			return data, fmt.Errorf("guard host process list carries foreign members")
@@ -517,4 +549,11 @@ func decodeHostOperationData(command *agentpb.StackKitCommand, result *agentpb.S
 		}
 	}
 	return data, nil
+}
+
+// AnswersRuntimePreparation reports a valid receipt of exactly this command.
+func AnswersRuntimePreparation(command *agentpb.StackKitCommand, receipt *containerruntime.Receipt) bool {
+	prepare := command.GetHostRuntimePrepare()
+	return prepare != nil && receipt.Valid() && receipt.CommandID == command.CommandId &&
+		receipt.ApprovalDigest == prepare.ApprovalDigest && slices.Equal(receipt.Changes, prepare.Changes)
 }

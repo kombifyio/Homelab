@@ -10,8 +10,17 @@
   import { SlidersHorizontal, ArrowRight, ShieldCheck } from "@lucide/svelte";
   import ServerRegistryPanel from "../ServerRegistryPanel.svelte";
   import ServerProvisioningStep from "../ServerProvisioningStep.svelte";
+  import { useWizardField } from "#lib/wizard/validation-context.js";
+  import WizardFieldError from "../WizardFieldError.svelte";
   import HomelabServerChoice from "../HomelabServerChoice.svelte";
   import ExistingAppTakeoverBanner from "../ExistingAppTakeoverBanner.svelte";
+  import SmartHomeOrigin from "../creation-goal-card/SmartHomeOrigin.svelte";
+  import {
+    ORIGIN,
+    smartHomeOrigin,
+  } from "../creation-goal-card/smart-home-mail-setup.js";
+  import { isSmartHomeApp } from "#lib/wizard/existing-apps.js";
+  import { replaceSettings } from "#lib/wizard/setup-decisions.js";
   import CapacityHint from "../CapacityHint.svelte";
   import type {
     CapacityHint as CapacityHintModel,
@@ -61,6 +70,7 @@
     fitEnabled?: boolean;
     recommendationState?: WizardPreviewState;
     detectedExistingApps?: DetectedExistingApp[];
+    smartHomeExistingConflict?: boolean;
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
     onFitRecovery?: (recovery: ServerFitRecovery) => void;
@@ -91,6 +101,7 @@
     fitEnabled = false,
     recommendationState,
     detectedExistingApps = [],
+    smartHomeExistingConflict = false,
     onAdoptExistingApp,
     onOverrideExistingApp,
     onFitRecovery,
@@ -102,6 +113,7 @@
       : undefined,
   );
   const fitTarget = $derived.by<ServerFitTarget | undefined>(() => {
+    if (homelab?.loading || homelab?.selectionRequired) return undefined;
     if (homelab?.selected) return { server_id: homelab.selected };
     const mode = config.serverProvisioning.mode;
     if (mode === "kombify-cloud") {
@@ -125,7 +137,11 @@
     return { source: "install-command" };
   });
   // A chosen existing server is a complete answer; nothing new is set up.
+  const homeField = useWizardField("server-home");
+  const cloudField = useWizardField("server-cloud");
+  const homeAssistantField = useWizardField("server-home-assistant");
   const existingChosen = $derived(Boolean(homelab?.selected));
+  const selectionRequired = $derived(Boolean(homelab?.selectionRequired));
   // A package must be selected and checked before any fit advice can
   // describe the server. An incompatible previous size is not a target.
   const showCapacity = $derived(
@@ -150,10 +166,69 @@
   const homelabShown = $derived(
     Boolean(
       homelab &&
-      (homelab.loading || homelab.failed || homelab.servers.length > 0),
+      (homelab.loading ||
+        homelab.failed ||
+        homelab.servers.length > 0 ||
+        Boolean(homelab.notice) ||
+        selectionRequired),
     ),
   );
-  $effect(() => onselectionchange?.(existingChosen || selectionReady));
+  $effect(() =>
+    onselectionchange?.(
+      !homelab?.loading &&
+        !selectionRequired &&
+        (existingChosen || selectionReady),
+    ),
+  );
+
+  // An unfinished search is no "none": the answer given before this server was
+  // chosen can be changed right here. A found one is asked about above. Keep
+  // the question mounted while the same server re-resolves after an answer so
+  // keyboard focus stays on the radio group.
+  const smartHomeSettings = $derived(config.useCaseSettings?.["smart-home"]);
+  const smartHomeWantsHomeAssistant = $derived(
+    Boolean(
+      config.goals?.["smart-home"] && smartHomeSettings?.backend !== "openhab",
+    ),
+  );
+  let resolvedServer = $state<string>();
+  $effect(() => {
+    if (recommendationState?.phase === "resolved") {
+      resolvedServer = homelab?.selected;
+    } else if (!existingChosen || homelab?.selected !== resolvedServer) {
+      resolvedServer = undefined;
+    }
+  });
+  const homeAssistantUnknown = $derived.by(() => {
+    if (
+      !existingChosen ||
+      !config.goals?.["smart-home"] ||
+      smartHomeSettings?.backend === "openhab"
+    )
+      return false;
+    const result =
+      recommendationState?.phase === "resolved"
+        ? recommendationState.result
+        : recommendationState?.phase === "loading" &&
+            resolvedServer === homelab?.selected
+          ? recommendationState.previous
+          : undefined;
+    const search = result?.existing_app_search;
+    return (
+      search !== undefined &&
+      search !== "complete" &&
+      !detectedExistingApps.some(isSmartHomeApp)
+    );
+  });
+  function answerSmartHomeOrigin(origin: "new" | "existing" | undefined) {
+    const { [ORIGIN]: _previous, ...rest } = smartHomeSettings ?? {};
+    replaceSettings(
+      config,
+      "smart-home",
+      origin ? { ...rest, [ORIGIN]: origin } : rest,
+    );
+    onuseredit?.();
+  }
   let advancedOpen = $state(false);
   let detailsVisible = $state(false);
   // The provisioning module is a size container, and size containment scopes
@@ -195,12 +270,15 @@
 
   {#if homelab && homelabShown}
     <HomelabServerChoice {homelab} />
+  {:else}
+    <WizardFieldError field={homeField} />
   {/if}
 
   {#if existingChosen && isModernFound}
     <section
       class="space-y-3 rounded-lg border border-border bg-card/70 p-4"
       data-testid="modern-cloud-edge-selector"
+      aria-describedby={cloudField.describedBy()}
     >
       <div>
         <h3 class="text-base font-semibold text-foreground">
@@ -210,6 +288,7 @@
           {tr("wizard.server.modern.cloudEdgeDescription")}
         </p>
       </div>
+      <WizardFieldError field={cloudField} />
       {#if modernCloudCandidates.length === 0}
         <p class="text-sm text-muted-foreground" role="note">
           {tr("wizard.server.modern.noCloudServerAvailable")}
@@ -238,8 +317,12 @@
                 }
               }}
             >
-              <span class="block font-medium text-foreground">{server.name}</span>
-              <span class="block text-xs text-muted-foreground">{server.id}</span>
+              <span class="block font-medium text-foreground"
+                >{server.name}</span
+              >
+              <span class="block text-xs text-muted-foreground"
+                >{server.id}</span
+              >
               {#if !server.publicAddressReady}
                 <span class="block text-xs text-muted-foreground">
                   {tr("wizard.server.modern.noPublicAddress", {
@@ -255,19 +338,38 @@
   {/if}
 
   {#if existingChosen && detectedExistingApps.length > 0}
-    <ExistingAppTakeoverBanner
-      apps={detectedExistingApps}
-      smartHomeOrigin={config.useCaseSettings?.["smart-home"]?.[
-        "instance-origin"
-      ]}
-      onAdopt={onAdoptExistingApp}
-      onOverride={onOverrideExistingApp}
-    />
+    <div
+      class="space-y-2"
+      aria-describedby={homeAssistantField.describedBy()}
+    >
+      <ExistingAppTakeoverBanner
+        apps={detectedExistingApps}
+        smartHomeOrigin={smartHomeExistingConflict
+          ? undefined
+          : smartHomeSettings?.[ORIGIN]}
+        onAdopt={smartHomeWantsHomeAssistant ? onAdoptExistingApp : undefined}
+        onOverride={smartHomeWantsHomeAssistant
+          ? onOverrideExistingApp
+          : undefined}
+      />
+      <WizardFieldError field={homeAssistantField} />
+    </div>
+  {/if}
+  {#if homeAssistantUnknown}
+    <section class="space-y-3" data-testid="server-home-assistant-unknown">
+      <p class="text-sm text-foreground" role="status">
+        {tr("wizard.goals.smartHome.serverUnknown")}
+      </p>
+      <SmartHomeOrigin
+        origin={smartHomeOrigin(smartHomeSettings)}
+        onanswer={answerSmartHomeOrigin}
+      />
+    </section>
   {/if}
 
-  <!-- While the person's servers are read, nothing is offered yet: the
-       choice would jump once they arrive. -->
-  {#if !existingChosen && !homelab?.loading}
+  <!-- While the person's servers are read or an explicit target requires a
+       new choice, nothing for a new server is offered yet. -->
+  {#if !existingChosen && !homelab?.loading && !selectionRequired}
     {#if !nodeAlternative}
       <ServerProvisioningStep
         bind:config
