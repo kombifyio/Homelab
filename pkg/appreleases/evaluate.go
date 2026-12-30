@@ -92,8 +92,12 @@ type Evaluation struct {
 	// recommendation. A major version carries no digest to install.
 	Newer        []Offer
 	LatestTested *Offer
-	Advisories   []AdvisoryFact
-	SecurityFix  *SecurityFix
+	// Automatic is the version the setting "Automatic" installs, and Module
+	// the application's catalog module.
+	Automatic   *Offer
+	Module      string
+	Advisories  []AdvisoryFact
+	SecurityFix *SecurityFix
 }
 
 // Evaluate matches the image the node reports (repository, tag or digest,
@@ -159,6 +163,16 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 	out.Advisories, high = applicationAdvisories(application, installed)
 	out.SecurityFix = securityFix(high, sameMajorOffers(installed, out.Newer))
 	recommend(installed, out.Newer, out.SecurityFix, high, time.Now().UTC())
+	out.Module = application.CatalogModule
+	if target, ok := newestStable(application, installed, context.Arch); ok {
+		for i := range out.Newer {
+			if out.Newer[i].Version == target.Version && out.Newer[i].Digest == target.Digest {
+				offer := out.Newer[i]
+				out.Automatic = &offer
+				break
+			}
+		}
+	}
 	for i := range out.Newer {
 		if out.Newer[i].Tested && out.Newer[i].Recommendation.Step != StepMajor {
 			tested := out.Newer[i]

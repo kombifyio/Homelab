@@ -557,8 +557,7 @@
           {#if update}
             {@render fact(
               tr("ui.appSheet.versionTitle"),
-              tr("ui.serviceCards.update.stripPlain", { from: update.from, to: update.to }) +
-                (update.message ? ` · ${update.message}` : ""),
+              `${update.from} · ${update.message}`,
               true,
             )}
           {:else if version?.current}

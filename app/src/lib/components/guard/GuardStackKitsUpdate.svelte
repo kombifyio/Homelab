@@ -183,11 +183,11 @@
 
   // Hours the owner is choosing; nothing applies before Save.
   let draftWindow = $state<ApplicationUpdateWindow | null>(null);
-  // The last saved window, offered again after apps were switched off.
+  // The last saved hours, offered again after they were switched off.
   let previousWindow: ApplicationUpdateWindow | undefined;
   const appWindow = $derived(draftWindow ?? view?.application_window);
 
-  // Every night in this browser's time zone, until the owner picks other hours.
+  // Every night in this browser's time zone, as the first choice of hours.
   function nightWindow(): ApplicationUpdateWindow {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
     return {
@@ -216,7 +216,8 @@
     void save(behavior);
   }
 
-  function switchApps(on: boolean) {
+  // Without hours, apps are updated at once at any time of day.
+  function switchHours(on: boolean) {
     if (on) draftWindow = previousWindow ?? nightWindow();
     else if (view?.application_window) void save("automatic");
     else draftWindow = null;
@@ -395,7 +396,7 @@
           <div
             class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2"
           >
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1 basis-60">
               <label
                 for="guard-updates-apps-switch"
                 class="text-sm font-medium text-foreground"
@@ -403,7 +404,9 @@
                 {tr("guard.updates.apps.label")}
               </label>
               <p class="text-xs text-muted-foreground">
-                {tr("guard.updates.apps.hint")}
+                {view.application_window
+                  ? tr("guard.updates.apps.hintHours")
+                  : tr("guard.updates.apps.hint")}
               </p>
             </div>
             <Switch
@@ -411,7 +414,7 @@
               testId="guard-updates-apps-switch"
               checked={Boolean(appWindow)}
               disabled={savingBehavior || Boolean($homeChangesRefused)}
-              onchange={switchApps}
+              onchange={switchHours}
               onText={tr("switch.on")}
               offText={tr("switch.off")}
             />

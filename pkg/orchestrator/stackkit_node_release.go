@@ -48,6 +48,7 @@ func (o *Orchestrator) nodeStackKitRelease(ctx context.Context, tenantID, agentI
 	node.LongAdvancedChange = advertisesStackKitCapabilities(worker, stackkitcommand.LongAdvancedChangeCapability)
 	node.HomeGraphAreaRemoval = advertisesStackKitCapabilities(worker, stackkitcommand.HomeGraphAreaRemovalCapability)
 	node.HomeGraphInstallation = advertisesStackKitCapabilities(worker, stackkitcommand.HomeGraphInstallationCapability)
+	node.AutomaticApplicationUpdates = advertisesStackKitCapabilities(worker, stackkitcommand.AutomaticApplicationUpdateCapability, stackkitcommand.UpdateInspectionCapability)
 	return node, nil
 }
 

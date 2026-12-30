@@ -68,7 +68,7 @@ type AutomaticOffer struct {
 }
 
 // ErrAutomaticReleaseSuperseded means a release feed generation was published
-// after the update was decided. It may have withdrawn the qualification.
+// after the update was decided. It may name a newer version or a new advisory.
 var ErrAutomaticReleaseSuperseded = errors.New("a newer release feed generation ended the automatic update")
 
 // checkReleaseGeneration keeps the generation of the dispatch decision in
@@ -106,7 +106,7 @@ func BindAutomaticUpdateTx(ctx context.Context, tx *sql.Tx, tenant, agent string
 	var zero time.Time
 	if tx == nil || tenant == "" || agent == "" || !cmd.GetAutomaticPolicyAuthorized() ||
 		cmd.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE || cmd.CommandId == "" || cmd.OwnerApproved ||
-		cmd.AcceptUntested || cmd.ApplicationReleaseStep != "" || cmd.DryRun || cmd.Offline {
+		!cmd.AcceptUntested || cmd.ApplicationReleaseStep != "" || cmd.DryRun || cmd.Offline {
 		return zero, ErrAutomaticDispatchMismatch
 	}
 	grant, err := wire.DecodeCapability(cmd.AdvancedCapability)
@@ -115,7 +115,7 @@ func BindAutomaticUpdateTx(ctx context.Context, tx *sql.Tx, tenant, agent string
 		return zero, ErrAutomaticDispatchMismatch
 	}
 	scope := grant.ApplicationRelease
-	if scope == nil || scope.ReleaseKind != "tested" || scope.TestFault != nil || scope.UseCaseRef != cmd.UseCase ||
+	if scope == nil || scope.ReleaseKind != "untested" || scope.TestFault != nil || scope.UseCaseRef != cmd.UseCase ||
 		scope.TargetRelease != cmd.ApplicationVersion || scope.TargetDigest != cmd.ApplicationDigest || scope.ExpectedOldPlatformManifestDigest == "" {
 		return zero, ErrAutomaticDispatchMismatch
 	}
@@ -155,7 +155,7 @@ func BindAutomaticUpdateTx(ctx context.Context, tx *sql.Tx, tenant, agent string
 	}
 	expected, err := json.Marshal(map[string]any{
 		"operation": "application_update", "tenant_id": tenant, "agent_id": agent, "managed_runtime_server_id": server, "workload_ref": workload,
-		"automatic_policy_authorized": true, "owner_approved": false, "automatic_policy_claim_id": cmd.CommandId, "durable_job_id": cmd.CommandId,
+		"automatic_policy_authorized": true, "owner_approved": false, "accept_untested": true, "automatic_policy_claim_id": cmd.CommandId, "durable_job_id": cmd.CommandId,
 		"use_case": cmd.UseCase, "application_version": cmd.ApplicationVersion, "application_digest": cmd.ApplicationDigest,
 		"expected_old_platform_manifest_digest": scope.ExpectedOldPlatformManifestDigest, "automatic_execute_before": scope.ExecuteBefore,
 		"working_directory": cmd.WorkingDirectory,
@@ -190,7 +190,6 @@ func BindAutomaticUpdateTx(ctx context.Context, tx *sql.Tx, tenant, agent string
    AND w.approved AND lower(w.status) NOT IN ('rejected','revoked')
    AND w.resources_json->'stackkits_update_behavior'->>'behavior'='automatic'
    AND w.resources_json->'stackkits_update_behavior'->>'set_by'=w.owner_subject_id
-   AND jsonb_typeof(w.resources_json->'stackkits_update_behavior'->'application_window')='object'
    AND v.management_state='managed' AND v.mutation_lock_state='unlocked'
    AND v.desired_state='running' AND v.observed_state='running' AND v.health_state='healthy'
   FOR UPDATE OF j FOR SHARE OF k,t,s,w,wi,v`, tenant, cmd.CommandId, string(expected), WorkerCredentialGenerationResourceKey, server, agent, WorkerIdentityBound, grant.StackID, grant.OwnerRef, grant.IssuerID, grant.KeyID).Scan(&stackID, &service, &serviceKey, &hostKey, &generation, &setAtJSON)

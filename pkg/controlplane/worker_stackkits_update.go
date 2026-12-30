@@ -26,8 +26,9 @@ const (
 //
 //   - ask: Homelab proposes; the owner approves a StackKits release, and a
 //     checked (tested) application version is offered with one click.
-//   - automatic: a StackKits release starts without a click; checked
-//     application versions apply in the maintenance window.
+//   - automatic: a StackKits release starts without a click; the newest
+//     stable version of an application on its installed major line applies as
+//     soon as it is known, or in the hours the owner chose.
 //   - with_stackkits_releases: applications change only with a StackKits
 //     release; a StackKits release itself is approved like ask.
 //
@@ -54,7 +55,8 @@ const (
 	StackKitsUpdateTriggerSecurity  = "security"
 )
 
-// WorkerStackKitsUpdateBehavior is the update setting of a node.
+// WorkerStackKitsUpdateBehavior is the update setting of a node. Without an
+// ApplicationWindow, Automatic updates applications at any time.
 type WorkerStackKitsUpdateBehavior struct {
 	Behavior          string        `json:"behavior"`
 	ApplicationWindow *UpdateWindow `json:"application_window,omitempty"`
@@ -62,8 +64,19 @@ type WorkerStackKitsUpdateBehavior struct {
 	SetAt             time.Time     `json:"set_at"`
 }
 
-// ValidUpdateSetting accepts Automatic without granting an application
-// update slot unless the owner supplies a valid window.
+// ApplicationsOpen reports whether Automatic may start an application update
+// now, and when that time ends. Without a window it never closes and until is
+// zero. A stored window that cannot be read keeps applications closed.
+func (b WorkerStackKitsUpdateBehavior) ApplicationsOpen(now time.Time) (until time.Time, ok bool) {
+	if b.Behavior != StackKitsUpdateAutomatic || b.ApplicationWindow == nil {
+		return time.Time{}, b.Behavior == StackKitsUpdateAutomatic
+	}
+	_, until, ok = b.ApplicationWindow.Active(now)
+	return until, ok
+}
+
+// ValidUpdateSetting accepts a window only with Automatic, which it limits to
+// certain hours.
 func ValidUpdateSetting(behavior string, window *UpdateWindow) bool {
 	return ValidStackKitsUpdateBehavior(behavior) &&
 		(window == nil || (behavior == StackKitsUpdateAutomatic && window.Valid()))

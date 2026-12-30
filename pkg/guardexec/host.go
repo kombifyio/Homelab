@@ -102,6 +102,9 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 		}
 	})
 	ctx = withAuthenticatedSplitGuardContext(ctx, command.Operation)
+	if stackkitcommand.IsMutatingCommand(command) {
+		h.keepSSHDFolder()
+	}
 	result := h.cfg.StackKit.ExecuteStreaming(ctx, command, sink)
 	if ctx.Value(controlPlaneCommand{}) != nil {
 		if folder := agentpkg.ProvenPersonalHome(command, result); folder != "" {
@@ -109,6 +112,19 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 		}
 	}
 	return result
+}
+
+// keepSSHDFolder creates the folder sshd needs before it reads its own
+// settings. Ubuntu creates it with the first SSH connection only, and StackKits
+// up to v0.72.63 fails every Apply and update of a home that had none since its
+// start. It starts nothing.
+func (h *Host) keepSSHDFolder() {
+	if _, err := os.Stat("/usr/sbin/sshd"); err != nil {
+		return
+	}
+	if err := os.MkdirAll("/run/sshd", 0o755); err != nil { // #nosec G301 -- sshd's own folder, the mode Ubuntu gives it.
+		slog.Warn("sshd_folder_missing", "error", err)
+	}
 }
 
 func withAuthenticatedSplitGuardContext(ctx context.Context, operation agentpb.StackKitOperation) context.Context {

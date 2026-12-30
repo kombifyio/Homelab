@@ -191,7 +191,7 @@ func (o *Observer) lostBackup(ctx context.Context, workspace string, status []by
 		return repair, false
 	}
 	change, err := readStackKitChange(root)
-	if err != nil || change != nil && change.Status == StackKitChangeActive || stackKitUpdateRuns() {
+	if updates, _ := stackKitUpdateRuns(); err != nil || change != nil && change.Status == StackKitChangeActive || updates {
 		return repair, false
 	}
 	service, timer, digest := backupUnit(workspace)
@@ -267,11 +267,11 @@ func showUnit(ctx context.Context, unit string) (map[string]string, error) {
 // stackKitUpdateRuns reports whether an update of the home runs right now. It
 // holds the locks of the home only step by step, and its last step runs the copy
 // of the new command after the change itself is closed. What cannot be read
-// counts as an update.
-func stackKitUpdateRuns() bool {
+// counts as an update, and unread says why.
+func stackKitUpdateRuns() (runs bool, unread error) {
 	commands, err := filepath.Glob("/proc/[0-9]*/cmdline")
 	if err != nil || len(commands) == 0 {
-		return true
+		return true, errors.Join(errors.New("the process list is empty"), err)
 	}
 	for _, path := range commands {
 		content, err := os.ReadFile(path) // #nosec G304 -- the process list of this host.
@@ -279,13 +279,13 @@ func stackKitUpdateRuns() bool {
 			continue // it ended meanwhile
 		}
 		if err != nil {
-			return true
+			return true, err
 		}
 		args := strings.Split(string(content), "\x00")
 		if strings.Contains(args[0], upgradeCopyFolder) ||
 			filepath.Base(args[0]) == "stackkit" && slices.Contains(args[1:], "upgrade") {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }

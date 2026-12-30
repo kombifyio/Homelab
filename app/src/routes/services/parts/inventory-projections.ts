@@ -21,6 +21,7 @@ import {
   serviceCardStatusMessage as resolveServiceCardStatusMessage,
   serviceCardUpdate,
   serviceCardUpdateClass,
+  faultFromUpdate,
   serviceCardVersion,
   serviceCardVersionNotice,
   serviceIsLocked,
@@ -160,6 +161,8 @@ export function buildRuntimeServiceRows(params: {
       placement: cardPlacement,
       operation_state: migration ? "running" : undefined,
     };
+    const measured = resolveServiceCardStatus(cardSource);
+    const restarting = faultFromUpdate(measured, runtime.version);
     // A component keeps its own recognition: the viewer's logo override
     // belongs to the application, not to each of its parts.
     const runtimeLogoDomain = serviceCardLogoDomain(
@@ -200,10 +203,12 @@ export function buildRuntimeServiceRows(params: {
             })
           : `${service?.type || runtime.service_key || tr("ui.services.serviceFallback")} · ${tr(PLACEMENT_KEYS[placement])}`,
       placement: cardPlacement,
-      status: resolveServiceCardStatus(cardSource),
-      statusLabel: stateLabel(runtimeState),
+      status: restarting ? "pending" : measured,
+      statusLabel: restarting ? undefined : stateLabel(runtimeState),
       statusMessage:
-        resolveServiceCardStatusMessage(cardSource) ??
+        (restarting
+          ? undefined
+          : resolveServiceCardStatusMessage(cardSource)) ??
         serviceCardVersionNotice(runtime.version),
       runtimeTargetId,
       targetKind: runtime.target_kind,
@@ -380,7 +385,9 @@ export function buildApplicationRows(params: {
         application.application_key,
         [application.application_key, application.display_name],
       );
-      const status = resolveServiceCardStatus({ status: application.status });
+      const measured = resolveServiceCardStatus({ status: application.status });
+      const restarting = faultFromUpdate(measured, version);
+      const status = restarting ? "pending" : measured;
       const actions = cardActionsForApplication(application);
       const stackable = actions.some((action) => action.id === "adopt");
       const lockedComponent = application.components.find((component) =>
@@ -409,7 +416,7 @@ export function buildApplicationRows(params: {
           (runtime) => registryServiceForRuntime(registry, runtime),
         ),
         status,
-        statusLabel: stateLabel(application.status),
+        statusLabel: restarting ? undefined : stateLabel(application.status),
         // The Stack-it strip carries its own hint, and an error strip must
         // not wear an address note.
         statusMessage:

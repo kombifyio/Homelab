@@ -94,7 +94,8 @@ func automaticApplicationJob(plan appupdateauthority.Reservation, stack *orchest
 		Operation: jobs.StackKitLifecycleApplicationUpdate, TenantID: plan.TenantID, OwnerID: plan.OwnerID, StackID: plan.StackID, StackName: stack.name,
 		StackKitInstanceID: plan.InstanceID, AgentID: plan.AgentID, ManagedRuntimeServerID: plan.ServerID, NodeID: plan.NodeID, NodeRef: plan.NodeRef,
 		ServiceID: plan.ServiceID, ServiceKey: plan.ServiceKey, WorkloadRef: plan.WorkloadRef, UseCase: plan.UseCase,
-		ApplicationVersion: plan.Version, ApplicationDigest: plan.IndexDigest, AutomaticPolicyAuthorized: true, AutomaticPolicyClaimID: plan.ID,
+		ApplicationVersion: plan.Version, ApplicationDigest: plan.IndexDigest, AcceptUntested: true,
+		AutomaticPolicyAuthorized: true, AutomaticPolicyClaimID: plan.ID,
 		AutomaticExecuteBefore: plan.ExecuteBefore.UTC().Format(time.RFC3339), ExpectedOldPlatformManifestDigest: plan.OldManifest,
 		DurableJobID: plan.ID, ServiceActionDigest: plan.RequestDigest,
 	}, stackKitRolloutBinding(stack), stackKitCatalogRef(stack))

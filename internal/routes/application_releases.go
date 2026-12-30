@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 // Application updates of StackKits-managed applications (owner decision
@@ -24,10 +25,14 @@ import (
 //     recommendation with its reason: a checked version, else the newest one
 //     that has settled, else the newest one to wait for
 //     (appreleases.Evaluation.BestOffer). A version kombify has not checked
-//     needs the owner's acknowledgement, and only checked versions apply
-//     automatically.
+//     needs the owner's acknowledgement when a person starts it. With
+//     automatic Homelab installs the newest stable version of the installed
+//     major line by itself, without a kombify check (applyUpdateState).
 //   - with_stackkits_releases: a newer version arrives with a StackKits
 //     release (`bundled`).
+//
+// A StackKits part that has no update of its own, such as a Core tool, is
+// `bundled` with every setting.
 //
 // A high advisory (CVSS >= 7) affecting the installed version with an
 // in-track fix is offered as `application_update` in every setting. A feed
@@ -50,7 +55,12 @@ type applicationReleaseFacts struct {
 	EvidenceReasonCode string     `json:"evidence_reason_code,omitempty"`
 	ObservedAt         *time.Time `json:"observed_at,omitempty"`
 	// UpdateSetting is the node's update setting the offer follows.
-	UpdateSetting   string `json:"update_setting,omitempty"`
+	UpdateSetting string `json:"update_setting,omitempty"`
+	// UpdateState is `updating` while the application is updated to
+	// UpdatingTo, and `automatic` when Homelab installs `latest` by itself.
+	// Otherwise the update waits for the person.
+	UpdateState     string `json:"update_state,omitempty"`
+	UpdatingTo      string `json:"updating_to,omitempty"`
 	LatestDigest    string `json:"latest_digest,omitempty"`
 	Tested          *bool  `json:"tested,omitempty"`
 	ReleaseNotesURL string `json:"release_notes_url,omitempty"`
@@ -185,6 +195,12 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 		// installed version as the latest one.
 		version.Latest, version.UpdateAvailable, version.UpdateMode = version.Current, false, updateModeUnavailable
 		version.ReasonCode = ""
+	case !addressable && installedByStackKits(service):
+		// StackKits installed it, for example as a Core tool, and brings its
+		// newer version along.
+		version.Latest, version.UpdateAvailable, version.UpdateMode, version.ReasonCode = offer.Version, true, updateModeBundled, ""
+		version.offerVersion(offer)
+		return
 	case !addressable:
 		version.Latest, version.UpdateAvailable, version.UpdateMode = offer.Version, false, updateModeUnavailable
 		version.ReasonCode = reasonApplicationUseCaseUnresolved
@@ -198,11 +214,18 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	default:
 		version.Latest, version.UpdateAvailable, version.UpdateMode, version.ReasonCode = offer.Version, true, updateModeApplicationUpdate, ""
 	}
+	version.automaticOffer, version.automaticModule = evaluation.Automatic, evaluation.Module
 	if offer != nil {
-		tested := offer.Tested
-		facts.LatestDigest, facts.Tested, facts.ReleaseNotesURL = offer.Digest, &tested, offer.ReleaseNotesURL
-		facts.Recommendation = offer.Recommendation
+		version.offerVersion(offer)
 	}
+}
+
+func installedByStackKits(service controlplane.ServiceRuntime) bool {
+	switch serviceregistry.CanonicalSource(service.Source) {
+	case serviceregistry.SourceStackKitsInventory, serviceregistry.SourceStackKitOutputs:
+		return !adoptedApplication(&service)
+	}
+	return false
 }
 
 // nodeUpdateSetting reads the update setting of the service's node for

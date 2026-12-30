@@ -25,7 +25,7 @@ type CandidatePage struct {
 const candidatePageSize = 16
 
 // Candidates reads one tenant in service primary key order. Limit the page
-// before checking windows. The cursor advances over closed windows too.
+// before checking the owner's hours. The cursor advances over closed ones too.
 func (store PostgresStore) Candidates(ctx context.Context, tenant, afterServiceID string) (CandidatePage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -36,7 +36,7 @@ func (store PostgresStore) Candidates(ctx context.Context, tenant, afterServiceI
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `
   SELECT w.owner_subject_id,s.stack_id,s.id,v.id,
-   w.resources_json->'stackkits_update_behavior'->'application_window',statement_timestamp()
+   w.resources_json->'stackkits_update_behavior',statement_timestamp()
   `+automaticInstallations+`
    AND v.id > $2 ORDER BY v.id LIMIT $3`, tenant, afterServiceID, candidatePageSize+1)
 	if err != nil {
@@ -58,11 +58,11 @@ func (store PostgresStore) Candidates(ctx context.Context, tenant, afterServiceI
 			return CandidatePage{}, err
 		}
 		last = c.ServiceID
-		var window controlplane.UpdateWindow
-		if c.OwnerID == "" || json.Unmarshal(raw, &window) != nil {
+		var policy controlplane.WorkerStackKitsUpdateBehavior
+		if c.OwnerID == "" || json.Unmarshal(raw, &policy) != nil {
 			continue
 		}
-		if _, _, active := window.Active(now); active {
+		if _, open := policy.ApplicationsOpen(now); open {
 			page.Candidates = append(page.Candidates, c)
 		}
 	}

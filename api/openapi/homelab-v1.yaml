@@ -7928,15 +7928,15 @@ paths:
       description: >-
         For the owner of the worker. `behavior` is the server's one update
         setting for its StackKits release and the applications it manages
-        (D-2026-11-12-06): `ask` (default; checked application versions are
-        offered with one click), `automatic` (StackKits releases start without
-        a click; checked application versions apply in the maintenance window
-        once that action exists) or `with_stackkits_releases` (applications
-        change only with a StackKits release). Security fixes are offered in
-        every setting. The per-application facts are on the service `version`.
-        A configured application window applies to checked individual
-        application updates. Automatic application execution remains inactive
-        until node qualification is complete.
+        (D-2026-11-12-06): `ask` (default; new application versions are
+        offered with one click), `automatic` (StackKits releases and the newest
+        stable version of each application on its installed major line start
+        without a click, as soon as they are known) or
+        `with_stackkits_releases` (applications change only with a StackKits
+        release). Security fixes are offered in every setting. The
+        per-application facts are on the service `version`. An
+        `application_window` limits automatic application updates to those
+        hours; without one they run at any time.
       parameters:
         - $ref: "#/components/parameters/resourceId"
       responses:
@@ -7968,8 +7968,9 @@ paths:
         Stores the server's update setting (`ask`, `automatic` or
         `with_stackkits_releases`) for the owner of the worker and records the
         change with its actor in the audit log. A non-null `application_window`
-        is accepted only with `automatic`. The request replaces the setting;
-        omitting the window or providing null clears it. StackKits releases
+        is accepted only with `automatic` and limits application updates to
+        those hours. The request replaces the setting; omitting the window or
+        providing null clears it, and updates then run at any time. StackKits releases
         keep their existing behavior. Reversible.
       parameters:
         - $ref: "#/components/parameters/resourceId"
@@ -20200,7 +20201,8 @@ components:
       additionalProperties: false
       required: [days, start, end, time_zone]
       description: >-
-        Weekly local-time window for checked individual application updates.
+        Weekly local-time window that limits automatic application updates.
+        Without one they run at any time.
         Times are inclusive at the start and exclusive at the end. An overnight
         interval belongs to its start day. Intervals with missing or ambiguous
         endpoints, or containing a clock change, are skipped.
@@ -23140,6 +23142,14 @@ components:
               type: string
               enum: [ask, automatic, with_stackkits_releases]
               description: The node's update setting the offer follows.
+            update_state:
+              type: string
+              enum: [updating, automatic]
+              description: >-
+                `updating`: the application is being updated to `updating_to`
+                now. `automatic`: Homelab installs `latest` by itself and nobody
+                has to act. Absent: the update waits for the person.
+            updating_to: { type: string }
             latest_digest: { type: string }
             tested: { type: boolean }
             release_notes_url: { type: string, format: uri }
@@ -24274,6 +24284,7 @@ components:
             checkpoint: { $ref: "#/components/schemas/OwnApplicationCheckpoint" }
             replaces_checkpoint: { $ref: "#/components/schemas/OwnApplicationCheckpoint" }
             snapshot_id: { type: string }
+            kept_volumes: { type: array, items: { type: string }, description: Data volumes a removal leaves on the server and in its backup. }
     AdoptionDraft:
       type: object
       required: [schema, digest, state, inventory_revision, readable, adoptable, consents, values, decisions]

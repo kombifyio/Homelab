@@ -9,7 +9,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
 
-// AutomaticUpdatePass counts attempts in active windows. PendingWake is
+// AutomaticUpdatePass counts attempts that may start now. PendingWake is
 // the subset of committed jobs left for durable recovery. An empty cursor
 // after a complete page means the next pass starts a new sweep.
 type AutomaticUpdatePass struct {

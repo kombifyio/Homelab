@@ -55,6 +55,14 @@
   --kf-msg: var(--destructive);
   font-weight: 600;
 }
+/* The line says who acts, so it wraps instead of losing its end. */
+.kf-msg-update > .truncate {
+  overflow: visible;
+  white-space: normal;
+}
+.kf-update-security .kf-uc-badge.kf-uc-badge-update {
+  --kf-accent: var(--destructive);
+}
 
 /*
  * Names, addresses and e-mail addresses are Latin text on an Arabic page. A

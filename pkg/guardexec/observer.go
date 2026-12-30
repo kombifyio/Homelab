@@ -207,9 +207,18 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 			repair = found
 		}
 	}
+	updates, waits := false, false
+	if absent || program != programPresent {
+		var unread error
+		if updates, unread = stackKitUpdateRuns(); unread != nil {
+			// No update may be there at all, so this wait can last.
+			slog.Warn("backup_setup_waits", "reason", "cannot tell whether an update runs", "error", unread.Error())
+			waits = true
+		}
+	}
 	if program == programWaits {
 		slog.Warn("backup_program_gone_not_repaired")
-		status.BackupSetupFailed = repair != (backupRepair{})
+		status.BackupSetupFailed = waits || repair != (backupRepair{})
 		status.BackupRunFailed = runFailed
 		return status, false, nil
 	}
@@ -225,7 +234,15 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 		status.BackupRunFailed = runFailed
 		return status, scheduled && !status.BackupSetupFailed, nil
 	}
-	if (o.mayChange == nil || o.mayChange()) && !stackKitUpdateRuns() && o.stackKit.BackupEnsureSupported(ctx) && o.backupSetupDue(repair) {
+	due := false
+	if (o.mayChange == nil || o.mayChange()) && !updates && o.stackKit.BackupEnsureSupported(ctx) {
+		var unkept error
+		if due, unkept = o.backupSetupDue(repair); unkept != nil {
+			slog.Warn("backup_setup_waits", "reason", "the repair cannot be recorded", "error", unkept.Error())
+			waits = true
+		}
+	}
+	if due {
 		if program == programLost {
 			slog.Info("backup_program_gone_repairing")
 		}
@@ -236,17 +253,17 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 				// The setup itself worked; the next look judges the rest.
 				o.mu.Lock()
 				defer o.mu.Unlock()
-				o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Binary: o.setup.Binary, Repair: o.setup.Repair})
+				_ = o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Binary: o.setup.Binary, Repair: o.setup.Repair})
 				return status, false, err
 			}
 			failed = missing(status) || repair != (backupRepair{}) && !o.backupProgramRestored(ctx, workspace, signed.Program)
 		}
-		if failed && program == programLost && stackKitUpdateRuns() {
+		if began, _ := stackKitUpdateRuns(); failed && program == programLost && began {
 			// An update that began meanwhile held the home. This try does
 			// not hold the next one back.
 			o.mu.Lock()
 			defer o.mu.Unlock()
-			o.keepBackupSetup(backupSetup{Failed: true, Repair: repair})
+			_ = o.keepBackupSetup(backupSetup{Failed: true, Repair: repair})
 			slog.Info("backup_program_repair_waits_for_update")
 			status.BackupSetupFailed = true
 			return status, false, nil
@@ -261,7 +278,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	// One failure can be another command that holds the home, a rollout for example.
-	status.BackupSetupFailed = o.setup.Failed && (o.setup.Wait > backupSetupRetry || o.setup.Repair != (backupRepair{}))
+	status.BackupSetupFailed = waits || o.setup.Failed && (o.setup.Wait > backupSetupRetry || o.setup.Repair != (backupRepair{}))
 	status.BackupRunFailed = runFailed
 	return status, scheduled, nil
 }
@@ -287,24 +304,26 @@ func (o *Observer) keptBackupRepair() backupRepair {
 }
 
 // keepBackupSetup stores a changed setup for the next process.
-func (o *Observer) keepBackupSetup(setup backupSetup) {
+func (o *Observer) keepBackupSetup(setup backupSetup) error {
 	if o.setup == setup {
-		return
+		return nil
 	}
 	o.setup = setup
 	if o.setupFile == "" {
-		return
+		return errors.New("this Guard has no place for the record")
 	}
-	if err := writeJSONAtomic(o.setupFile, setup, 0o600); err != nil {
+	err := writeJSONAtomic(o.setupFile, setup, 0o600)
+	if err != nil {
 		slog.Warn("backup_setup_not_kept", "error", err.Error())
 	}
+	return err
 }
 
 // backupSetupDue bounds how often a setup that does not help is tried again with
 // the same CLI. A last try in the future comes from a wrong clock and holds
 // nothing up. It keeps the repair before the setup begins, so that the next look
-// can finish one that was cut off.
-func (o *Observer) backupSetupDue(repair backupRepair) bool {
+// can finish one that was cut off, and starts no repair it could not keep.
+func (o *Observer) backupSetupDue(repair backupRepair) (bool, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	binary, wait := o.stackKit.PinnedBinarySHA256(), o.setup.Wait
@@ -312,12 +331,17 @@ func (o *Observer) backupSetupDue(repair backupRepair) bool {
 		wait = 0
 	}
 	if since := time.Since(o.setup.At); since >= 0 && since < wait {
-		return false
+		return false, nil
 	}
-	o.keepBackupSetup(backupSetup{
+	before := o.setup
+	err := o.keepBackupSetup(backupSetup{
 		At: time.Now(), Wait: min(max(2*wait, backupSetupRetry), backupSetupMaxRetry), Failed: o.setup.Failed || repair != (backupRepair{}), Binary: binary, Repair: repair,
 	})
-	return true
+	if err != nil && repair != (backupRepair{}) {
+		o.setup = before
+		return false, err
+	}
+	return true, nil
 }
 
 // recordBackupSetup keeps the result of a setup until the next one, and returns
@@ -326,9 +350,9 @@ func (o *Observer) recordBackupSetup(failed bool) time.Duration {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if failed {
-		o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Failed: true, Binary: o.setup.Binary, Repair: o.setup.Repair})
+		_ = o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Failed: true, Binary: o.setup.Binary, Repair: o.setup.Repair})
 	} else {
-		o.keepBackupSetup(backupSetup{})
+		_ = o.keepBackupSetup(backupSetup{})
 	}
 	return o.setup.Wait
 }

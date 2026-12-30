@@ -11,6 +11,7 @@ import (
 
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/appcatalog"
+	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -64,6 +65,17 @@ type serviceVersion struct {
 	// (update_mode stackkit_upgrade); see installedApplication.
 	applicationCurrent string
 	applicationSource  string
+	// automaticOffer is the version the setting "Automatic" would install, of
+	// the catalog module automaticModule; see applyUpdateState.
+	automaticOffer  *appreleases.Offer
+	automaticModule string
+}
+
+// offerVersion makes one version the offered one.
+func (v *serviceVersion) offerVersion(offer *appreleases.Offer) {
+	tested := offer.Tested
+	v.Latest, v.LatestDigest, v.Tested = offer.Version, offer.Digest, &tested
+	v.ReleaseNotesURL, v.Recommendation = offer.ReleaseNotesURL, offer.Recommendation
 }
 
 // installedApplication is the service's own measured version and its source.
@@ -118,6 +130,7 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		homeRunsUpdates := server != nil && homeRunsApplicationUpdates(ctx, service.TenantID, server.WorkerID, fresh)
 		applyApplicationReleases(ctx, version, service, server, image, label, homeRunsUpdates)
 		applyDatabaseFact(version, databaseFactFor(ctx, image, label, true, fresh), homeRunsUpdates)
+		h.applyUpdateState(ctx, version, service, server)
 		return version
 	}
 	if appcatalog.ParseImage(image).Repo == "" && label == "" {

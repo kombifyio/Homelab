@@ -1,4 +1,7 @@
-import type { ServiceUpdate } from "@kombiverselabs/ui/service";
+import type {
+  ServiceStatusKind,
+  ServiceUpdate,
+} from "@kombiverselabs/ui/service";
 import type {
   ApplicationRecommendation,
   ServiceVersionInfo,
@@ -12,33 +15,73 @@ export function serviceCardVersion(
   return version?.current?.trim() || undefined;
 }
 
+/** The version an application is being updated to right now. */
+export function updatingTo(
+  version?: ServiceVersionInfo | null,
+): string | undefined {
+  return version?.update_state === "updating"
+    ? version.updating_to?.trim() || version.latest?.trim() || undefined
+    : undefined;
+}
+
+/** An app restarts while it is updated; that is no fault of it. */
+export function faultFromUpdate(
+  status: ServiceStatusKind,
+  version?: ServiceVersionInfo | null,
+): boolean {
+  return status === "error" && Boolean(updatingTo(version));
+}
+
+/** An update nobody has to start: it runs, or Homelab installs it by itself. */
+export function updatesItself(version?: ServiceVersionInfo | null): boolean {
+  return Boolean(updatingTo(version)) || version?.update_state === "automatic";
+}
+
 /**
- * The update strip. It exists only for a measured update: the backend said one
- * is available AND a latest version is known. An unknown latest never produces
- * an invented target.
+ * The update strip, with `message` as its whole line. It exists only for a
+ * running update or a measured one: the backend said one is available AND a
+ * latest version is known. An unknown latest never produces an invented target.
  */
 export function serviceCardUpdate(
   version?: ServiceVersionInfo | null,
 ): ServiceUpdate | undefined {
-  if (!version?.update_available) return undefined;
-  const to = version.latest?.trim();
-  if (!to) return undefined;
+  const from = version?.current?.trim() || tr("ui.serviceCards.versionUnknown");
+  const running = updatingTo(version);
+  if (running) {
+    return {
+      from,
+      to: running,
+      message: tr("ui.serviceCards.update.updating", { to: running }),
+    };
+  }
+  const to = version?.latest?.trim();
+  if (!version?.update_available || !to) return undefined;
+  const note = serviceCardUpdateNote(version);
   return {
-    from: version.current?.trim() || tr("ui.serviceCards.versionUnknown"),
+    from,
     to,
-    message: serviceCardUpdateNote(version),
+    message: note
+      ? tr("ui.serviceCards.update.strip", { to, note })
+      : tr("ui.serviceCards.update.stripPlain", { from, to }),
   };
 }
 
 /**
  * The short qualifier of an update on the card strip, so "1.119.1 available ·
- * recommended" fits a phone card: a security fix first, then a version arriving
- * with a StackKits release, then kombify's recommendation.
+ * recommended" fits a phone card: a security fix first, then that Homelab
+ * installs it by itself, then a version arriving with a StackKits release, then
+ * kombify's recommendation.
  */
 function serviceCardUpdateNote(
   version: ServiceVersionInfo,
 ): string | undefined {
-  if (version.security_fix) return tr("ui.serviceCards.update.short.security");
+  const automatic = version.update_state === "automatic";
+  if (version.security_fix) {
+    return automatic
+      ? tr("ui.serviceCards.update.short.securityAutomatic")
+      : tr("ui.serviceCards.update.short.security");
+  }
+  if (automatic) return tr("ui.serviceCards.update.short.automatic");
   if (version.update_mode === "bundled") {
     return tr("ui.serviceCards.update.short.bundled");
   }
@@ -161,13 +204,16 @@ export function recommendationText(
 }
 
 /**
- * The full explanation of an application update for the detail page: a
- * security fix with its highest severity, kombify's recommendation with its
- * reason, or that it arrives with a StackKits release.
+ * The full explanation of an application update for the detail page: that it
+ * runs, or a security fix with its highest severity, and that Homelab installs
+ * it by itself, kombify's recommendation with its reason, or that it arrives
+ * with a StackKits release.
  */
 export function serviceCardUpdateDetail(
   version: ServiceVersionInfo,
 ): string | undefined {
+  const running = updatingTo(version);
+  if (running) return tr("ui.serviceCards.update.updating", { to: running });
   const parts: string[] = [];
   if (version.security_fix) {
     const severity = highestAdvisorySeverity(version.advisories);
@@ -179,7 +225,9 @@ export function serviceCardUpdateDetail(
         : tr("ui.serviceCards.update.securityFix"),
     );
   }
-  if (version.update_mode === "bundled") {
+  if (version.update_state === "automatic") {
+    parts.push(tr("ui.serviceCards.update.short.automatic"));
+  } else if (version.update_mode === "bundled") {
     parts.push(tr("ui.serviceCards.update.withStackKitsRelease"));
   } else if (
     version.update_mode === "application_update" ||

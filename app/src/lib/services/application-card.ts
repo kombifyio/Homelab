@@ -18,7 +18,11 @@ import {
   type ServiceApplication,
   type ServiceVersionInfo,
 } from "../api/services";
-import { serviceCardPlacement, serviceIsLocked } from "../service-card-adapter";
+import {
+  serviceCardPlacement,
+  serviceIsLocked,
+  updatingTo,
+} from "../service-card-adapter";
 
 /** Actions that run on every component that grants them, behind one approval. */
 export const FANOUT_ACTIONS = ["start", "stop", "restart"] as const;
@@ -32,18 +36,28 @@ const OWN_APPLICATION_CARD_ACTIONS = ["start", "stop", "restart", "update", "log
 
 /** Whether a component can run an action now (generic or own-application). */
 export function componentGrants(
-  component: Pick<CanonicalService, "allowed_actions" | "own_application">,
+  component: Pick<
+    CanonicalService,
+    "allowed_actions" | "own_application" | "version"
+  >,
   action: string,
 ): boolean {
+  if (action === "update" && updatingTo(component.version)) return false;
   if (component.own_application && OWN_APPLICATION_CARD_ACTIONS.includes(action)) {
     return (component.own_application.actions as string[]).includes(action);
   }
   return component.allowed_actions.includes(action);
 }
 
-/** Every action a component grants now, own-application ones included. */
+/**
+ * Every action a component grants now, own-application ones included. A
+ * running update cannot be started again.
+ */
 export function grantedActions(
-  component: Pick<CanonicalService, "allowed_actions" | "own_application">,
+  component: Pick<
+    CanonicalService,
+    "allowed_actions" | "own_application" | "version"
+  >,
 ): string[] {
   const own = component.own_application
     ? (component.own_application.actions as string[]).filter((action) => OWN_APPLICATION_CARD_ACTIONS.includes(action))
@@ -51,7 +65,9 @@ export function grantedActions(
   const generic = component.own_application
     ? component.allowed_actions.filter((action) => !OWN_APPLICATION_CARD_ACTIONS.includes(action))
     : component.allowed_actions;
-  return [...new Set([...generic, ...own])];
+  return [...new Set([...generic, ...own])].filter(
+    (action) => action !== "update" || !updatingTo(component.version),
+  );
 }
 
 export function componentsGranting(

@@ -42,6 +42,9 @@ export {
   serviceCardVersion,
   serviceCardUpdate,
   serviceCardUpdateClass,
+  faultFromUpdate,
+  updatesItself,
+  updatingTo,
   latestVersionUnknownText,
   homeUpdateFirstText,
   updatePathText,
@@ -54,7 +57,7 @@ export {
 
 /**
  * Localized overrides of the shared card labels: statuses, actions,
- * placement stations and the update strip ("{to} available · {note}").
+ * placement stations and the update strip.
  */
 export function serviceCardLabels(): Partial<ServiceLabels> {
   const statuses = [
@@ -100,10 +103,9 @@ export function serviceCardLabels(): Partial<ServiceLabels> {
     },
     serviceError: tr("ui.serviceCardAdapter.serviceReportedAnError"),
     serviceDegraded: tr("ui.serviceCards.status.degraded"),
+    // serviceCardUpdate words the whole line, a running update included.
     updateAvailable: (from: string, to: string, message?: string) =>
-      message
-        ? tr("ui.serviceCards.update.strip", { to, note: message })
-        : tr("ui.serviceCards.update.stripPlain", { from, to }),
+      message ?? tr("ui.serviceCards.update.stripPlain", { from, to }),
     updateTo: (to) => tr("ui.serviceCards.updateTo", { version: to }),
     viewDetailsFor: (name) => tr("ui.serviceCards.viewDetailsFor", { name }),
     placementOf: (place) => tr("ui.serviceCards.placementOf", { place }),

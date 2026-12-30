@@ -19,7 +19,11 @@ import {
 } from "@lucide/svelte";
 import type { CanonicalService } from "../../api/services";
 import { tr } from "../../i18n.svelte";
-import { serviceIsLocked, serviceLockReason } from "../../service-card-adapter";
+import {
+  serviceIsLocked,
+  serviceLockReason,
+  updatingTo,
+} from "../../service-card-adapter";
 import {
   applicationEntryUrl,
   applicationOpenUrl,
@@ -164,21 +168,26 @@ export function applicationActions(input: {
   power("stop", Square, channelReason ?? (!isRunning && !locked && stacked ? tr("ui.appSheet.reason.alreadyStopped") : unavailable), false);
 
   const updateGranted = fanoutGranted("update");
+  const updating = members
+    .map((member) => updatingTo(member.version))
+    .find(Boolean);
   push({
     id: "update",
     label: tr("ui.nodeRow.update"),
     icon: CircleArrowUp,
     ...governed(
       "update",
-      updateGranted,
-      hasStackUpdate && channelReason
-        ? channelReason
-        : hasUpdateFact || locked
-          ? unavailable
-          : tr("ui.appSheet.reason.noUpdate"),
+      updateGranted && !updating,
+      updating
+        ? tr("ui.serviceCards.update.updating", { to: updating })
+        : hasStackUpdate && channelReason
+          ? channelReason
+          : hasUpdateFact || locked
+            ? unavailable
+            : tr("ui.appSheet.reason.noUpdate"),
     ),
     managed: stacked,
-    onSelect: updateGranted ? run("update") : undefined,
+    onSelect: updateGranted && !updating ? run("update") : undefined,
   });
 
   // Terminal: the host knows the server's access; without it a link to the

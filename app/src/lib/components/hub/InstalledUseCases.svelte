@@ -4,7 +4,8 @@
    * (configure, remove) in the row's action menu. Services shows them as its
    * "Installed use cases" view (`/services?tab=use-cases`); the configure and
    * remove flows link back there. A deployment whose configuration cannot be
-   * read is left out; the others stay listed.
+   * read is left out; the others stay listed. A newer version of the apps behind
+   * a use case shows on its card as it does on the apps' own cards.
    */
   import { onMount } from "svelte";
   import { EntityActionMenu } from "@kombiverselabs/ui/entity";
@@ -14,13 +15,26 @@
   } from "@kombiverselabs/ui/usecase";
   import { EmptyState } from "@kombiverselabs/ui/states";
   import { Button as LinkButton } from "@kombiverselabs/ui/primitives";
-  import { Plus, SlidersHorizontal, Trash2 } from "@lucide/svelte";
+  import {
+    CircleArrowUp,
+    Plus,
+    SlidersHorizontal,
+    Trash2,
+  } from "@lucide/svelte";
   import { theme } from "#lib/stores/theme.js";
   import { listKitDeployments } from "#lib/api/stacks.js";
   import {
     getUseCaseConfiguration,
     type InstalledUseCaseConfiguration,
   } from "#lib/api/useCaseConfiguration.js";
+  import {
+    listServiceApplications,
+    type ServiceApplication,
+  } from "#lib/api/services.js";
+  import {
+    useCaseUpdate,
+    type UseCaseUpdate,
+  } from "#lib/services/use-case-updates.js";
   import {
     configureUseCasesHref,
     placeUseCasesHref,
@@ -38,6 +52,7 @@
   };
 
   let useCases = $state<InstalledUseCase[]>([]);
+  let applications = $state<ServiceApplication[]>([]);
   let stackCount = $state(0);
   let status = $state<"loading" | "ready" | "error">("loading");
   let retrying = $state(false);
@@ -49,6 +64,12 @@
     controller?.abort();
     const current = new AbortController();
     controller = current;
+    // The cards do not wait for the versions, and show without them too.
+    void listServiceApplications()
+      .then((items) => {
+        if (!current.signal.aborted) applications = items;
+      })
+      .catch(() => {});
     try {
       const stacks = await listKitDeployments();
       const results = await Promise.allSettled(
@@ -94,12 +115,33 @@
       : undefined;
   }
 
-  function useCaseActions(entry: InstalledUseCase) {
+  function updateOf(entry: InstalledUseCase): UseCaseUpdate | undefined {
+    return useCaseUpdate(
+      entry.useCase,
+      useCases
+        .filter((other) => other.stackId === entry.stackId)
+        .map((other) => other.useCase),
+      applications.filter((app) => app.kit_deployment_id === entry.stackId),
+    );
+  }
+
+  function useCaseActions(entry: InstalledUseCase, update?: UseCaseUpdate) {
     const configure = configureHref(entry);
     const removable = entry.useCase.workloads.some(
       (member) => member.removal_eligible,
     );
     return [
+      ...(update?.href
+        ? [
+            {
+              id: "update",
+              label: tr("ui.nodeRow.update"),
+              icon: CircleArrowUp,
+              href: update.href,
+              state: "ready" as const,
+            },
+          ]
+        : []),
       {
         id: "configure",
         label: tr("ui.apps.useCaseConfigure"),
@@ -177,7 +219,12 @@
           entry.useCase.id,
           $resolvedAppearance === "dark",
         )}
+        {@const update = updateOf(entry)}
         <UseCaseCardCompact
+          class={update?.security ? "kf-update-security" : undefined}
+          status={update ? "update" : undefined}
+          statusLabel={update?.label}
+          variantLabel={update?.apps}
           data-testid="installed-use-case-row"
           data-stack-id={entry.stackId}
           data-use-case-id={entry.useCase.id}
@@ -196,7 +243,7 @@
         >
           {#snippet controls()}
             <EntityActionMenu
-              actions={useCaseActions(entry)}
+              actions={useCaseActions(entry, update)}
               label={tr("ui.nodeRow.moreActions", { app: entry.useCase.name })}
             />
           {/snippet}

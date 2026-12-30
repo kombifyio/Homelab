@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "9005a7de4e33796f5f5bafbae166d296a211a0f9ece5176c82dcd102a87de5b3"
+    "sha256": "fb8f9dcb1d62231398300c526c6065f82d0eea2213092c4c611df79aa1889917"
   },
   "envelope": "data",
   "cli": {
@@ -22056,6 +22056,17 @@
                               "with_stackkits_releases"
                             ],
                             "type": "string"
+                          },
+                          "update_state": {
+                            "description": "`updating`: the application is being updated to `updating_to` now. `automatic`: Homelab installs `latest` by itself and nobody has to act. Absent: the update waits for the person.",
+                            "enum": [
+                              "updating",
+                              "automatic"
+                            ],
+                            "type": "string"
+                          },
+                          "updating_to": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -23274,6 +23285,17 @@
                             "with_stackkits_releases"
                           ],
                           "type": "string"
+                        },
+                        "update_state": {
+                          "description": "`updating`: the application is being updated to `updating_to` now. `automatic`: Homelab installs `latest` by itself and nobody has to act. Absent: the update waits for the person.",
+                          "enum": [
+                            "updating",
+                            "automatic"
+                          ],
+                          "type": "string"
+                        },
+                        "updating_to": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -24478,6 +24500,17 @@
                             "automatic",
                             "with_stackkits_releases"
                           ],
+                          "type": "string"
+                        },
+                        "update_state": {
+                          "description": "`updating`: the application is being updated to `updating_to` now. `automatic`: Homelab installs `latest` by itself and nobody has to act. Absent: the update waits for the person.",
+                          "enum": [
+                            "updating",
+                            "automatic"
+                          ],
+                          "type": "string"
+                        },
+                        "updating_to": {
                           "type": "string"
                         }
                       },
@@ -41551,6 +41584,17 @@
                       "with_stackkits_releases"
                     ],
                     "type": "string"
+                  },
+                  "update_state": {
+                    "description": "`updating`: the application is being updated to `updating_to` now. `automatic`: Homelab installs `latest` by itself and nobody has to act. Absent: the update waits for the person.",
+                    "enum": [
+                      "updating",
+                      "automatic"
+                    ],
+                    "type": "string"
+                  },
+                  "updating_to": {
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -43245,6 +43289,17 @@
                     "automatic",
                     "with_stackkits_releases"
                   ],
+                  "type": "string"
+                },
+                "update_state": {
+                  "description": "`updating`: the application is being updated to `updating_to` now. `automatic`: Homelab installs `latest` by itself and nobody has to act. Absent: the update waits for the person.",
+                  "enum": [
+                    "updating",
+                    "automatic"
+                  ],
+                  "type": "string"
+                },
+                "updating_to": {
                   "type": "string"
                 }
               },
@@ -48367,6 +48422,13 @@
                     }
                   },
                   "type": "object"
+                },
+                "kept_volumes": {
+                  "description": "Data volumes a removal leaves on the server and in its backup.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "logs": {
                   "type": "string"
@@ -67950,7 +68012,7 @@
       "method": "GET",
       "path": "/api/v1/workers/{id}/stackkits-update",
       "summary": "Read a server's update setting and pending StackKits release",
-      "description": "For the owner of the worker. `behavior` is the server's one update setting for its StackKits release and the applications it manages (D-2026-11-12-06): `ask` (default; checked application versions are offered with one click), `automatic` (StackKits releases start without a click; checked application versions apply in the maintenance window once that action exists) or `with_stackkits_releases` (applications change only with a StackKits release). Security fixes are offered in every setting. The per-application facts are on the service `version`. A configured application window applies to checked individual application updates. Automatic application execution remains inactive until node qualification is complete.",
+      "description": "For the owner of the worker. `behavior` is the server's one update setting for its StackKits release and the applications it manages (D-2026-11-12-06): `ask` (default; new application versions are offered with one click), `automatic` (StackKits releases and the newest stable version of each application on its installed major line start without a click, as soon as they are known) or `with_stackkits_releases` (applications change only with a StackKits release). Security fixes are offered in every setting. The per-application facts are on the service `version`. An `application_window` limits automatic application updates to those hours; without one they run at any time.",
       "tags": [
         "Workers"
       ],
@@ -67973,7 +68035,7 @@
           "properties": {
             "application_window": {
               "additionalProperties": false,
-              "description": "Weekly local-time window for checked individual application updates. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
+              "description": "Weekly local-time window that limits automatic application updates. Without one they run at any time. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
               "properties": {
                 "days": {
                   "description": "Sorted, unique ISO weekdays, with Monday as 1 and Sunday as 7.",
@@ -68109,7 +68171,7 @@
       "method": "PUT",
       "path": "/api/v1/workers/{id}/stackkits-update/behavior",
       "summary": "Set a server's update setting",
-      "description": "Stores the server's update setting (`ask`, `automatic` or `with_stackkits_releases`) for the owner of the worker and records the change with its actor in the audit log. A non-null `application_window` is accepted only with `automatic`. The request replaces the setting; omitting the window or providing null clears it. StackKits releases keep their existing behavior. Reversible.",
+      "description": "Stores the server's update setting (`ask`, `automatic` or `with_stackkits_releases`) for the owner of the worker and records the change with its actor in the audit log. A non-null `application_window` is accepted only with `automatic` and limits application updates to those hours. The request replaces the setting; omitting the window or providing null clears it, and updates then run at any time. StackKits releases keep their existing behavior. Reversible.",
       "tags": [
         "Workers"
       ],
@@ -68133,7 +68195,7 @@
             "anyOf": [
               {
                 "additionalProperties": false,
-                "description": "Weekly local-time window for checked individual application updates. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
+                "description": "Weekly local-time window that limits automatic application updates. Without one they run at any time. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
                 "properties": {
                   "days": {
                     "description": "Sorted, unique ISO weekdays, with Monday as 1 and Sunday as 7.",
@@ -68203,7 +68265,7 @@
           "properties": {
             "application_window": {
               "additionalProperties": false,
-              "description": "Weekly local-time window for checked individual application updates. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
+              "description": "Weekly local-time window that limits automatic application updates. Without one they run at any time. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
               "properties": {
                 "days": {
                   "description": "Sorted, unique ISO weekdays, with Monday as 1 and Sunday as 7.",

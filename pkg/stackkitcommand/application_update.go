@@ -68,7 +68,7 @@ const ApplicationUpdateAutomaticOperation = "application-release.update.automati
 
 // AutomaticApplicationUpdateCapability requires both the policy command and
 // current signed installed-tree verification by the privileged executor.
-const AutomaticApplicationUpdateCapability = "stackkit.application-update.automatic.v2"
+const AutomaticApplicationUpdateCapability = "stackkit.application-update.automatic.v3"
 
 // RequireAutomaticApplicationUpdate checks the installed operation before a
 // policy claim is consumed, before advertisement and again before rendering.
@@ -86,10 +86,10 @@ func RequireAutomaticApplicationUpdate(catalog stackkitrelease.AdvancedOperation
 	}
 	// Allow the catalog to order flags, but require one exact invocation.
 	// An extra or duplicate flag could override the policy mode.
-	if len(entry.Argv) != 12 || !slices.Equal(entry.Argv[:3], []string{"use-cases", "upgrade", "{useCase}"}) {
+	if len(entry.Argv) != 13 || !slices.Equal(entry.Argv[:3], []string{"use-cases", "upgrade", "{useCase}"}) {
 		return fmt.Errorf("installed automatic application operation has an unexpected command shape")
 	}
-	for _, arg := range []string{"--automatic", "--apply", "--json"} {
+	for _, arg := range []string{"--automatic", "--accept-untested", "--apply", "--json"} {
 		if !slices.Contains(entry.Argv, arg) {
 			return fmt.Errorf("installed automatic application operation lacks %s", arg)
 		}
@@ -255,8 +255,8 @@ func validateApplicationUpdateCommand(command *agentpb.StackKitCommand) error {
 	if command.AutomaticPolicyAuthorized && command.ApplicationComponentRef != "" {
 		return fmt.Errorf("StackKit database move requires Owner approval, never automatic policy authorization")
 	}
-	if command.AutomaticPolicyAuthorized && (command.AcceptUntested || command.ApplicationReleaseStep != "") {
-		return fmt.Errorf("StackKit automatic application update requires a tested forward update")
+	if command.AutomaticPolicyAuthorized && (!command.AcceptUntested || command.ApplicationReleaseStep != "") {
+		return fmt.Errorf("StackKit automatic application update requires a forward update that accepts an unchecked release")
 	}
 	if !ValidApplicationReleaseStep(command.ApplicationReleaseStep) {
 		return fmt.Errorf("StackKit application release step must be empty, rollback or finalize")
@@ -342,7 +342,7 @@ func AutomaticApplicationUpdateDeadline(command *agentpb.StackKitCommand) (time.
 	}
 	scope := grant.ApplicationRelease
 	if scope == nil || scope.UseCaseRef != command.UseCase || scope.TargetRelease != command.ApplicationVersion ||
-		scope.TargetDigest != command.ApplicationDigest || scope.ReleaseKind != "tested" || scope.TestFault != nil ||
+		scope.TargetDigest != command.ApplicationDigest || scope.ReleaseKind != ApplicationUpdateReleaseKind(true) || scope.TestFault != nil ||
 		scope.ExpectedOldPlatformManifestDigest == "" || componentRef != "" {
 		return time.Time{}, fmt.Errorf("StackKit automatic application update does not match the capability scope")
 	}

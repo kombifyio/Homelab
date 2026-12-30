@@ -306,6 +306,9 @@ type OwnApplicationResult struct {
 	Checkpoint         *OwnApplicationCheckpoint `json:"checkpoint,omitempty"`
 	ReplacesCheckpoint *OwnApplicationCheckpoint `json:"replaces_checkpoint,omitempty"`
 	SnapshotID         string                    `json:"snapshot_id,omitempty"`
+	// KeptVolumes names the data volumes a removal leaves on the server and in
+	// its backup; only the removal and its review state them.
+	KeptVolumes []string `json:"kept_volumes,omitempty"`
 	// Creation is what a creation review or creation states about the new
 	// application; every other step leaves it out.
 	Creation *OwnApplicationCreation `json:"creation,omitempty"`
@@ -503,6 +506,9 @@ func ParseOwnApplicationResult(c *agentpb.StackKitCommand, r *agentpb.StackKitRe
 	out.IntegrationOptions = raw.Record.Bundle.Application.IntegrationOptions
 	if step == OwnApplicationReview {
 		out.ReviewedAction = c.OwnApplicationAction
+	}
+	if step == OwnApplicationRemove || out.ReviewedAction == OwnApplicationRemove {
+		out.KeptVolumes = raw.BackupVolumes
 	}
 	out.Checkpoint = raw.Record.Checkpoint.project()
 	if update {

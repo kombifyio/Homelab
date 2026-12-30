@@ -1,14 +1,14 @@
 {
   "schemaVersion": "stackkits-use-case-catalog/v1",
   "release": {
-    "tag": "v0.72.61",
-    "version": "0.72.61",
-    "sourceSha": "7ff649595efcae5dfa40e3171dace9ff12b7706f",
-    "publicSourceSha": "f98135277b1c6d085d934faceb34db5077ebff0e",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.72.61"
+    "tag": "v0.72.65",
+    "version": "0.72.65",
+    "sourceSha": "2596c28347ecb7b3db70b847c7a20d22f471d746",
+    "publicSourceSha": "1301b91fcfdae68676d72a08d9f336cb2a84bcc3",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.72.65"
   },
-  "generatedAt": "2026-12-30T16:41:47Z",
-  "generatorVersion": "0.72.61",
+  "generatedAt": "2026-12-30T20:54:51Z",
+  "generatorVersion": "0.72.65",
   "catalog": {
     "platformCatalog": {
       "apiVersion": "stackkits-platform-catalog/v1",
@@ -10727,5 +10727,5 @@
       }
     ]
   },
-  "contentDigest": "sha256:a49767684b3e449d78a2cbddcf80f0fca36211335f20b93c9fde3c568b549da0"
+  "contentDigest": "sha256:ca1d08a4d7831159d37eb38e1086e5b2e9b01f04a8ca3bb5b82ed50d7864a5ee"
 }

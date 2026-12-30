@@ -70,6 +70,17 @@ func digest(body []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// errUnreachable: the asset host did not answer. It says nothing about the
+// generation this reader already verified.
+var errUnreachable = errors.New("asset host unreachable")
+
+// current returns the verified generation when the pointer still names it.
+func (r *Reader) current(pointer string) (*Feed, map[string]int, *QualificationIndex, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.feed, r.index, r.qualification, r.verified && r.pointer == pointer
+}
+
 func (r *Reader) readSignedGeneration(ctx context.Context) (*Feed, map[string]int, *QualificationIndex, error) {
 	if r.watermarks == nil {
 		return nil, nil, nil, errors.New("watermark store unavailable")
@@ -77,6 +88,10 @@ func (r *Reader) readSignedGeneration(ctx context.Context) (*Feed, map[string]in
 	pointerBytes, err := r.fetchAsset(ctx, r.feedURL, maxReceiptBytes)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	pointerDigest := digest(pointerBytes)
+	if feed, index, qualification, ok := r.current(pointerDigest); ok {
+		return feed, index, qualification, nil
 	}
 	var pointer generationPointer
 	if json.Unmarshal(pointerBytes, &pointer) != nil || pointer.SchemaVersion != pointerSchemaVersion || pointer.Sequence <= 0 {
@@ -142,6 +157,9 @@ func (r *Reader) readSignedGeneration(ctx context.Context) (*Feed, map[string]in
 		return nil, nil, nil, err
 	}
 	qualification.verifiedDigest = indexDigest
+	r.mu.Lock()
+	r.pointer = pointerDigest
+	r.mu.Unlock()
 	return feed, index, &qualification, nil
 }
 
@@ -185,14 +203,20 @@ func (r *Reader) fetchAsset(ctx context.Context, address string, limit int64) ([
 	}
 	response, err := r.client.Do(request)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errUnreachable, err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= http.StatusInternalServerError || response.StatusCode == http.StatusTooManyRequests {
+		return nil, errUnreachable
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, errors.New("asset fetch failed")
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(body)) > limit {
+	if err != nil {
+		return nil, errors.Join(errUnreachable, err)
+	}
+	if int64(len(body)) > limit {
 		return nil, errors.New("asset exceeds size limit")
 	}
 	return body, nil

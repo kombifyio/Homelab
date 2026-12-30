@@ -72,7 +72,7 @@ var ReleaseCapabilities = []ReleaseCapability{
 		allowed: func(i installedRelease) bool { return i.dispatchable(OwnApplicationTrialOperation) }},
 	{Name: ReleaseObservationCapability, ExecutorName: "guardexec.application-release.observe.v1",
 		allowed: func(i installedRelease) bool { return RequireReleaseObservation(i.catalog) == nil }},
-	{Name: AutomaticApplicationUpdateCapability, ExecutorName: "guardexec.application-update.automatic.v2",
+	{Name: AutomaticApplicationUpdateCapability, ExecutorName: "guardexec.application-update.automatic.v3",
 		allowed: func(i installedRelease) bool {
 			return RequireAutomaticApplicationUpdate(i.catalog) == nil && i.admitted()
 		}},
