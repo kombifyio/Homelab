@@ -410,6 +410,8 @@ export interface OwnApplicationAnswer {
   checkpoint?: OwnApplicationCheckpoint;
   replaces_checkpoint?: OwnApplicationCheckpoint;
   snapshot_id?: string;
+  /** The data volumes a removal leaves on the server and in its backup. */
+  kept_volumes?: string[];
 }
 
 export interface OwnApplicationJob {

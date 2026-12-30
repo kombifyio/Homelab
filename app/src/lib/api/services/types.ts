@@ -247,6 +247,13 @@ export interface ServiceVersionInfo {
   evidence_reason_code?: string;
   observed_at?: string;
   update_setting?: "ask" | "automatic" | "with_stackkits_releases" | string;
+  /**
+   * `updating` while the application is updated to `updating_to`, `automatic`
+   * when Homelab installs `latest` by itself. Absent: the update waits for the
+   * person.
+   */
+  update_state?: "updating" | "automatic" | string;
+  updating_to?: string;
   latest_digest?: string;
   /** The offered version is checked (tested) by kombify. */
   tested?: boolean;

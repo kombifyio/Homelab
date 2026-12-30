@@ -71,8 +71,9 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 		if args, err = catalog.RenderRequiredArgv(operation, values); err == nil {
 			// The catalog requires the flag whenever the capability names an
 			// untested release; it is the Owner's acknowledgement. A database
-			// move has no tested kind and takes no such flag.
-			if command.AcceptUntested && command.ApplicationComponentRef == "" {
+			// move has no tested kind and takes no such flag. The automatic
+			// entry carries the flag itself.
+			if command.AcceptUntested && command.ApplicationComponentRef == "" && !command.AutomaticPolicyAuthorized {
 				args = append(args, "--accept-untested")
 			}
 			return args, files, nil

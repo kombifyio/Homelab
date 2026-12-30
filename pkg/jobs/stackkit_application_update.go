@@ -133,7 +133,7 @@ func applicationUpdateFailureResult(req StackKitLifecycleRequest, result, reason
 }
 
 // A pre-checkpoint refusal has no operation. After admission the node must
-// identify this signed grant, workload and tested release, even on rollback.
+// identify this signed grant, workload and exact release, even on rollback.
 // A contradictory or unrelated result cannot release the workload fence.
 func verifiedAutomaticUpdateOutcome(req StackKitLifecycleRequest, normalized map[string]interface{}, success bool, startedUnix, finishedUnix int64) (string, string) {
 	raw, _ := normalized["command_result"].(map[string]interface{})
@@ -157,7 +157,7 @@ func verifiedAutomaticUpdateOutcome(req StackKitLifecycleRequest, normalized map
 	}
 	grant, err := wire.DecodeCapability(req.applicationReleaseCapability)
 	if !validCommandOutcome || err != nil || doc["capability_id"] != grant.CapabilityID || doc["workload_ref"] != req.WorkloadRef ||
-		!stackkitcommand.ValidApplicationReleaseOperationID(op) || doc["target_tested"] != true ||
+		!stackkitcommand.ValidApplicationReleaseOperationID(op) ||
 		target["digest"] != req.ApplicationDigest || target["version"] != req.ApplicationVersion {
 		return ApplicationUpdateUnresolved, "node_outcome_unknown"
 	}
@@ -256,15 +256,15 @@ func validateApplicationUpdateRequest(req *StackKitLifecycleRequest) error {
 }
 
 // validateAutomaticApplicationUpdate holds an automatic update to the plain
-// forward update the policy qualified: no untested release, no forced test
-// failure, no database move, no rollback or finalize step, and a fully named
-// claim fence.
+// forward update the policy selected: named as a release kombify did not check,
+// no forced test failure, no database move, no rollback or finalize step, and a
+// fully named claim fence.
 func validateAutomaticApplicationUpdate(req StackKitLifecycleRequest) error {
 	if req.ApplicationComponentRef != "" {
 		return fmt.Errorf("a database move requires explicit Owner approval")
 	}
-	if req.AcceptUntested || req.ApplicationTestFault != "" || req.ApplicationReleaseStep != "" {
-		return fmt.Errorf("an automatic application_update is a tested forward update only")
+	if !req.AcceptUntested || req.ApplicationTestFault != "" || req.ApplicationReleaseStep != "" {
+		return fmt.Errorf("an automatic application_update is a plain forward update that accepts an unchecked release")
 	}
 	if req.AutomaticPolicyClaimID == "" || req.ManagedRuntimeServerID == "" || req.WorkloadRef == "" {
 		return fmt.Errorf("an automatic application_update names its policy claim, server and workload")
@@ -653,6 +653,5 @@ func matchesAutomaticUpdateClaim(req StackKitLifecycleRequest, claim appupdateau
 		req.AutomaticPolicyAuthorized && !req.OwnerApproved && validateAutomaticApplicationUpdate(req) == nil &&
 		claim.ID == req.AutomaticPolicyClaimID && claim.TenantID == req.TenantID && claim.ServerID == req.ManagedRuntimeServerID &&
 		claim.WorkloadRef == req.WorkloadRef && claim.ExpectedOldPlatformManifestDigest == req.ExpectedOldPlatformManifestDigest &&
-		claim.TargetIndexDigest == req.ApplicationDigest && automaticManifestDigestPattern.MatchString(claim.TargetPlatformManifestDigest) &&
-		claim.QualificationReceiptSHA256 != ""
+		claim.TargetIndexDigest == req.ApplicationDigest && automaticManifestDigestPattern.MatchString(claim.TargetPlatformManifestDigest)
 }

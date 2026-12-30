@@ -205,6 +205,8 @@ export function normalizeVersionInfo(
     evidence_reason_code: textField(record, "evidence_reason_code"),
     observed_at: textField(record, "observed_at"),
     update_setting: textField(record, "update_setting"),
+    update_state: textField(record, "update_state"),
+    updating_to: textField(record, "updating_to"),
     latest_digest: textField(record, "latest_digest"),
     tested: typeof record.tested === "boolean" ? record.tested : undefined,
     release_notes_url: httpsField(record, "release_notes_url"),

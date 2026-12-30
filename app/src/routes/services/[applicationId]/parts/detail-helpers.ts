@@ -25,6 +25,7 @@ import {
   type ServiceActionTracker,
 } from "#lib/services/service-action-tracker.svelte.js";
 import {
+  applicationIdentities,
   applicationRemoval,
   type InstalledUseCasesByStack,
 } from "#lib/services/use-case-owner.js";
@@ -121,14 +122,7 @@ export function resolveApplicationRemoval(
   if (applicationOwnership(application) === "observed") return undefined;
   return applicationRemoval({
     stackId: application.kit_deployment_id,
-    identities: [
-      application.application_key,
-      ...application.components.flatMap((component) => [
-        component.application_key,
-        component.service_key,
-        component.name,
-      ]),
-    ],
+    identities: applicationIdentities(application),
     installed: installedUseCases,
   });
 }

@@ -32,7 +32,7 @@ const verifiedRollback = `
     AND r->>'operation_id'<>'' AND r#>>'{prior,digest}' ~ '^sha256:[0-9a-f]{64}$'
     AND r#>>'{verified_runtime,observed_at}'<>''
     AND r @> jsonb_build_object('result','rolled_back','operation_state','finalized',
-      'target_tested',true,'workload_ref',c.workload_ref,
+      'workload_ref',c.workload_ref,
       'target',jsonb_build_object('version',j.payload_json->>'application_version','digest',c.target_index_digest),
       'verified_runtime',jsonb_build_object('apiVersion','stackkit.application-update-runtime/v1',
         'operation_id',r->>'operation_id','workload_ref',c.workload_ref,'health','healthy',

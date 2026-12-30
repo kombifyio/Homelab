@@ -52,7 +52,7 @@ func (v VerifiedReceipt) persist(ctx context.Context, tx *sql.Tx, tenant, curren
 		v.StackID == "" || v.AgentID == "" || v.ServiceID == "" || v.CapabilityID == "" ||
 		!digestPattern.MatchString(v.CapabilitySHA256) || v.Version == "" ||
 		v.Projection["workload_ref"] != c.WorkloadRef || target["version"] != v.Version || target["digest"] != c.TargetIndexDigest ||
-		op == "" || v.Projection["operation_state"] != state || v.Projection["target_tested"] != true ||
+		op == "" || v.Projection["operation_state"] != state ||
 		!digestPattern.MatchString(image) || runtime["image_digest"] != image ||
 		runtime["health"] != "healthy" || runtime["platform_manifest_digest"] != platform ||
 		runtime["workload_ref"] != c.WorkloadRef || runtime["operation_id"] != op {
@@ -64,7 +64,7 @@ func (v VerifiedReceipt) persist(ctx context.Context, tx *sql.Tx, tenant, curren
 	expected, err := json.Marshal(map[string]any{
 		"operation": "application_update", "tenant_id": tenant, "managed_runtime_server_id": c.ServerID,
 		"agent_id": v.AgentID, "service_id": v.ServiceID, "workload_ref": c.WorkloadRef,
-		"owner_approved": false, "automatic_policy_authorized": true, "automatic_policy_claim_id": c.ID,
+		"owner_approved": false, "accept_untested": true, "automatic_policy_authorized": true, "automatic_policy_claim_id": c.ID,
 		"durable_job_id": c.ID, "application_version": v.Version, "application_digest": c.TargetIndexDigest,
 		"expected_old_platform_manifest_digest": c.ExpectedOldPlatformManifestDigest,
 		"automatic_execute_before":              c.ExecuteBefore.UTC().Format(time.RFC3339),
@@ -92,9 +92,9 @@ func (v VerifiedReceipt) persist(ctx context.Context, tx *sql.Tx, tenant, curren
    AND jsonb_typeof(j.payload_json#>'{automatic_update_dispatch,offered_at}')='string'
    AND c.server_id=$6 AND c.workload_ref=$7 AND c.execute_before=$8
    AND c.expected_old_platform_manifest_digest=$9 AND c.target_index_digest=$10
-   AND c.target_platform_manifest_digest=$11 AND c.qualification_receipt_sha256=$12
+   AND c.target_platform_manifest_digest=$11
  FOR UPDATE OF j`, tenant, c.ID, v.StackID, string(expected), string(raw), c.ServerID, c.WorkloadRef, c.ExecuteBefore,
-		c.ExpectedOldPlatformManifestDigest, c.TargetIndexDigest, c.TargetPlatformManifestDigest, c.QualificationReceiptSHA256).Scan(&matches)
+		c.ExpectedOldPlatformManifestDigest, c.TargetIndexDigest, c.TargetPlatformManifestDigest).Scan(&matches)
 	if err != nil {
 		return notAuthorizedIfNoRows(err)
 	}

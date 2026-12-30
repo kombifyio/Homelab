@@ -1,8 +1,72 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.72.61",
+  "version": "v0.72.65",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.72.65",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "the device credential lives a day and renews by itself"
+        },
+        {
+          "kind": "added",
+          "scope": "own-app",
+          "text": "no support notice, closed host ports and drift for own applications; Debian 12 fix"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "a connected device opens the home for 30 days without another sign-in"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.64",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "the first passkey leads straight to connecting the device"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.63",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "golden-image",
+          "text": "let the image fit on common 16 GB disks"
+        },
+        {
+          "kind": "fixed",
+          "scope": "own-app",
+          "text": "refuse an image that does not fit on the disk, and say failed for an unfinished setup"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.62",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "media",
+          "text": "set Jellyfin up for the home by itself, and keep a trial run from filling the disk"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a slow start leaves no app stopped, and an update reads large sizes"
+        }
+      ]
+    },
     {
       "version": "v0.72.61",
       "date": "2026-12-30",
@@ -436,51 +500,8 @@
           "text": "read Homelab SSH controls from the host validator and restore Go formatting"
         }
       ]
-    },
-    {
-      "version": "v0.72.25",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "lifecycle",
-          "text": "an interrupted begin no longer blocks upgrades and verify keeps the stored inventory"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep interrupted CUE generations out of public exports"
-        }
-      ]
-    },
-    {
-      "version": "v0.72.24",
-      "date": "2026-12-28",
-      "entries": []
-    },
-    {
-      "version": "v0.72.23",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep internal tracking references out of generated release notes"
-        }
-      ]
-    },
-    {
-      "version": "v0.72.22",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "restore Forgejo installs and derive image references from module declarations"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "f78590f75eb97d619c0b4c72d7380efd2a4b4885e10cda8d77308cbc0020dd76"
+  "releaseIndexSha256": "4ed68147354032cbbb7726ab4a5cefdf588c630b268b788807187e3a73fe13df"
 }

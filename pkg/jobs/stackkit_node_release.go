@@ -119,6 +119,9 @@ type NodeStackKitRelease struct {
 	// HomeGraphInstallation proves that Guard and CLI understand the
 	// installation in a projection or a confirmed adoption.
 	HomeGraphInstallation bool
+	// AutomaticApplicationUpdates says that the node's Guard and CLI carry out
+	// the application updates Homelab starts by itself.
+	AutomaticApplicationUpdates bool
 	// Observed is the release a deployed node last reported as installed, also
 	// while it names no update or the one before the published release.
 	Observed *agentpb.StackKitReleasePin

@@ -14,6 +14,7 @@ import {
   serviceIsLocked,
   serviceLockReason,
   serviceOpenUrl,
+  updatesItself,
   type GovernedServiceAction,
 } from "../service-card-adapter";
 import { applicationEntryUrl } from "../dashboard/homelab-model";
@@ -78,6 +79,8 @@ export interface ApplicationCardHandlers {
  * every component that grants them behind one approval, update runs on the
  * primary component, Stack it adopts the observed component, logs open on the
  * primary component. In-flight jobs of any component render on their button.
+ * An update nobody has to start has no button here; the application's own menu
+ * and version list still start one early.
  */
 export function applicationCardActions(
   application: ServiceApplication,
@@ -90,7 +93,12 @@ export function applicationCardActions(
       granted.add(action);
     }
   }
-  if (updateTarget(application)) granted.add("update");
+  if (
+    updateTarget(application) &&
+    !updatesItself(applicationVersion(application))
+  ) {
+    granted.add("update");
+  }
   const adoptable = adoptTarget(application);
   if (adoptable) granted.add("adopt");
   const unstacked = application.components.find(
@@ -157,7 +165,10 @@ export function componentCardActions(
   const active = isActionActive(job);
   return serviceCardActions({
     allowedActions: grantedActions(component).filter(
-      (action) => action !== "update" || !isDatabaseUpdate(component.version),
+      (action) =>
+        action !== "update" ||
+        (!isDatabaseUpdate(component.version) &&
+          !updatesItself(component.version)),
     ),
     managementState: component.management_state,
     locked: serviceIsLocked(component.mutation_lock),

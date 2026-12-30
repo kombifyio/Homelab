@@ -14,7 +14,8 @@ const (
 	applicationUpdateLock = "homelab/automatic-application-updates"
 	updateTenantPage      = 8
 	// The next page of an unfinished sweep follows soon. A finished sweep
-	// rests: windows are hours long and every pass reads the database.
+	// rests: a new version starts within a minute, and every pass reads the
+	// database.
 	updateSweepPause = 5 * time.Second
 	updateIdlePause  = time.Minute
 )
@@ -46,8 +47,8 @@ type automaticJobReader interface {
 
 // RunAutomaticApplicationUpdates is the background entry point. Its caller
 // owns the system context and lifecycle. It admits nothing on its own: each
-// reservation and dispatch requires the owner's Automatic setting with an
-// open window and an unexpired signed qualification for this exact node.
+// reservation and dispatch requires the owner's Automatic setting, the owner's
+// hours when they chose some, and a fresh signed feed with a newer version.
 func (o *Orchestrator) RunAutomaticApplicationUpdates(ctx context.Context, lock *backgroundlock.Locker) error {
 	if o == nil || lock == nil || o.cfg.AutomaticUpdates == nil || o.cfg.AdvancedIssuer == nil ||
 		o.queue == nil || !o.ownsJobType(jobs.JobTypeStackKitLifecycle) || !o.queue.HasHandler(jobs.JobTypeStackKitLifecycle) {

@@ -14,6 +14,7 @@
     recommendationText,
     serviceCardUpdateDetail,
     updatePathText,
+    updatingTo,
     versionSourceText,
   } from "#lib/service-card-adapter.js";
   import { actionLabel } from "#lib/services/application-actions.js";
@@ -103,7 +104,7 @@
                   data-testid="application-home-update-first"
                   >{homeUpdateFirstText(version)}</span
                 >
-              {:else if !version.update_available}
+              {:else if !version.update_available && !updatingTo(version)}
                 <span class="ml-1 font-sans text-xs text-success"
                   >{tr("ui.serviceDetail.version.upToDate")}</span
                 >

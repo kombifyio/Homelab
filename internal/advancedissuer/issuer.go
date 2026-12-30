@@ -295,8 +295,8 @@ func (issuer *Issuer) issue(ctx context.Context, request Request, id uuid.UUID) 
 	// issuer call can consume the time left when the caller computed its TTL.
 	if scope := request.ApplicationRelease; scope != nil && (scope.ExecuteBefore != "" || scope.ExpectedOldPlatformManifestDigest != "") {
 		before, err := time.Parse(time.RFC3339, scope.ExecuteBefore)
-		if err != nil || scope.ExpectedOldPlatformManifestDigest == "" || scope.ReleaseKind != "tested" || scope.TestFault != nil {
-			return Capability{}, errors.New("automatic application capability requires a tested target, both policy limits and no test fault")
+		if err != nil || scope.ExpectedOldPlatformManifestDigest == "" || scope.ReleaseKind != "untested" || scope.TestFault != nil {
+			return Capability{}, errors.New("automatic application capability requires the untested release kind, both policy limits and no test fault")
 		}
 		before = before.UTC().Truncate(time.Second)
 		if !before.After(issuedAt) {

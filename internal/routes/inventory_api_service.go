@@ -135,19 +135,30 @@ func withheldServiceFreshness(freshness inventoryFreshness, withheld []string) i
 	return freshness
 }
 
+// aggregateFreshness is what a list says about itself. Nothing observed is
+// unavailable. One row nobody observed next to observed ones leaves the others
+// readable: the list is then partial, never fresh, and each row keeps its own
+// state.
 func aggregateFreshness(states []inventoryFreshness) inventoryFreshness {
 	staleAfter := int64(runtimehealth.FreshHeartbeatWindow.Seconds())
 	if len(states) == 0 {
 		return inventoryFreshness{State: inventoryUnavailable, StaleAfterSeconds: staleAfter, ReasonCode: "no_inventory"}
 	}
 	result := inventoryFreshness{State: inventoryFresh, StaleAfterSeconds: staleAfter}
+	unavailable := 0
 	for _, state := range states {
-		if state.State == inventoryUnavailable {
-			return inventoryFreshness{State: inventoryUnavailable, StaleAfterSeconds: staleAfter, ReasonCode: "inventory_observation_unavailable"}
-		}
-		if state.State == inventoryStale {
+		switch state.State {
+		case inventoryUnavailable:
+			unavailable++
+		case inventoryStale:
 			result.State, result.ReasonCode = inventoryStale, "inventory_observation_stale"
 		}
+	}
+	if unavailable == len(states) {
+		return inventoryFreshness{State: inventoryUnavailable, StaleAfterSeconds: staleAfter, ReasonCode: "inventory_observation_unavailable"}
+	}
+	if unavailable > 0 {
+		result.State, result.ReasonCode = inventoryStale, "inventory_observation_partial"
 	}
 	return result
 }

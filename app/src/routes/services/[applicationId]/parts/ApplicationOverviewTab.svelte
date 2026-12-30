@@ -18,6 +18,7 @@
     serviceCardUpdateClass,
     serviceCardVersion,
     serviceCardVersionNotice,
+    updatingTo,
     serviceHealthLabel,
     serviceLockReason,
   } from "#lib/service-card-adapter.js";
@@ -163,7 +164,9 @@
         labels={serviceCardLabels()}
         {placement}
         {status}
-        statusLabel={stateLabel(application.status)}
+        statusLabel={status === "pending" && updatingTo(version)
+          ? undefined
+          : stateLabel(application.status)}
         statusMessage={status === "error" ||
         heroActions.some((a) => a.id === "adopt")
           ? undefined

@@ -27,7 +27,7 @@ type Installation struct {
 }
 
 // Evidence is assembled inside the policy transaction. A successful read
-// already requires explicit signed intent, a live capable Guard, a qualified
+// already requires explicit signed intent, a live capable Guard, a verified
 // installed release and an unlocked service group.
 type Evidence struct {
 	Installation
@@ -98,7 +98,7 @@ func lockInstallation(ctx context.Context, tx *sql.Tx, t Target) (Installation, 
 		inst.NodeID = inst.ServerID
 	}
 	if inst.NodeRef == "" || inst.OwnerID == "" || inst.AgentID == "" || inst.InstanceID == "" || inst.ServiceKey == "" ||
-		json.Unmarshal(raw, &policy) != nil || policy.SetBy != inst.OwnerID || policy.SetAt.IsZero() || policy.ApplicationWindow == nil {
+		json.Unmarshal(raw, &policy) != nil || policy.SetBy != inst.OwnerID || policy.SetAt.IsZero() {
 		return Installation{}, policy, ErrNotAuthorized
 	}
 	return inst, policy, nil
@@ -126,16 +126,15 @@ func (store PostgresStore) current(ctx context.Context, tx *sql.Tx, t Target) (R
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return zero, err
 	}
-	windowStart, windowEnd, active := policy.ApplicationWindow.Active(now)
-	if !active || observed.Installation != inst || !observed.HeartbeatValidUntil.After(now) ||
+	windowEnd, open := policy.ApplicationsOpen(now)
+	if !open || observed.Installation != inst || !observed.HeartbeatValidUntil.After(now) ||
 		observed.WorkloadRef == "" || observed.UseCase == "" || observed.Version == "" ||
 		policy.SetAt.After(now) || observed.ObservedAt.IsZero() || observed.ObservedAt.After(now) || !observed.ValidUntil.After(now) {
 		return zero, ErrNotAuthorized
 	}
 	selected, ok := observed.Feed.AutomaticUpdate(observed.Image, observed.Version, observed.Node, now)
-	receipt := selected.Receipt
-	if !ok || receipt.Module == "" || !digestPattern.MatchString(receipt.OldPlatformManifestDigest) || !digestPattern.MatchString(receipt.NewPlatformManifestDigest) ||
-		!digestPattern.MatchString(receipt.TargetIndexDigest) || !digestPattern.MatchString("sha256:"+strings.TrimPrefix(receipt.ReceiptSHA256, "sha256:")) {
+	if !ok || selected.Module == "" || !digestPattern.MatchString(selected.OldManifest) || !digestPattern.MatchString(selected.NewManifest) ||
+		!digestPattern.MatchString(selected.Offer.Digest) {
 		return zero, ErrNotAuthorized
 	}
 	// A different process may have advanced the verified generation while
@@ -146,9 +145,13 @@ func (store PostgresStore) current(ctx context.Context, tx *sql.Tx, t Target) (R
 		selected.Watermark.FeedKey, selected.Watermark.Sequence, selected.Watermark.IndexSHA256).Scan(&sequence); err != nil {
 		return zero, notAuthorizedIfNoRows(err)
 	}
-	deadline := windowEnd
-	for _, limit := range []time.Time{observed.ValidUntil, observed.HeartbeatValidUntil, selected.ValidUntil} {
-		if limit.Before(deadline) {
+	attempt, err := nextAttempt(ctx, tx, t, observed.WorkloadRef, selected.Offer.Digest, policy.SetAt, now)
+	if err != nil {
+		return zero, err
+	}
+	deadline := observed.ValidUntil
+	for _, limit := range []time.Time{windowEnd, observed.HeartbeatValidUntil, selected.ValidUntil} {
+		if !limit.IsZero() && limit.Before(deadline) {
 			deadline = limit
 		}
 	}
@@ -159,11 +162,11 @@ func (store PostgresStore) current(ctx context.Context, tx *sql.Tx, t Target) (R
 	d := Dispatch{Target: t, OwnerID: inst.OwnerID, AgentID: inst.AgentID, InstanceID: inst.InstanceID, ServiceKey: inst.ServiceKey,
 		NodeID: inst.NodeID, NodeRef: inst.NodeRef,
 		WorkloadRef: observed.WorkloadRef, UseCase: observed.UseCase, Kit: observed.Node.Kit,
-		Version: selected.Offer.Version, IndexDigest: selected.Offer.Digest, OldManifest: receipt.OldPlatformManifestDigest}
+		Version: selected.Offer.Version, IndexDigest: selected.Offer.Digest, OldManifest: selected.OldManifest}
 	// Exclude the moving sampling time and validity horizon. A fresh observation
-	// of the same installed image must not create another attempt for this slot.
-	raw, err := json.Marshal([]any{"homelab.automatic-update/v1", d, inst.WorkerID, policy.SetAt.UTC(), policy.ApplicationWindow, windowStart, windowEnd,
-		observed.Binding, observed.Node, receipt.Module, receipt.ReceiptSHA256, receipt.NewPlatformManifestDigest})
+	// of the same installed image is still the same attempt.
+	raw, err := json.Marshal([]any{"homelab.automatic-update/v2", d, inst.WorkerID, policy.SetAt.UTC(), policy.ApplicationWindow, attempt,
+		observed.Binding, observed.Node, selected.Module, selected.NewManifest})
 	if err != nil {
 		return zero, err
 	}
@@ -172,6 +175,41 @@ func (store PostgresStore) current(ctx context.Context, tx *sql.Tx, t Target) (R
 	d.ExecuteBefore = deadline
 	claim := PolicyClaim{ID: d.ID, TenantID: t.TenantID, ServerID: t.ServerID, WorkloadRef: d.WorkloadRef,
 		ExpectedOldPlatformManifestDigest: d.OldManifest, TargetIndexDigest: d.IndexDigest,
-		TargetPlatformManifestDigest: receipt.NewPlatformManifestDigest, QualificationReceiptSHA256: receipt.ReceiptSHA256, ExecuteBefore: deadline}
-	return Reservation{Dispatch: d, WorkerID: inst.WorkerID, RequestDigest: hash, module: receipt.Module, claim: claim}, nil
+		TargetPlatformManifestDigest: selected.NewManifest, QualificationReceiptSHA256: selected.ReceiptSHA256, ExecuteBefore: deadline}
+	return Reservation{Dispatch: d, WorkerID: inst.WorkerID, RequestDigest: hash, module: selected.Module, claim: claim}, nil
+}
+
+// A refused attempt changed nothing on the server, so the same version may be
+// tried again: 15 minutes after the refusal, then after four times as long each time, at
+// most a day apart. A version that ran and was taken back is held instead
+// (releaseHeld).
+const (
+	firstRetryPause = 15 * time.Minute
+	longRetryPause  = 24 * time.Hour
+)
+
+func retryPause(refused int) time.Duration {
+	pause := firstRetryPause
+	for ; refused > 1 && pause < longRetryPause; refused-- {
+		pause *= 4
+	}
+	return min(pause, longRetryPause)
+}
+
+// nextAttempt numbers the attempt at one version since the owner last changed
+// the setting. It is part of the claim ID and the same at reservation and at
+// dispatch, because the attempt in hand is not refused.
+func nextAttempt(ctx context.Context, tx *sql.Tx, t Target, workload, target string, since, now time.Time) (int, error) {
+	var refused int
+	var last sql.NullTime
+	err := tx.QueryRowContext(ctx, `SELECT count(*),max(updated_at) FROM app_update_policy_claims
+  WHERE tenant_id=$1 AND server_id=$2 AND workload_ref=$3 AND target_index_digest=$4 AND status='refused' AND created_at>=$5`,
+		t.TenantID, t.ServerID, workload, target, since).Scan(&refused, &last)
+	if err != nil {
+		return 0, err
+	}
+	if refused > 0 && now.Before(last.Time.Add(retryPause(refused))) {
+		return 0, ErrNotAuthorized
+	}
+	return refused, nil
 }

@@ -14,6 +14,7 @@ import { applicationEntryUrl } from "#lib/dashboard/homelab-model.js";
 import { tr } from "#lib/i18n.svelte.js";
 import {
   serviceCardStatus,
+  faultFromUpdate,
   serviceIsLocked,
   serviceOpenUrl,
   type GovernedServiceAction,
@@ -167,10 +168,15 @@ export class ApplicationDetailController {
     ),
   );
   readonly logo = $derived(resolveApplicationLogo(this.application));
-  readonly status = $derived(
+  readonly measuredStatus = $derived(
     this.application
       ? serviceCardStatus({ status: this.application.status })
       : ("unknown" as const),
+  );
+  readonly status = $derived(
+    faultFromUpdate(this.measuredStatus, this.version)
+      ? ("pending" as const)
+      : this.measuredStatus,
   );
   readonly ownership = $derived(
     this.application

@@ -10,6 +10,7 @@ import {
   getUseCaseConfiguration,
   type InstalledUseCaseConfiguration,
 } from "#lib/api/useCaseConfiguration.js";
+import type { ServiceApplication } from "#lib/api/services.js";
 import { removeUseCasesHref } from "#lib/server-links.js";
 import { tr } from "#lib/i18n.svelte.js";
 
@@ -42,6 +43,20 @@ export async function loadInstalledUseCases(
 
 function normalized(value: string | null | undefined): string {
   return (value ?? "").trim().toLowerCase();
+}
+
+/** The names an application and its components are known by. */
+export function applicationIdentities(
+  application: Pick<ServiceApplication, "application_key" | "components">,
+): string[] {
+  return [
+    application.application_key,
+    ...application.components.flatMap((component) => [
+      component.application_key ?? "",
+      component.service_key,
+      component.name,
+    ]),
+  ];
 }
 
 /**

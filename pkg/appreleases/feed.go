@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -31,7 +32,9 @@ const (
 	// MaxFeedAge is how old a feed may be and still count as verified.
 	MaxFeedAge = 48 * time.Hour
 
-	refreshInterval = 15 * time.Minute
+	// Each refresh reads the pointer of about one kilobyte. The generation
+	// itself is read only when the pointer names a new one.
+	refreshInterval = 2 * time.Minute
 	failureInterval = 5 * time.Minute
 	requestTimeout  = 10 * time.Second
 	maxFeedBytes    = 8 << 20
@@ -153,6 +156,7 @@ type Reader struct {
 	verifySignature func(raw, bundle []byte, subjectName string) error
 
 	mu            sync.Mutex
+	pointer       string // digest of the pointer that named the verified generation
 	loading       bool
 	next          time.Time
 	fetched       time.Time
@@ -239,6 +243,15 @@ func (r *Reader) refresh() {
 	defer r.mu.Unlock()
 	r.loading = false
 	r.fetched = r.now()
+	if errors.Is(err, errUnreachable) {
+		// Nothing new was learned. A verified generation stays in force until
+		// it is MaxFeedAge old.
+		if !r.verified {
+			r.failure = ReasonFeedUnreachable
+		}
+		r.next = r.fetched.Add(refreshInterval)
+		return
+	}
 	if err != nil {
 		r.failure, r.verified, r.feed, r.index, r.qualification = ReasonFeedInvalid, false, nil, nil, nil
 		r.next = r.fetched.Add(failureInterval)

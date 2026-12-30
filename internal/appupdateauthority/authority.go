@@ -21,8 +21,10 @@ type PolicyClaim struct {
 	ID, TenantID, ServerID, WorkloadRef                  string
 	ExpectedOldPlatformManifestDigest, TargetIndexDigest string
 	TargetPlatformManifestDigest                         string
-	QualificationReceiptSHA256                           string
-	ExecuteBefore                                        time.Time
+	// QualificationReceiptSHA256 notes kombify's own check of this move, or is
+	// empty. No decision reads it.
+	QualificationReceiptSHA256 string
+	ExecuteBefore              time.Time
 }
 
 type Store interface {
@@ -76,7 +78,7 @@ func lockBreaker(ctx context.Context, tx *sql.Tx, tenant string) error {
 // and the owner starts it when there is room.
 const dataNotSaved = `c.status='refused' AND c.reason='checkpoint_failed'`
 
-// The module comes from the signed qualification, never the job or
+// The module comes from the signed feed, never the job or
 // request. All callers hold the tenant lock across the check and write.
 func releaseHeld(ctx context.Context, tx *sql.Tx, plan Reservation) (bool, error) {
 	var held bool
@@ -106,6 +108,16 @@ func (store PostgresStore) Reserve(ctx context.Context, t Target, write func(*sq
 	if err := controlplane.LockServiceReservationTx(ctx, tx, t.TenantID, t.StackID); err != nil {
 		return "", err
 	}
+	// Only a never-dispatched claim whose job is already terminal can be
+	// retired here. Dispatched and unknown outcomes require reconciliation.
+	// It counts as a refused attempt, so retire it before the next decision.
+	if _, err = tx.ExecContext(ctx, `UPDATE app_update_policy_claims c
+  SET status='refused',reason='job_closed_before_dispatch',updated_at=now()
+  FROM jobs j WHERE c.tenant_id=$1 AND c.server_id=$2 AND c.status='claimed'
+   AND j.tenant_id=c.tenant_id AND j.id=c.id AND j.stack_id=$3 AND j.payload_json->>'service_id'=$4 AND j.state IN ('failed','cancelled')`,
+		t.TenantID, t.ServerID, t.StackID, t.ServiceID); err != nil {
+		return "", err
+	}
 	plan, err := store.current(ctx, tx, t)
 	if err != nil {
 		return "", err
@@ -118,15 +130,6 @@ func (store PostgresStore) Reserve(ctx context.Context, t Target, write func(*sq
 		return "", ErrNotAuthorized
 	}
 	claim := plan.claim
-	// Only a never-dispatched claim whose job is already terminal can be
-	// retired here. Dispatched and unknown outcomes require reconciliation.
-	if _, err = tx.ExecContext(ctx, `UPDATE app_update_policy_claims c
-  SET status='refused',reason='job_closed_before_dispatch',updated_at=now()
-  FROM jobs j WHERE c.tenant_id=$1 AND c.server_id=$2 AND c.workload_ref=$3
-   AND c.status='claimed' AND j.tenant_id=c.tenant_id AND j.id=c.id AND j.state IN ('failed','cancelled')`,
-		claim.TenantID, claim.ServerID, claim.WorkloadRef); err != nil {
-		return "", err
-	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO app_update_policy_claims
   (id,tenant_id,server_id,workload_ref,status,expected_old_platform_manifest_digest,target_index_digest,target_platform_manifest_digest,qualification_receipt_sha256,execute_before,application_module,target_version)
   VALUES ($1,$2,$3,$4,'claimed',$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
@@ -160,6 +163,7 @@ func checkJob(ctx context.Context, tx *sql.Tx, d Dispatch, state string) error {
    AND payload_json->>'node_id'=$8 AND payload_json->>'node_ref'=$9
    AND payload_json->>'automatic_policy_claim_id'=$2 AND payload_json->>'durable_job_id'=$2
    AND payload_json->'automatic_policy_authorized'='true'::jsonb AND payload_json->'owner_approved'='false'::jsonb
+   AND payload_json->'accept_untested'='true'::jsonb
   FOR SHARE`, d.TenantID, d.ID, d.StackID, state, d.ServiceID, d.ExecuteBefore, controlplane.ProcessExecutionOwnerID(), d.NodeID, d.NodeRef).Scan(&found)
 	if err != nil {
 		return notAuthorizedIfNoRows(err)
@@ -217,7 +221,7 @@ func (store PostgresStore) VerifyAndDispatchClaim(ctx context.Context, d Dispatc
 		admitted = !held
 	}
 	fresh.ExecuteBefore = d.ExecuteBefore
-	admitted = admitted && fresh.Dispatch == d && fresh.claim.TargetPlatformManifestDigest == c.TargetPlatformManifestDigest && fresh.claim.QualificationReceiptSHA256 == c.QualificationReceiptSHA256
+	admitted = admitted && fresh.Dispatch == d && fresh.claim.TargetPlatformManifestDigest == c.TargetPlatformManifestDigest
 	if err = checkJob(ctx, tx, d, "running"); err != nil {
 		return zero, err
 	}
@@ -300,7 +304,7 @@ func (store PostgresStore) recordOutcome(ctx context.Context, claimID, outcome, 
 		return err
 	}
 	// The settled claim is itself the durable hold: app_update_release_held
-	// scopes it to this tenant and application (signed module, or for a
+	// scopes it to this tenant and application (its module, or for a
 	// pre-234 claim the same server, workload and failed target digest).
 	// No outcome trips a tenant-wide breaker, so one application's rollback
 	// never blocks unrelated applications. Unknown outcomes remain fenced
