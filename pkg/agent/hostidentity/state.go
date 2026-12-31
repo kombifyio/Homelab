@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,9 +40,12 @@ const (
 )
 
 const (
-	recordSchema   = "kombify.guard.enrollment-state/v1"
-	keyFileName    = "identity.key"
-	nextKeyName    = "identity.key.next"
+	recordSchema = "kombify.guard.enrollment-state/v1"
+	keyFileName  = "identity.key"
+	nextKeyName  = "identity.key.next"
+	// spentKeyName is the staged copy after its key was installed, until it is
+	// wiped: a wipe a crash interrupted never looks like a staged key.
+	spentKeyName   = "identity.key.spent"
 	recordFileName = "enrollment-state.json"
 	// EnrollmentFileName is the state-directory copy of the enrollment
 	// response used when the configured enrollment path is read-only.
@@ -61,6 +65,12 @@ type Record struct {
 	AttemptID     string    `json:"attempt_id,omitempty"`
 	KeyThumbprint string    `json:"key_thumbprint,omitempty"`
 	KeyCreatedAt  time.Time `json:"key_created_at,omitempty"`
+	// KeySuccession holds the last renewals of the key, oldest first, each
+	// stated by the older key (guardidentity.SignKeySuccession). Not a secret.
+	KeySuccession []string `json:"key_succession,omitempty"`
+	// PendingSuccession is the statement sent with the staged key; the commit
+	// moves it to KeySuccession.
+	PendingSuccession string `json:"pending_succession,omitempty"`
 	// EnrollmentAttemptID names the attempt whose enrollment response is
 	// persisted, so a crash after persistence resumes at confirmation.
 	EnrollmentAttemptID string    `json:"enrollment_attempt_id,omitempty"`
@@ -184,9 +194,17 @@ func (m *Manager) decommission(keepKey bool, enrollmentPaths []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var failure error
-	secrets := []string{keyFileName, nextKeyName, bootstrapFileName, EnrollmentFileName, tenantRebindFileName}
+	secrets := []string{keyFileName, nextKeyName, spentKeyName, bootstrapFileName, EnrollmentFileName, tenantRebindFileName}
 	if keepKey {
 		secrets = secrets[1:]
+		// The key to keep is the recorded one; its file may still be the staged
+		// copy. While that is not settled the copy stays: it may be the only one.
+		if !m.installedKeyIsRecordedLocked() {
+			if err := m.finishSwapLocked(); err != nil {
+				failure = err
+				secrets = slices.DeleteFunc(secrets, func(name string) bool { return name == nextKeyName })
+			}
+		}
 	}
 	for _, name := range secrets {
 		if err := wipeRootedSecretFile(m.root, name); err != nil {
@@ -208,7 +226,7 @@ func (m *Manager) decommission(keepKey bool, enrollmentPaths []string) error {
 		}
 	}
 	m.rec.State, m.rec.Reason = StateRevoked, ReasonDecommissioned
-	m.rec.AttemptID, m.rec.EnrollmentAttemptID = "", ""
+	m.rec.AttemptID, m.rec.EnrollmentAttemptID, m.rec.KeySuccession, m.rec.PendingSuccession = "", "", nil, ""
 	if !keepKey {
 		m.key = nil
 		m.rec.KeyThumbprint = ""
@@ -227,6 +245,7 @@ func (m *Manager) BeginAttempt() (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rec.State, m.rec.AttemptID, m.rec.Reason, m.rec.EnrollmentAttemptID = StateRedeeming, attempt, "", ""
+	m.rec.KeySuccession, m.rec.PendingSuccession = nil, ""
 	return attempt, m.saveLocked()
 }
 
@@ -254,13 +273,16 @@ func (m *Manager) EnsureKey() error {
 		if decodeErr != nil {
 			return decodeErr
 		}
-		m.key = key
-		if m.rec.KeyThumbprint == "" {
-			return m.recordKeyLocked(key, m.fileModTime(keyFileName))
-		}
-		return nil
+		return m.settleKeyLocked(key)
 	case !errors.Is(err, os.ErrNotExist):
 		return fmt.Errorf("read kombify Guard identity key: %w", err)
+	}
+	if _, staged, err := m.stagedLocked(); err != nil || (staged != nil && m.recordNamesLocked(staged)) {
+		// The committed key only has to move into place.
+		if err != nil {
+			return err
+		}
+		return m.finishSwapLocked()
 	}
 	lost := m.rec.State == StateBound && m.rec.KeyThumbprint != ""
 	key, err := guardidentity.GenerateKey()
@@ -286,6 +308,97 @@ func (m *Manager) EnsureKey() error {
 		return ErrKeyLost
 	}
 	return nil
+}
+
+// settleKeyLocked loads the installed key and brings record and key files
+// together after a crash. A committed rotation is one whose record already names
+// the staged key: only then is the switch finished here.
+func (m *Manager) settleKeyLocked(installed ed25519.PrivateKey) error {
+	m.key = installed
+	current, err := guardidentity.PublicJWK(installed).Thumbprint()
+	if err != nil {
+		return err
+	}
+	if m.rec.KeyThumbprint == current {
+		// A staged key that cannot be read stops the next rotation, not this key.
+		return nil
+	}
+	_, staged, err := m.stagedLocked()
+	if err != nil {
+		m.key = nil
+		return fmt.Errorf("the identity key is not the recorded one: %w", err)
+	}
+	if staged != nil && m.recordNamesLocked(staged) {
+		if err := m.finishSwapLocked(); m.key == nil || !m.recordNamesLocked(m.key) {
+			return err
+		}
+		return nil
+	}
+	if m.rec.KeyThumbprint != "" {
+		// Another key was put here; the renewals on record are not its history.
+		m.rec.KeySuccession, m.rec.PendingSuccession = nil, ""
+	}
+	return m.recordKeyLocked(installed, m.fileModTime(keyFileName))
+}
+
+// stagedLocked reads the staged key; nil when there is none. The control plane
+// may already hold a staged key, so one that cannot be read is an error and is
+// never taken for a missing one or replaced.
+func (m *Manager) stagedLocked() ([]byte, ed25519.PrivateKey, error) {
+	data, err := privatefs.ReadFile(m.root, nextKeyName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the staged kombify Guard identity key: %w", err)
+	}
+	key, err := guardidentity.DecodePrivateKeyPEM(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the staged kombify Guard identity key: %w", err)
+	}
+	return data, key, nil
+}
+
+// installedKeyIsRecordedLocked reads the key file itself, not the key in memory.
+func (m *Manager) installedKeyIsRecordedLocked() bool {
+	data, err := privatefs.ReadFile(m.root, keyFileName)
+	if err != nil {
+		return false
+	}
+	key, err := guardidentity.DecodePrivateKeyPEM(data)
+	return err == nil && m.recordNamesLocked(key)
+}
+
+func (m *Manager) recordNamesLocked(key ed25519.PrivateKey) bool {
+	thumbprint, err := guardidentity.PublicJWK(key).Thumbprint()
+	return err == nil && thumbprint == m.rec.KeyThumbprint
+}
+
+// FinishSwap completes the file part of a committed rotation. The record names
+// the current key and the process already uses it; this only brings the key
+// files in line and may be repeated until it succeeds.
+func (m *Manager) FinishSwap() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.finishSwapLocked()
+}
+
+func (m *Manager) finishSwapLocked() error {
+	if err := wipeRootedSecretFile(m.root, spentKeyName); err != nil {
+		return err
+	}
+	data, staged, err := m.stagedLocked()
+	if err != nil || staged == nil || !m.recordNamesLocked(staged) {
+		return err
+	}
+	m.key = staged
+	if err := privatefs.Replace(m.root, keyFileName, data, 0o600); err != nil {
+		return fmt.Errorf("install the renewed kombify Guard identity key: %w", err)
+	}
+	if err := m.root.Rename(nextKeyName, spentKeyName); err != nil {
+		return err
+	}
+	return wipeRootedSecretFile(m.root, spentKeyName)
 }
 
 func (m *Manager) fileModTime(name string) time.Time {
@@ -327,10 +440,8 @@ func (m *Manager) KeyAge() time.Duration {
 func (m *Manager) StageRotation() (ed25519.PrivateKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if data, err := privatefs.ReadFile(m.root, nextKeyName); err == nil {
-		if key, decodeErr := guardidentity.DecodePrivateKeyPEM(data); decodeErr == nil {
-			return key, nil
-		}
+	if _, key, err := m.stagedLocked(); err != nil || key != nil {
+		return key, err
 	}
 	key, err := guardidentity.GenerateKey()
 	if err != nil {
@@ -343,40 +454,70 @@ func (m *Manager) StageRotation() (ed25519.PrivateKey, error) {
 	return key, privatefs.Replace(m.root, nextKeyName, pemBytes, 0o600)
 }
 
-// PendingRotation returns a staged key that has not been committed.
-func (m *Manager) PendingRotation() ed25519.PrivateKey {
+// PendingRotation returns a staged key that has not been committed, nil when
+// there is none.
+func (m *Manager) PendingRotation() (ed25519.PrivateKey, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	data, err := privatefs.ReadFile(m.root, nextKeyName)
-	if err != nil {
-		return nil
+	_, key, err := m.stagedLocked()
+	if err != nil || key == nil || m.recordNamesLocked(key) {
+		return nil, err
 	}
-	key, err := guardidentity.DecodePrivateKeyPEM(data)
-	if err != nil {
-		return nil
-	}
-	return key
+	return key, nil
 }
 
-// CommitRotation makes the staged key the identity key.
+// StateSuccession lets the current key hand over to the staged key next within
+// one enrollment and records the statement before it is sent, so a commit in a
+// later process keeps exactly what the control plane accepted.
+func (m *Manager) StateSuccession(next ed25519.PrivateKey, continuity guardidentity.KeyContinuity) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	statement := ""
+	if continuity.State == guardidentity.ContinuityRequired {
+		thumbprint, err := guardidentity.PublicJWK(next).Thumbprint()
+		if err != nil {
+			return "", err
+		}
+		if statement, err = guardidentity.SignKeySuccession(m.key, thumbprint, continuity.SuccessionScope, m.now()); err != nil {
+			return "", err
+		}
+	}
+	m.rec.PendingSuccession = statement
+	return statement, m.saveLocked()
+}
+
+// CommitRotation makes the staged key the identity key once the control plane
+// holds it. One write of the record names the new key, its age and the statement
+// of the old key, and from then on the process uses the new key. The key files
+// follow; FinishSwap repeats that, also after a crash.
 func (m *Manager) CommitRotation() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	data, err := privatefs.ReadFile(m.root, nextKeyName)
-	if err != nil {
-		return fmt.Errorf("read staged identity key: %w", err)
-	}
-	key, err := guardidentity.DecodePrivateKeyPEM(data)
+	_, key, err := m.stagedLocked()
 	if err != nil {
 		return err
 	}
-	if err := privatefs.Replace(m.root, keyFileName, data, 0o600); err != nil {
+	if key == nil {
+		return errors.New("no staged identity key")
+	}
+	thumbprint, err := guardidentity.PublicJWK(key).Thumbprint()
+	if err != nil {
 		return err
 	}
-	_ = wipeRootedSecretFile(m.root, nextKeyName)
+	if m.rec.KeyThumbprint != thumbprint {
+		before := m.rec
+		m.rec.KeySuccession = nil
+		if m.rec.PendingSuccession != "" {
+			kept := before.KeySuccession[max(0, len(before.KeySuccession)-guardidentity.MaxKeySuccessions+1):]
+			m.rec.KeySuccession = append(append([]string(nil), kept...), m.rec.PendingSuccession)
+		}
+		m.rec.PendingSuccession = ""
+		if err := m.recordKeyLocked(key, m.now()); err != nil {
+			m.rec = before
+			return err
+		}
+	}
+	// The record names this key now; it is in use whatever happens to its files.
 	m.key = key
-	return m.recordKeyLocked(key, m.now())
+	return m.finishSwapLocked()
 }
-
-// DiscardRotation drops a staged key the control plane did not accept.
-func (m *Manager) DiscardRotation() { _ = wipeRootedSecretFile(m.root, nextKeyName) }

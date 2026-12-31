@@ -379,6 +379,9 @@ func attachPresentation(entry *Entry) {
 		return
 	}
 	entry.Logo = table.logo(entry.iconSlug())
+	if entry.Logo == nil {
+		entry.Logo = WebsiteLogo(entry.HomepageURL)
+	}
 	entry.IconURL = table.rasterURL(entry.iconSlug())
 }
 

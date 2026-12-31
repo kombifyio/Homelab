@@ -52,6 +52,8 @@ type Observer struct {
 	look backupLook
 	// lookFile keeps look the same way.
 	lookFile string
+	// watchFile keeps a repair of the network watcher that has not ended.
+	watchFile string
 	// mayChange is false while this host must not be changed: an update trial is
 	// open, or a failed update left no fallback. Nil means no such state exists.
 	mayChange func() bool
@@ -335,13 +337,19 @@ func (o *Observer) backupSetupDue(repair backupRepair) (bool, error) {
 	}
 	before := o.setup
 	err := o.keepBackupSetup(backupSetup{
-		At: time.Now(), Wait: min(max(2*wait, backupSetupRetry), backupSetupMaxRetry), Failed: o.setup.Failed || repair != (backupRepair{}), Binary: binary, Repair: repair,
+		At: time.Now(), Wait: setupPause(wait), Failed: o.setup.Failed || repair != (backupRepair{}), Binary: binary, Repair: repair,
 	})
 	if err != nil && repair != (backupRepair{}) {
 		o.setup = before
 		return false, err
 	}
 	return true, nil
+}
+
+// setupPause is how long the try after the next one waits when this one waited
+// for the given time.
+func setupPause(wait time.Duration) time.Duration {
+	return min(max(2*wait, backupSetupRetry), backupSetupMaxRetry)
 }
 
 // recordBackupSetup keeps the result of a setup until the next one, and returns

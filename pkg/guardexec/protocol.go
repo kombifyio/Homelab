@@ -74,6 +74,10 @@ const (
 	// OpConnectorStatus runs `stackkit connector status`, a read-only observation
 	// of the kombify connector's service, with a fixed argument vector.
 	OpConnectorStatus = "connector.status"
+	// OpConnectorPair runs `stackkit connector request` with a fixed argument
+	// vector: a server that was never paired asks kombify whether its owner
+	// approved it, and the connector is switched on when they did.
+	OpConnectorPair = "connector.pair"
 	// OpHouseholdList runs `stackkit user list`, a read-only observation of the
 	// household identities of the node workspace, with a fixed argument vector.
 	// It is the reconciliation oracle of household identity mutations.
@@ -312,6 +316,10 @@ type Observation struct {
 	// BackupRunFailed says that the last backup this server started by itself
 	// never finished. An older executor omits it.
 	BackupRunFailed bool `json:"backup_run_failed,omitempty"`
+	// NetworkWatch comes with the backup: why the StackKits network watcher of the
+	// home has no program and was not repaired, one of the NetworkWatch reasons.
+	// An older executor omits it.
+	NetworkWatch string `json:"network_watch,omitempty"`
 }
 
 // BackupStatusParams says what a question about the backup needs.

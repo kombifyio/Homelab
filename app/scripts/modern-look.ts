@@ -669,6 +669,21 @@ export function modernLook(backend: string): Plugin {
           if (!found || deleting[2]) return send(404, { data: null });
           return send(200, { data: found });
         }
+        // A finished setup asks for the homelab's own server: its assistant
+        // still waits for the owner.
+        if (
+          path === "/api/v1/servers" &&
+          req.url?.includes(`kit_deployment_id=${ROLLOUT_STACK}`)
+        )
+          return send(200, {
+            data: [
+              {
+                ...SERVERS[1],
+                capabilities: { home_names: { domain: "example.test" } },
+                reach: { agent_link: { state: "awaiting_confirmation" } },
+              },
+            ],
+          });
         if (path === "/api/v1/servers") return send(200, { data: SERVERS });
         const job = /^\/api\/v1\/jobs\/(look-modern-[a-z]+)(\/stream)?$/.exec(
           path,

@@ -285,7 +285,10 @@ type StackKitLifecycleRequest struct {
 	DryRun            bool
 	Offline           bool
 	OwnerApproved     bool
-	WorkingDirectory  string
+	// AfterUpdateRead marks the verify Homelab starts itself after an update. It
+	// asks at its start whether the home still wants it (AfterUpdateReadWanted).
+	AfterUpdateRead  bool
+	WorkingDirectory string
 	// SpecPath is a relative canonical StackSpec path inside WorkingDirectory.
 	// Deploy binds this to the v2 document already materialized by the pinned
 	// generator; operator lifecycle calls default to the StackSpec the stack's
@@ -596,6 +599,9 @@ type StackKitLifecycleConfig struct {
 	// RestoreChecks admits a scheduled restore test right before it writes its
 	// copy. Without it no scheduled test runs.
 	RestoreChecks RestoreCheckGate
+	// AfterUpdateReadWanted says whether the home still runs, nothing else works
+	// on it and its applications are still unread. Nil wants none.
+	AfterUpdateReadWanted func(ctx context.Context, req StackKitLifecycleRequest, jobID string) (bool, error)
 	// AppUpdateAuthority rechecks and consumes the policy claim of an
 	// automatic application_update at dispatch and records its outcome. Nil
 	// refuses every automatic update.

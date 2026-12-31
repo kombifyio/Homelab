@@ -91,7 +91,7 @@ func (p *Provider) claimRequest(ctx context.Context, grant CallerGrant, requestI
 
 func mutates(action string) bool {
 	switch action {
-	case "worker-binding/sign", "worker-binding/local-grant", "worker-binding/predecessor-recovery", "issue", "bind", "provider/create", "provider/decommission", "provider/power", "provider/ssh-access", "provider/reconnect", "provider/discover", "provider/resolve", "provider/admit-customer-guest":
+	case "worker-binding/sign", "worker-binding/local-grant", "worker-binding/predecessor-recovery", "worker-binding/connector-pairing", "issue", "bind", "provider/create", "provider/decommission", "provider/power", "provider/ssh-access", "provider/reconnect", "provider/discover", "provider/resolve", "provider/admit-customer-guest":
 		return true
 	default:
 		return false

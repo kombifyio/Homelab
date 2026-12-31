@@ -146,7 +146,6 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 		database = deps.v2.db
 	}
 	healthDeps := coreHealthDependencies(cfg, grpcSrv, database)
-	healthDeps.IONOSSharedPool = registerIONOSSharedPool(router, deps)
 	healthDeps.FlyMachines = registerFlyMachines(router, deps)
 	if deps.secondaryExecution != nil {
 		healthDeps.ExecutionScope = deps.secondaryExecution.Snapshot

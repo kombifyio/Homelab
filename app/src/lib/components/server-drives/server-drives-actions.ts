@@ -41,7 +41,8 @@ export function createServerDriveActions(ctx: ServerDriveActionContext) {
     if (!stackId) return;
     const server = ctx.getServerId();
     const next = await setMediaFolder(stackId, folder, replace);
-    if (server === ctx.getServerId()) ctx.setMedia(next);
+    if (server === ctx.getServerId() && stackId === ctx.getStackId())
+      ctx.setMedia(next);
   }
 
   async function runSwitch(driveId: string, folder: string, replace: boolean) {
@@ -77,13 +78,14 @@ export function createServerDriveActions(ctx: ServerDriveActionContext) {
             ""),
     );
     const server = ctx.getServerId();
+    const stackId = ctx.getStackId();
     const startsCopy =
       action.action === "copy_now" ||
       (action.action === "use" && action.purpose === "backup");
     const before = ctx.getCopy()?.last_attempt_at ?? "";
     try {
       const result = await changeServerDrive(server, action);
-      if (server !== ctx.getServerId()) return;
+      if (server !== ctx.getServerId() || stackId !== ctx.getStackId()) return;
       ctx.setPending(null);
       if (startsCopy) {
         ctx.markCopyAsked(before);
@@ -104,7 +106,7 @@ export function createServerDriveActions(ctx: ServerDriveActionContext) {
         ctx.refresh();
       }
     } catch (error) {
-      if (server !== ctx.getServerId()) return;
+      if (server !== ctx.getServerId() || stackId !== ctx.getStackId()) return;
       ctx.setActionError(failureText(error));
     } finally {
       ctx.setBusy(false);
@@ -156,8 +158,19 @@ export function createServerDriveActions(ctx: ServerDriveActionContext) {
 
   function confirmPending(drive: ServerDrive) {
     const pending = ctx.getPending();
-    if (!pending) return;
+    if (!pending || pending.id !== drive.id || ctx.getBusy()) return;
     if (pending.kind === "erase") {
+      if (
+        drive.state !== "blank" ||
+        drive.use ||
+        pending.name !== drive.name ||
+        pending.bytes !== drive.size_bytes ||
+        !(pending.bytes > 0)
+      ) {
+        ctx.setPending(null);
+        ctx.refresh();
+        return;
+      }
       void change(
         {
           action: "use",
@@ -167,11 +180,14 @@ export function createServerDriveActions(ctx: ServerDriveActionContext) {
           confirm_name: pending.name,
           confirm_size_bytes: pending.bytes,
         },
-        ctx.getMedia() !== null,
+        false,
+        true, // Formatting never consents to switching an app's library.
       );
       return;
     }
     if (pending.kind === "apps") {
+      if (drive.state !== "ready" || !ctx.getMedia() || ctx.getMedia()?.change)
+        return;
       // A drive already set up only needs the apps switched.
       if (drive.use === "media" && drive.media_folder) {
         void runSwitch(drive.id, drive.media_folder, true);

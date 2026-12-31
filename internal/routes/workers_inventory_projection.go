@@ -236,6 +236,9 @@ func inventoryServices(services []workerInventoryService) []map[string]any {
 		if fingerprint := boundedFingerprint(svc.Fingerprint); fingerprint != "" {
 			entry[serviceFingerprintKey] = fingerprint
 		}
+		if favicon := boundedFavicon(svc.Favicon); favicon != "" {
+			entry[serviceFaviconKey] = favicon
+		}
 		out = append(out, entry)
 	}
 	return out

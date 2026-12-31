@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,9 +30,56 @@ var (
 type PaperworkSignInProgress struct {
 	Reservation string `json:"reservation,omitempty"`
 	Origin      string `json:"origin,omitempty"`
-	Generation  int64  `json:"generation,omitempty"`
-	State       string `json:"state,omitempty"`
-	ApprovedAt  string `json:"approved_at,omitempty"`
+	// Generation is the binding kombify.me serves the address at. It follows the
+	// row in a routine key renewal and in nothing else.
+	Generation int64 `json:"generation,omitempty"`
+	// Since is the binding of the approval itself. Only routine renewals lie between
+	// it and Generation: everything else ends the approval.
+	Since      int64  `json:"since,omitempty"`
+	State      string `json:"state,omitempty"`
+	ApprovedAt string `json:"approved_at,omitempty"`
+	// Succession holds the older keys' own statements kombify.me has not followed
+	// yet, oldest first, each as "<next thumbprint>:<statement>".
+	Succession string `json:"succession,omitempty"`
+	// OriginGeneration is the binding Connect last took the address for.
+	OriginGeneration int64 `json:"origin_generation,omitempty"`
+}
+
+// addSuccession keeps a routine renewal's statement until kombify.me knows next.
+func (progress *PaperworkSignInProgress) addSuccession(next, statement string) {
+	entries := append(strings.Fields(progress.Succession), next+":"+statement)
+	progress.Succession = strings.Join(entries[max(0, len(entries)-guardidentity.MaxKeySuccessions):], " ")
+}
+
+// names reports whether an older key signed the server over to thumbprint.
+func (progress PaperworkSignInProgress) names(thumbprint string) bool {
+	return strings.Contains(" "+progress.Succession, " "+thumbprint+":")
+}
+
+// statements are what a registration at kombify.me carries.
+func (progress PaperworkSignInProgress) statements() []string {
+	var statements []string
+	for _, entry := range strings.Fields(progress.Succession) {
+		_, statement, _ := strings.Cut(entry, ":")
+		statements = append(statements, statement)
+	}
+	return statements
+}
+
+// servedAt records that kombify.me holds the key at generation. Statements about
+// later keys, from a renewal that came meanwhile, stay.
+func (progress *PaperworkSignInProgress) servedAt(generation int64, thumbprint string) {
+	if progress.active() && (progress.Generation == generation || progress.Succession != "") {
+		progress.Generation = generation
+	}
+	entries := strings.Fields(progress.Succession)
+	for index, entry := range entries {
+		if strings.HasPrefix(entry, thumbprint+":") {
+			entries = entries[index+1:]
+			break
+		}
+	}
+	progress.Succession = strings.Join(entries, " ")
 }
 
 func (progress PaperworkSignInProgress) active() bool {
@@ -50,8 +98,11 @@ type PaperworkSignInTask struct {
 	TenantID    string `json:"tenant_id"`
 	ServerID    string `json:"server_id"`
 	Generation  int64  `json:"generation"`
-	Envelope    string `json:"envelope,omitempty"`
-	Steady      bool   `json:"steady,omitempty"`
+	// Since is the first generation of the present approval (0: unknown, only
+	// Generation itself counts). What the server got before it is void.
+	Since    int64  `json:"since,omitempty"`
+	Envelope string `json:"envelope,omitempty"`
+	Steady   bool   `json:"steady,omitempty"`
 }
 
 type PaperworkSignInCommand struct {
@@ -99,8 +150,55 @@ func paperworkRouteReady(row Row) bool {
 		isPaperworkCallbackHostname(row.Me.Ref)
 }
 
-func (progress PaperworkSignInProgress) matches(row Row) bool {
-	return progress.Generation == row.Generation && progress.Origin == "https://"+row.Me.Ref && paperworkRouteReady(row)
+// broken reports that the binding the owner approved is gone: another address or
+// owner, no publication, or a new key that no older key named. Everything else that
+// is missing only waits, a renewal and an unreachable service included.
+func (progress PaperworkSignInProgress) broken(row Row) bool {
+	return row.Desired != DesiredActive || row.Generation < 1 ||
+		!row.Public.Enabled || row.Public.Service != paperworkService || row.Public.TargetAddr() != paperworkTarget ||
+		row.ConnectTenantID != row.TenantID || !paperworkSignInTenant.MatchString(row.TenantID) ||
+		(progress.Generation != row.Generation && !progress.renewing(row)) ||
+		(row.Me.registeredAt(row.Generation) && progress.Origin != "https://"+row.Me.Ref)
+}
+
+// renewing reports a proven routine renewal kombify.me has not followed yet.
+func (progress PaperworkSignInProgress) renewing(row Row) bool {
+	return progress.Generation < row.Generation && progress.Succession != ""
+}
+
+func (progress PaperworkSignInProgress) ready(row Row) bool {
+	return !progress.broken(row) && progress.Generation == row.Generation && paperworkRouteReady(row)
+}
+
+// RecordKeySuccession keeps the statement of a verified routine renewal, inside the
+// transaction that replaces the key, so that kombify.me can follow it as Connect
+// does. A server that does not publish Paperwork needs none.
+func (s *Service) RecordKeySuccession(ctx context.Context, tx *sql.Tx, tenantID, workerID, next, statement string) error {
+	if s == nil {
+		return nil
+	}
+	record := func(row *Row) bool {
+		if !row.Public.Enabled || row.Public.Service != paperworkService {
+			return false
+		}
+		row.PaperworkSignIn.addSuccession(next, statement)
+		return true
+	}
+	if tx == nil {
+		_, err := s.cfg.Store.Update(ctx, tenantID, workerID, record)
+		return err
+	}
+	row, err := getForUpdate(ctx, tx, tenantID, workerID)
+	if err != nil || !record(row) {
+		return err
+	}
+	encoded, err := json.Marshal(row.PaperworkSignIn)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE guard_reach_states SET paperwork_sign_in = $3::jsonb WHERE tenant_id = $1 AND worker_id = $2`,
+		tenantID, workerID, string(encoded))
+	return err
 }
 
 func paperworkSignInView(row Row) *PaperworkSignInView {
@@ -113,7 +211,7 @@ func paperworkSignInView(row Row) *PaperworkSignInView {
 	case state == "":
 		state = "off"
 	case state == "revoked":
-	case !row.PaperworkSignInAvailable || !row.PaperworkSignIn.matches(row):
+	case !row.PaperworkSignInAvailable || row.PaperworkSignIn.broken(row):
 		state = "revoking"
 	case state == "enable" || state == "checking" || state == "read":
 		state = "pending"
@@ -124,6 +222,12 @@ func paperworkSignInView(row Row) *PaperworkSignInView {
 func (s *Service) paperworkAvailable() bool {
 	_, wired := s.cfg.Connect.(paperworkSignInGateway)
 	return s.cfg.PaperworkSignIn && s.cfg.PaperworkRoutes != nil && wired
+}
+
+// paperworkPassthrough reads the registration, never the address: a service of the
+// owner's own may carry a name that looks like Paperwork's.
+func (s *Service) paperworkPassthrough(row Row) bool {
+	return s.paperworkAvailable() && row.Public.Service == paperworkService && row.Public.TargetAddr() == paperworkTarget
 }
 
 func (s *Service) SetPaperworkSignIn(ctx context.Context, tenantID, workerID, owner string, enabled bool) (*Row, error) {
@@ -162,8 +266,8 @@ func (s *Service) SetPaperworkSignIn(ctx context.Context, tenantID, workerID, ow
 			return false
 		}
 		current.PaperworkSignIn = PaperworkSignInProgress{
-			Reservation: reservation.String(), Origin: "https://" + current.Me.Ref, Generation: current.Generation,
-			State: "enable", ApprovedAt: now.UTC().Format(time.RFC3339),
+			Reservation: reservation.String(), Origin: "https://" + current.Me.Ref, Generation: current.Generation, Since: current.Generation,
+			State: "enable", ApprovedAt: now.UTC().Format(time.RFC3339), Succession: progress.Succession,
 		}
 		return true
 	})
@@ -174,8 +278,14 @@ func (s *Service) SetPaperworkSignIn(ctx context.Context, tenantID, workerID, ow
 	return row, nil
 }
 
-func (s *Service) paperworkOriginRefresh(row Row) bool {
-	return s.paperworkAvailable() && row.PaperworkSignIn.State == "enable" && row.PaperworkSignIn.matches(row)
+// paperworkOriginRefresh also repeats the registration once after a key renewal:
+// Connect drops the address with the old key and takes it anew only when
+// kombify.me serves it for the new one.
+func (s *Service) paperworkOriginRefresh(row Row, now time.Time) bool {
+	progress := row.PaperworkSignIn
+	return s.paperworkAvailable() && progress.active() && progress.State != "revoking" && progress.ready(row) &&
+		(progress.State == "enable" || (progress.OriginGeneration != row.Generation &&
+			(row.Connect.RetryAt == nil || !now.Before(*row.Connect.RetryAt))))
 }
 
 func (s *Service) paperworkTask(row Row) *PaperworkSignInTask {
@@ -185,13 +295,15 @@ func (s *Service) paperworkTask(row Row) *PaperworkSignInTask {
 	}
 	kind := "read"
 	switch {
-	case progress.State == "revoking" || !s.paperworkAvailable() || !progress.matches(row):
+	case progress.State == "revoking" || !s.paperworkAvailable() || progress.broken(row):
 		kind = "revoke"
+	case !progress.ready(row):
+		return nil
 	case progress.State == "enable":
 		kind = "enable"
 	}
 	return &PaperworkSignInTask{Kind: kind, Reservation: progress.Reservation, Origin: progress.Origin,
-		TenantID: row.ConnectTenantID, ServerID: row.ServerID, Generation: row.Generation,
+		TenantID: row.ConnectTenantID, ServerID: row.ServerID, Generation: row.Generation, Since: progress.Since,
 		Steady: kind == "read" && progress.State == "delivered"}
 }
 

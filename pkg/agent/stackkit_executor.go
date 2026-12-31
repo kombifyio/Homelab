@@ -76,7 +76,10 @@ type StackKitExecutor struct {
 	silenceLimit time.Duration
 	// driveSupport remembers per release whether it ships `stackkit drive`.
 	driveSupport sync.Map
-	mu           sync.RWMutex
+	// agentLinkAttempts remembers per release whether its agent link answers
+	// numbered attempts.
+	agentLinkAttempts sync.Map
+	mu                sync.RWMutex
 }
 
 // NewStackKitExecutorFromEnv creates a lazy executor. Missing configuration is

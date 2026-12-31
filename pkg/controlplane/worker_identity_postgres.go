@@ -12,7 +12,7 @@ import (
 const workerIdentityColumns = `tenant_id, worker_id, state, key_thumbprint, public_key_jwk::text,
 	attempt_id, pairing_token_hash, credential_epoch, previous_key_thumbprint,
 	previous_public_key_jwk::text, previous_valid_until, issued_at, confirmed_at,
-	revoked_at, updated_at, approved_by, approved_at`
+	revoked_at, updated_at, approved_by, approved_at, key_reset`
 
 func scanWorkerIdentity(row rowScanner) (*WorkerIdentity, error) {
 	var identity WorkerIdentity
@@ -22,7 +22,7 @@ func scanWorkerIdentity(row rowScanner) (*WorkerIdentity, error) {
 		&identity.TenantID, &identity.WorkerID, &identity.State, &identity.Thumbprint, &identity.PublicKeyJWK,
 		&attempt, &pairing, &identity.CredentialEpoch, &previousThumbprint, &previousJWK,
 		&previousValidUntil, &identity.IssuedAt, &confirmedAt, &revokedAt, &identity.UpdatedAt,
-		&approvedBy, &approvedAt,
+		&approvedBy, &approvedAt, &identity.KeyReset,
 	); err != nil {
 		return nil, err
 	}
@@ -478,26 +478,54 @@ func (s *PostgresStore) RotateWorkerIdentity(ctx context.Context, command Worker
 		case current.State == WorkerIdentityRevoked:
 			return ErrWorkerIdentityRevoked
 		case current.Thumbprint == command.NewThumbprint:
-			out = current
-			return nil
+			if !command.Emergency || current.Thumbprint == command.OldThumbprint || !current.AcceptsThumbprint(command.OldThumbprint, command.Now) {
+				out = current
+				return nil
+			}
+			// The key is already the current one by a routine rotation: the
+			// emergency still ends the old key and the enrollment.
+			ended, updateErr := scanWorkerIdentity(tx.QueryRowContext(ctx, `
+				UPDATE worker_identities SET previous_valid_until = $3, key_reset = key_reset + 1
+				WHERE tenant_id = $1 AND worker_id = $2
+				RETURNING `+workerIdentityColumns, tenantID, workerID, command.Now.UTC()))
+			if updateErr != nil {
+				return updateErr
+			}
+			out = ended
+			return wakeGuardReachTx(ctx, tx, tenantID, workerID)
 		case current.State != WorkerIdentityBound || current.Thumbprint != command.OldThumbprint:
 			return ErrConflict
+		}
+		if !command.Emergency && command.Admit != nil {
+			if err := command.Admit(ctx, tx, *current); err != nil {
+				return err
+			}
+		}
+		validUntil, reset := command.Now.UTC().Add(command.Overlap), 0
+		if command.Emergency {
+			validUntil, reset = command.Now.UTC(), 1
 		}
 		rotated, updateErr := scanWorkerIdentity(tx.QueryRowContext(ctx, `
 			UPDATE worker_identities SET
 				previous_key_thumbprint = key_thumbprint,
 				previous_public_key_jwk = public_key_jwk,
 				previous_valid_until = $6,
+				key_reset = key_reset + $7,
 				key_thumbprint = $4,
 				public_key_jwk = $5::jsonb
 			WHERE tenant_id = $1 AND worker_id = $2 AND key_thumbprint = $3
 			RETURNING `+workerIdentityColumns,
 			tenantID, workerID, command.OldThumbprint, command.NewThumbprint, command.NewPublicJWK,
-			command.Now.UTC().Add(command.Overlap)))
+			validUntil, reset))
 		if updateErr != nil {
 			return updateErr
 		}
 		out = rotated
+		// The replaced key is not registered any more; the reconciler starts the
+		// next generation with the new one.
+		if _, err := tx.ExecContext(ctx, `UPDATE guard_reach_states SET key_thumbprint = '' WHERE tenant_id = $1 AND worker_id = $2`, tenantID, workerID); err != nil {
+			return err
+		}
 		return wakeGuardReachTx(ctx, tx, tenantID, workerID)
 	})
 	return out, err
@@ -530,7 +558,7 @@ func revokeWorkerIdentityTx(ctx context.Context, tx *sql.Tx, tenantID, workerID 
 	_, err := tx.ExecContext(ctx, `
 		UPDATE guard_reach_states
 		SET desired_state = 'revoked', next_attempt_at = now(), attempts = 0
-		WHERE tenant_id = $1 AND worker_id = $2 AND desired_state <> 'revoked'
+		WHERE tenant_id = $1 AND worker_id = $2
 	`, tenantID, workerID)
 	return err
 }

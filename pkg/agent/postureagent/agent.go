@@ -249,6 +249,9 @@ func (a *Agent) report(ctx context.Context, withBackup, look bool, requestID str
 			report.Backup = &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: reasonFor(err)}
 		} else {
 			report.Backup = BackupReport(observation)
+			if observation.NetworkWatch != "" {
+				a.log.Warn("network_watch_does_not_run", "reason", boundedReason(observation.NetworkWatch))
+			}
 		}
 	}
 	return a.send(ctx, report)

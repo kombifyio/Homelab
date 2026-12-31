@@ -1,4 +1,4 @@
-import { isAppIconUrl } from "../../brand-logo";
+import { isAppLogoUrl } from "../../brand-logo";
 import type {
   ApplicationAdvisory,
   ApplicationLink,
@@ -116,9 +116,9 @@ const LOGO_SOURCES: readonly ServiceCatalogLogoSource[] = [
 ];
 
 /**
- * A logo is only ever drawn from our own asset host: a URL that points
- * anywhere else is dropped, so the monogram shows instead of a hot-linked
- * third-party image.
+ * A logo is only ever drawn from kombify or from the application itself: a URL
+ * that points anywhere else is dropped, so the monogram shows instead of a
+ * hot-linked third-party image.
  */
 function normalizeLogo(value: unknown): ServiceCatalogLogo | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -135,7 +135,7 @@ function normalizeLogo(value: unknown): ServiceCatalogLogo | undefined {
 }
 
 function appIconUrlField(value: unknown): string | undefined {
-  return typeof value === "string" && isAppIconUrl(value) ? value : undefined;
+  return typeof value === "string" && isAppLogoUrl(value) ? value : undefined;
 }
 
 function httpsUrl(value: unknown): string | undefined {

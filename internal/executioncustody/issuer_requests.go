@@ -63,7 +63,7 @@ func (h *remoteIssuer) claimRequest(w http.ResponseWriter, r *http.Request, gran
 
 func (h *remoteIssuer) dispatch(w http.ResponseWriter, r *http.Request, grant CallerGrant, id uuid.UUID, action string) {
 	switch action {
-	case "worker-binding/pins", "worker-binding/sign", "worker-binding/local-grant", "worker-binding/predecessor-recovery":
+	case "worker-binding/pins", "worker-binding/sign", "worker-binding/local-grant", "worker-binding/predecessor-recovery", "worker-binding/connector-pairing":
 		var request workerBindingRequest
 		if !decodeIssuerRequest(w, r, &request) {
 			return

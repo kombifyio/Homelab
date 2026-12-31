@@ -172,9 +172,11 @@ func recognizePort(ctx context.Context, client *http.Client, scheme, origin stri
 	if probe.app = appcatalog.MatchHTTP(observations); probe.app != "" {
 		return probe
 	}
+	var favicon []byte
 	if icon, err := fetchPage(ctx, client, scheme, origin, "/favicon.ico", fingerprintFaviconLimit); err == nil &&
 		icon.observation.Status == http.StatusOK && !icon.truncated {
-		if probe.app = appcatalog.MatchFavicon(icon.observation.Body); probe.app != "" {
+		favicon = icon.observation.Body
+		if probe.app = appcatalog.MatchFavicon(favicon); probe.app != "" {
 			return probe
 		}
 	}
@@ -188,5 +190,6 @@ func recognizePort(ctx context.Context, client *http.Client, scheme, origin stri
 			return probe
 		}
 	}
+	probe.mark = readMark(ctx, client, scheme, origin, favicon, root.observation.Body)
 	return probe
 }

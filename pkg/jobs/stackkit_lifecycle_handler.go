@@ -55,6 +55,12 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			run.markAdvancedApplyNotDispatched(ctx)
 			return err
 		}
+		if run.req.AfterUpdateRead && !run.afterUpdateReadWanted(ctx) {
+			// Nothing was asked of the server, so nothing failed.
+			job.setStep("after_update_read_not_needed")
+			q.UpdateProgress(job.ID, 100, "Nothing was read from the server")
+			return nil
+		}
 		if err := run.resolveRelease(ctx); err != nil {
 			run.markAdvancedApplyNotDispatched(ctx)
 			return run.homeReachNotStarted(ctx, err)
@@ -204,6 +210,14 @@ func (run *stackKitLifecycleRun) admitRequest(ctx context.Context) error {
 		return run.identifyRestoreActivation()
 	}
 	return nil
+}
+
+func (run *stackKitLifecycleRun) afterUpdateReadWanted(ctx context.Context) bool {
+	if run.req.Operation != StackKitLifecycleVerify || run.cfg.AfterUpdateReadWanted == nil {
+		return false
+	}
+	wanted, err := run.cfg.AfterUpdateReadWanted(ctx, run.req, run.job.ID)
+	return err == nil && wanted
 }
 
 // requireStartableUpdate refuses a StackKits upgrade while updates are on hold

@@ -81,17 +81,24 @@ func backupProgramGone(workspace string) bool {
 	return err == nil && programGone(unitProgram(content, workspace))
 }
 
+// programGone reports that nothing exists at the path. The copy of an update
+// that is still there can mean that the update still runs, and works meanwhile.
 func programGone(program string) bool {
 	if program == "" {
 		return false
 	}
-	_, err := os.Stat(program)
-	return errors.Is(err, os.ErrNotExist) || strings.Contains(program, upgradeCopyFolder)
+	_, err := os.Lstat(program)
+	return errors.Is(err, os.ErrNotExist)
 }
 
-// readBackupUnit reads one unit file StackKits wrote for this home, never
-// through a link.
+// readBackupUnit reads one unit file StackKits wrote for the backup of this home.
 func readBackupUnit(name, digest string) (string, error) {
+	return readStackKitUnit(name, "# Managed-By=stackkit-local-backup-schedule/v1\n# Workspace-Digest=sha256:"+digest+"\n# Unit-Name="+name+"\n")
+}
+
+// readStackKitUnit reads one unit file that begins with the marker of StackKits,
+// never through a link.
+func readStackKitUnit(name, marker string) (string, error) {
 	directory, err := os.OpenRoot(backupUnitDir)
 	if err != nil {
 		return "", err
@@ -102,7 +109,7 @@ func readBackupUnit(name, digest string) (string, error) {
 		return "", err
 	}
 	if !before.Mode().IsRegular() {
-		return "", errors.New("the backup unit is not a regular file")
+		return "", errors.New("the unit is not a regular file")
 	}
 	file, err := directory.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0) // never waits for a pipe put there meanwhile
 	if err != nil {
@@ -111,15 +118,14 @@ func readBackupUnit(name, digest string) (string, error) {
 	defer func() { _ = file.Close() }()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(before, opened) {
-		return "", errors.New("the backup unit is not a regular file")
+		return "", errors.New("the unit is not a regular file")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxBackupUnit+1))
 	if err != nil || len(raw) > maxBackupUnit {
-		return "", errors.New("the backup unit cannot be read")
+		return "", errors.New("the unit cannot be read")
 	}
-	marker := "# Managed-By=stackkit-local-backup-schedule/v1\n# Workspace-Digest=sha256:" + digest + "\n# Unit-Name=" + name + "\n"
 	if !strings.HasPrefix(string(raw), marker) {
-		return "", errors.New("the backup unit is not the one StackKits wrote for this home")
+		return "", errors.New("the unit is not the one StackKits wrote")
 	}
 	return string(raw), nil
 }
@@ -177,6 +183,10 @@ func (o *Observer) lostBackup(ctx context.Context, workspace string, status []by
 		!stackkitcommand.HomeBackupReady(status) {
 		return repair, false
 	}
+	command, err := o.stackKit.InstalledCommand(ctx)
+	if err != nil {
+		return repair, false
+	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return repair, false
@@ -187,7 +197,7 @@ func (o *Observer) lostBackup(ctx context.Context, workspace string, status []by
 		return repair, false
 	}
 	defer release()
-	if _, err := root.Lstat(memberCustody); !errors.Is(err, os.ErrNotExist) {
+	if _, err := root.Lstat(memberCustody); !errors.Is(err, os.ErrNotExist) || agentpkg.HomeRunsHere(ctx, workspace) != nil {
 		return repair, false
 	}
 	change, err := readStackKitChange(root)
@@ -210,7 +220,7 @@ func (o *Observer) lostBackup(ctx context.Context, workspace string, status []by
 	case "enabled":
 		ok = signed.UnitDigest == repair.Units && signed.Program == program
 	case "prepared":
-		ok = o.keptBackupRepair() == repair && !programGone(signed.Program)
+		ok = o.keptBackupRepair() == repair && signed.Program == command
 	}
 	if !ok {
 		return repair, false
@@ -235,9 +245,12 @@ func (o *Observer) lostBackup(ctx context.Context, workspace string, status []by
 // failed three times within the hour, also after its repair, so this clears its
 // count: the first backup runs ten minutes later.
 func (o *Observer) backupProgramRestored(ctx context.Context, workspace, program string) bool {
+	if command, err := o.stackKit.InstalledCommand(ctx); err != nil || program != command {
+		return false
+	}
 	service, _, _ := backupUnit(workspace)
 	shown, err := showUnit(ctx, service)
-	if err != nil || shown["NeedDaemonReload"] != "no" || programGone(program) || program == "" ||
+	if err != nil || shown["NeedDaemonReload"] != "no" ||
 		!strings.Contains(shown["ExecStart"], "{ path="+program+" ; ") {
 		return false
 	}

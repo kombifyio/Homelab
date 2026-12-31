@@ -161,11 +161,6 @@ var betaFeatures = map[string]FeatureDefinition{
 		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
 		Description: "Dispatch an admitted sealed Paperwork move to its bound Guard node.",
 	},
-	"homelab.managed.apps.ionos.pool": {
-		Key: "homelab.managed.apps.ionos.pool", Name: "IONOS Managed Apps", DefaultValue: false,
-		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
-		Description: "Run curated tenant-isolated Managed Apps on an admitted IONOS worker.",
-	},
 	"homelab.managed.apps.fly.machines": {
 		Key: "homelab.managed.apps.fly.machines", Name: "Fly.io Managed Apps", DefaultValue: false,
 		RiskLevel: RiskLevelHigh, Category: CategoryBeta,

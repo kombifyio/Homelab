@@ -226,7 +226,7 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 			httpx.RecordDependencyFailure(e, "workers.register.guard_identity", issueErr)
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to bind the Guard identity key", nil)
 		}
-		guardIdentity = &guardEnrollmentIdentity{State: issued.State, AttemptID: issued.AttemptID, Thumbprint: issued.Thumbprint}
+		guardIdentity = &guardEnrollmentIdentity{State: issued.State, AttemptID: issued.AttemptID, Thumbprint: issued.Thumbprint, Enrollment: issued.CredentialEpoch}
 	}
 	var issuedIdentity *grpcserver.IssuedIdentity
 	if h.agentIdentityIssuer != nil {
@@ -326,6 +326,7 @@ func (h workerRouteHandlers) repeatGuardRegistration(e *httpx.Event, req workerR
 		AgentToken: agentToken,
 		GuardIdentity: &guardEnrollmentIdentity{
 			State: reissued.State, AttemptID: reissued.AttemptID, Thumbprint: reissued.Thumbprint,
+			Enrollment: reissued.CredentialEpoch,
 		},
 	})
 }

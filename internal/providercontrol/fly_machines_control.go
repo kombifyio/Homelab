@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -315,8 +316,10 @@ func isDefinitiveFlyCreateRefusal(err error) bool {
 		apiErr.StatusCode != http.StatusConflict
 }
 
+var managedAppIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
 func flyIdentifierValid(value string) bool {
-	return ionosPoolIdentifier.MatchString(value) && !strings.Contains(value, "..")
+	return managedAppIdentifier.MatchString(value) && !strings.Contains(value, "..")
 }
 
 func flyMachineCustodyHash(tenantID, subjectID, generationID, appID, flyApp, flyNetwork string) string {

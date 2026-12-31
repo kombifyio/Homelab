@@ -97,6 +97,48 @@ func AppliedSpecPath(folder string) string {
 	return present[0]
 }
 
+// backupAuthorization is the record of the scheduled backup, which StackKits
+// writes with every Apply, relative to the folder.
+const backupAuthorization = ".stackkit/backups/schedule/authorization.json"
+
+// ProvenSpecPath is the absolute path of the StackSpec the last completed Apply
+// of the home in folder really read, or "" when no record of StackKits shows it.
+// Unlike AppliedSpecPath it never takes the most likely one.
+func ProvenSpecPath(folder string) string {
+	var access, plan struct {
+		PlanHash string `json:"planHash"`
+		SpecHash string `json:"specHash"`
+	}
+	raw, err := ReadFile(folder, AccessManifest, MaxRecordBytes)
+	if err != nil || json.Unmarshal(raw, &access) != nil || access.PlanHash == "" {
+		return ""
+	}
+	var backup struct {
+		Binding struct {
+			SpecPath string `json:"specPath"`
+			Lineage  struct {
+				Binding struct {
+					PlanHash string `json:"planHash"`
+				} `json:"binding"`
+			} `json:"lineage"`
+		} `json:"binding"`
+	}
+	raw, err = ReadFile(folder, backupAuthorization, MaxRecordBytes)
+	if err == nil && json.Unmarshal(raw, &backup) == nil && backup.Binding.Lineage.Binding.PlanHash == access.PlanHash && filepath.IsAbs(backup.Binding.SpecPath) {
+		return filepath.Clean(backup.Binding.SpecPath)
+	}
+	raw, err = ReadFile(folder, ResolvedPlan, MaxRecordBytes)
+	if err != nil || json.Unmarshal(raw, &plan) != nil || plan.PlanHash != access.PlanHash {
+		return ""
+	}
+	name := AppliedSpecPath(folder)
+	raw, err = ReadFile(folder, name, maxSpecBytes)
+	if err != nil || fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) != plan.SpecHash {
+		return ""
+	}
+	return filepath.Join(folder, name)
+}
+
 // ReadFile reads one bounded regular file of a home. It follows no link and
 // never leaves the folder, whatever an account that can change the folder
 // swaps in meanwhile.

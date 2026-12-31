@@ -3,6 +3,8 @@
   // popup). The host frames it and hears about it through the creation event
   // contract; wizard, recommendation and lifecycle stay here. Without a process
   // the module only waits, so a host can warm it before a person opens it.
+  import { companion } from "#lib/creation/companion.js";
+  import { beforeNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import { tr } from "#lib/i18n.svelte.js";
   import AddUseCasesFlow from "#lib/components/hub/AddUseCasesFlow.svelte";
@@ -30,6 +32,9 @@
   const entry = $derived(parseCreationEntry(params));
   provideCreationEntry(() => entry);
   markCreationHosted();
+  beforeNavigate(({ cancel }) => {
+    if (companion) cancel();
+  });
   const initialConfig = $derived(creationUseCaseWizardConfig(params));
   // Steps and targets live in the address; only a new entry starts over.
   const entryKey = $derived(
@@ -121,16 +126,18 @@
           <ConfigurationFlow {initialConfig} embedded />
         {/if}
       {/key}
-      <div class="shrink-0 px-5 pb-2">
-        <button
-          type="button"
-          class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-          data-testid="creation-embed-open-full"
-          onclick={openFull}
-        >
-          {tr("creation.embed.continueFull")}
-        </button>
-      </div>
+      {#if !companion}
+        <div class="shrink-0 px-5 pb-2">
+          <button
+            type="button"
+            class="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            data-testid="creation-embed-open-full"
+            onclick={openFull}
+          >
+            {tr("creation.embed.continueFull")}
+          </button>
+        </div>
+      {/if}
     {/if}
   {/if}
 </div>

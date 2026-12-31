@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/securityupdate"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/homelab/pkg/stackkitsupdate"
 )
@@ -417,6 +418,102 @@ func (o *Orchestrator) EvaluateStackKitsUpdate(ctx context.Context, tenantID, wo
 	}
 	o.log.Info("stackkits_update_started", "worker_id", workerID, "stack_id", worker.StackID, "release", available, "trigger", string(start), "job_id", jobID)
 	return jobID, nil
+}
+
+// appliedStateRetry is how long a home whose state could not be read after an
+// update waits for the next try.
+const appliedStateRetry = 6 * time.Hour
+
+// VerifyAfterStackKitsUpdate reads anew what a home runs after an update or a way
+// back. The change itself proves no list of applications, so the record stays
+// unverified, and nothing that needs an installed application finds one, until a
+// Verify with the release the node now runs. A server the owner stopped or gives
+// up is left alone. It returns the started job, if any.
+func (o *Orchestrator) VerifyAfterStackKitsUpdate(ctx context.Context, tenantID, workerID string) (string, error) {
+	reads, ok := firstStore[controlplane.AppliedStateReads]([]any{o.cfg.StackStore, o.stackStore, o.workerStore, o.jobStore})
+	servers := o.canonicalServerRuntimeStore()
+	if !ok || servers == nil {
+		return "", nil
+	}
+	worker, err := o.ownedStackKitsWorker(ctx, tenantID, "", workerID)
+	if err != nil || strings.TrimSpace(worker.StackID) == "" || strings.TrimSpace(worker.OwnerSubjectID) == "" {
+		return "", err
+	}
+	unread, err := reads.UnreadAppliedStates(ctx, tenantID, worker.StackID)
+	if errors.Is(err, controlplane.ErrAppliedStateNotProvisioned) || err == nil && len(unread) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	installed, _ := jobs.ReportedStackKitsReleases(worker)
+	target, recorded := controlplane.WorkerStackKitsTargetOf(worker)
+	if installed == "" || controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed) != "" ||
+		recorded && target.Outcome == controlplane.StackKitsTargetSucceeded && stackKitsReleaseLowers(target.Version, installed) {
+		return "", nil // the node does not run the release of the update yet
+	}
+	readable, err := o.readableNodes(ctx, servers, tenantID, workerID, worker.StackID, unread)
+	if err != nil {
+		return "", err
+	}
+	for _, node := range readable {
+		claimed, err := reads.ClaimAppliedStateRead(ctx, tenantID, workerID, worker.StackID, node, appliedStateRetry)
+		if err != nil || !claimed {
+			return "", err
+		}
+		// A start that fails waits like a Verify that fails.
+		jobID, err := o.EnqueueStackKitLifecycle(ctx, jobs.StackKitLifecycleRequest{
+			StackID: worker.StackID, TenantID: tenantID, OwnerID: worker.OwnerSubjectID, AgentID: workerID,
+			Operation: jobs.StackKitLifecycleVerify, AfterUpdateRead: true,
+		})
+		if err != nil {
+			return "", fmt.Errorf("read the home after its update: %w", err)
+		}
+		o.log.Info("applied_state_verify_started", "worker_id", workerID, "stack_id", worker.StackID, "release", installed, "job_id", jobID)
+		return jobID, nil
+	}
+	return "", nil
+}
+
+// readableNodes returns the unread nodes on the worker's own server, none while
+// the owner stopped it or gives it up.
+func (o *Orchestrator) readableNodes(ctx context.Context, servers controlplane.ServerRuntimeStore, tenantID, workerID, stackID string, unread []controlplane.UnreadAppliedState) ([]controlplane.UnreadAppliedState, error) {
+	deployment, err := servers.ListServerRuntimesByTenant(ctx, tenantID, stackID)
+	if err != nil {
+		return nil, err
+	}
+	var readable []controlplane.UnreadAppliedState
+	for _, server := range jobs.AppliedStateActiveServers(deployment, stackID) {
+		if server.WorkerID != workerID || server.LifecycleState != string(serverregistry.LifecycleActive) ||
+			server.DesiredState != string(serverregistry.DesiredRunning) {
+			continue
+		}
+		for _, node := range unread {
+			if jobs.AppliedStateServerForNode(deployment, stackID, node.NodeRef) == server.ID {
+				readable = append(readable, node)
+			}
+		}
+	}
+	return readable, nil
+}
+
+// afterUpdateReadWanted looks once more when the read starts, which can be long
+// after VerifyAfterStackKitsUpdate asked for it.
+func (o *Orchestrator) afterUpdateReadWanted(ctx context.Context, req jobs.StackKitLifecycleRequest, jobID string) (bool, error) {
+	reads, ok := firstStore[controlplane.AppliedStateReads]([]any{o.cfg.StackStore, o.stackStore, o.workerStore, o.jobStore})
+	servers := o.canonicalServerRuntimeStore()
+	if !ok || servers == nil {
+		return false, nil
+	}
+	unread, err := reads.UnreadAppliedStates(ctx, req.TenantID, req.StackID)
+	if err != nil {
+		return false, err
+	}
+	readable, err := o.readableNodes(ctx, servers, req.TenantID, req.AgentID, req.StackID, unread)
+	if err != nil || len(readable) == 0 {
+		return false, err
+	}
+	return reads.AppliedStateReadAlone(ctx, req.TenantID, req.StackID, jobID)
 }
 
 // securityRemoteActionAdmitted asks the remote-action guard whether kombify may

@@ -180,6 +180,7 @@ func (c ControlPlane) Resolve(ctx context.Context, tenantID, workerID, serverID 
 	subject.IdentityState = identity.State
 	subject.Thumbprint = identity.Thumbprint
 	subject.CredentialEpoch = identity.CredentialEpoch
+	subject.KeyReset = identity.KeyReset
 	return subject, nil
 }
 

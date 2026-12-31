@@ -365,7 +365,14 @@
     {/each}
   </ul>
 
-  <GuardBackupHistory {server} {stackId} {agentId} {serverName} {onChanged} />
+  <GuardBackupHistory
+    {server}
+    {stackId}
+    {agentId}
+    {serverName}
+    {now}
+    {onChanged}
+  />
 
   {#if notices.length > 0}
     <div

@@ -415,7 +415,7 @@ function applyDraft(
   host.setDraftRestored(true);
 }
 
-export function keepDraft(host: DraftHost): void {
+export function keepDraft(host: DraftHost, onEdit: () => void): void {
   // Manual navigation away from the automatically opened managed-return step
   // ends automatic-step suppression so returning there later counts as work.
   $effect(() => {
@@ -434,6 +434,7 @@ export function keepDraft(host: DraftHost): void {
     const { draftKey, isDeploying } = host.options;
     if (!draftKey || isDeploying || host.draftLoading) return;
     const answers = $state.snapshot(host.config) as StackConfig;
+    onEdit();
     const step = host.nav.current;
     if (
       !host.userEdited &&

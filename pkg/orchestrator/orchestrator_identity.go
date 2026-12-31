@@ -22,6 +22,20 @@ var ErrIdentityServerOffline = errors.New("identity controller is offline")
 // is too old for the owner recovery operations.
 var ErrOwnerRecoveryUnsupported = errors.New("the installed Guard or StackKits does not support owner recovery")
 
+// IdentityOperationError is an identity operation the server refused. ReasonCode
+// is one of the fixed agent link codes, empty for every other answer.
+type IdentityOperationError struct {
+	ExitCode   int32
+	ReasonCode string
+}
+
+func (e *IdentityOperationError) Error() string {
+	if e.ReasonCode == "" {
+		return fmt.Sprintf("StackKits identity operation failed (exit code %d)", e.ExitCode)
+	}
+	return fmt.Sprintf("StackKits identity operation failed (exit code %d, %s)", e.ExitCode, e.ReasonCode)
+}
+
 // StackKitIdentityCommandRequest is the closed synchronous identity operation
 // admitted for one exact Owner-owned StackKit runtime.
 type StackKitIdentityCommandRequest struct {
@@ -207,7 +221,7 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 	if !result.Success {
 		// A valid failed/denied envelope describes a failed effect, not a
 		// successful transport operation. Never acknowledge a removal from it.
-		return nil, fmt.Errorf("StackKits identity operation failed (exit code %d)", result.ExitCode)
+		return nil, &IdentityOperationError{ExitCode: result.ExitCode, ReasonCode: stackkitcommand.AgentLinkFailureReason(result)}
 	}
 	return result, nil
 }
@@ -231,6 +245,23 @@ func (o *Orchestrator) SupportsOwnerRecovery(ctx context.Context, tenantID, owne
 		return false, err
 	}
 	return o.guardSupportsOwnerRecovery(ctx, stack, binding)
+}
+
+// SupportsAgentLinkAttempts reports whether the identity runtime of an Owner's
+// deployment answers numbered agent link attempts. It performs no node effect.
+func (o *Orchestrator) SupportsAgentLinkAttempts(ctx context.Context, tenantID, ownerID, deploymentID string) (bool, error) {
+	stack, binding, err := o.ownedIdentityRuntime(ctx, tenantID, ownerID, deploymentID)
+	if err != nil {
+		return false, err
+	}
+	if o.workerStore == nil {
+		return false, ErrStackKitLifecycleUnavailable
+	}
+	worker, err := o.workerStore.GetWorker(ctx, stack.tenantID, binding.WorkerID)
+	if err != nil {
+		return false, err
+	}
+	return advertisesStackKitCapabilities(worker, stackkitcommand.AgentLinkAttemptCapability), nil
 }
 
 func (o *Orchestrator) ownedIdentityRuntime(ctx context.Context, tenantID, ownerID, deploymentID string) (*orchestratorStack, stackKitLifecycleAgentBinding, error) {

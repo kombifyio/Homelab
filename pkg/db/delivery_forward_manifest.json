@@ -452,6 +452,10 @@
     {
       "version": "275_own_application_recipes.sql",
       "sha256": "a6981314ae27c1661d3a5c3837c2bd1961d65d56eb9121d85e8e923c8ccf0b8f"
+    },
+    {
+      "version": "276_guard_key_continuity.additive.sql",
+      "sha256": "9c1992aae6f948f9bde56be9475a391fbfdc7aedd33de8ccefbc0f44a4259e39"
     }
   ],
   "database_target": "core",

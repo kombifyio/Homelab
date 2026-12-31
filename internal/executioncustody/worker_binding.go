@@ -24,6 +24,9 @@ type workerBindingRequest struct {
 	// provider recomputes its scope and lifetime; only the request's tenant,
 	// worker, server and candidate commands are taken from the caller.
 	Predecessor *guardbinding.PredecessorRecovery
+	// ConnectorPairing asks for the statement that lets a server ask for its
+	// connector's pairing; the provider sets its lifetime itself.
+	ConnectorPairing *guardbinding.ConnectorPairingGrant
 }
 
 // WorkerBindingSigner retains public pins and request cancellation only. The
@@ -97,6 +100,21 @@ func (s *WorkerBindingSigner) SignPredecessorRecovery(recovery *guardbinding.Pre
 		return errors.New("predecessor recovery signature does not match retained pin")
 	}
 	*recovery = result
+	return nil
+}
+
+func (s *WorkerBindingSigner) SignConnectorPairing(grant *guardbinding.ConnectorPairingGrant) error {
+	if grant == nil || grant.TenantID != s.tenant || grant.WorkerID != s.worker {
+		return errors.New("connector pairing scope denied")
+	}
+	var result guardbinding.ConnectorPairingGrant
+	if err := s.remote.call(s.ctx, "worker-binding/connector-pairing", workerBindingRequest{TenantID: s.tenant, WorkerID: s.worker, ConnectorPairing: grant}, &result); err != nil {
+		return err
+	}
+	if result.Verify(s.pins, guardbinding.GuardIdentity{TenantID: s.tenant, WorkerID: s.worker, ServerID: grant.ServerID, Enrollment: grant.Enrollment}, time.Now()) != nil {
+		return errors.New("connector pairing signature does not match retained pin")
+	}
+	*grant = result
 	return nil
 }
 
@@ -183,6 +201,21 @@ func (p *Provider) serveWorkerBinding(w http.ResponseWriter, r *http.Request, gr
 	if recovery := request.Predecessor; recovery != nil && r.URL.Path == remotePath+"worker-binding/predecessor-recovery" {
 		canonical, ok := p.predecessorRecovery(r, grant, worker, recovery)
 		if !ok || signer.SignPredecessorRecovery(canonical) != nil {
+			deny()
+			return
+		}
+		_ = json.NewEncoder(w).Encode(canonical)
+		return
+	}
+	if pairing := request.ConnectorPairing; pairing != nil && r.URL.Path == remotePath+"worker-binding/connector-pairing" {
+		serverID := workerServerID(worker)
+		identity, err := controlplane.NewPostgresStore(p.AuditDatabase).GetWorkerIdentity(r.Context(), grant.TenantID, worker.ID)
+		if err != nil || identity == nil || pairing.Enrollment != identity.CredentialEpoch {
+			deny()
+			return
+		}
+		canonical := guardbinding.NewConnectorPairingGrant(grant.TenantID, worker.ID, serverID, identity.CredentialEpoch, time.Now())
+		if serverID == "" || pairing.ServerID != serverID || signer.SignConnectorPairing(&canonical) != nil {
 			deny()
 			return
 		}

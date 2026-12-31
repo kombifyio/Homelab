@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kombifyio/homelab/internal/ionospooltunnel"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
@@ -42,7 +41,6 @@ type HealthDependencies struct {
 	// to other kombify services with. Like the two below it is reported and
 	// never fails readiness: everything else still works.
 	ServiceIdentity *ServiceIdentityStatus
-	IONOSSharedPool func() ionospooltunnel.Status
 	FlyMachines     func() providercontrol.FlyMachinesStatus
 }
 
@@ -234,9 +232,6 @@ func RegisterHealthRoutesWithDeps(r *httpx.Router, version string, buildRevision
 		if deps != nil && deps.ServiceIdentity != nil {
 			payload["service_identity"] = deps.ServiceIdentity
 		}
-		if deps != nil && deps.IONOSSharedPool != nil {
-			payload["ionos_shared_pool"] = deps.IONOSSharedPool()
-		}
 		if deps != nil && deps.FlyMachines != nil {
 			payload["fly_machines"] = deps.FlyMachines()
 		}
@@ -285,12 +280,6 @@ func RegisterHealthRoutesWithDeps(r *httpx.Router, version string, buildRevision
 			checks["grpc"] = deps.GRPCRunning()
 		}
 
-		var poolStatus *ionospooltunnel.Status
-		if deps != nil && deps.IONOSSharedPool != nil {
-			status := deps.IONOSSharedPool()
-			poolStatus = &status
-		}
-
 		var flyStatus *providercontrol.FlyMachinesStatus
 		if deps != nil && deps.FlyMachines != nil {
 			status := deps.FlyMachines()
@@ -320,9 +309,6 @@ func RegisterHealthRoutesWithDeps(r *httpx.Router, version string, buildRevision
 		payload["database_detail"] = dbStatus
 		if deps != nil && deps.ServiceIdentity != nil {
 			payload["service_identity"] = deps.ServiceIdentity
-		}
-		if poolStatus != nil {
-			payload["ionos_shared_pool"] = poolStatus
 		}
 		if flyStatus != nil {
 			payload["fly_machines"] = flyStatus

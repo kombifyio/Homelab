@@ -422,9 +422,45 @@ func colonRecords(path string, fields int) ([][]string, error) {
 	return records, scanner.Err()
 }
 
+// localEngine is the socket of the container engine of this server.
+const localEngine = "unix:///var/run/docker.sock"
+
+// HomeAccountFolder reports whether folder is the home folder of root or of the
+// account that owns workspace: StackKits was applied there as one of the two.
+func HomeAccountFolder(workspace, folder string) bool {
+	info, err := os.Lstat(workspace)
+	if err != nil {
+		return false
+	}
+	accounts, err := hostHome.administrators()
+	uid, _, ok := fileOwner(info)
+	return err == nil && ok && slices.ContainsFunc(accounts, func(account hostAccount) bool {
+		return (account.uid == 0 || account.uid == uid) && account.home == folder
+	})
+}
+
+// HomeRunsHere reads from the container engine right now that the core of the
+// home in workspace runs on this server, and no other one. The folder alone does
+// not prove it: a stopped home and a copy of one have the same records.
+func HomeRunsHere(ctx context.Context, workspace string) error {
+	folders, err := coreFolders(ctx, "--filter", "status=running")
+	if err != nil {
+		return err
+	}
+	if len(folders) != 1 || folders[0] != workspace {
+		return errors.New("the core of this home does not run on this server")
+	}
+	return nil
+}
+
 // coreContainerFolders reads which folders the StackKits core containers of
-// this host were started from. The argument list is constant.
+// this host were started from, running or stopped.
 func coreContainerFolders(ctx context.Context) ([]string, error) {
+	return coreFolders(ctx, "--all")
+}
+
+// coreFolders lists them for one of the two constant selections above.
+func coreFolders(ctx context.Context, selection ...string) ([]string, error) {
 	docker, err := exec.LookPath("docker")
 	if err != nil {
 		return nil, err
@@ -434,8 +470,10 @@ func coreContainerFolders(ctx context.Context) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, homeDockerTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, docker, "ps", "--all", "--format", // #nosec G204 -- constant argv.
-		`{{.Label "com.docker.compose.project"}}`+"\t"+`{{.Label "com.docker.compose.project.working_dir"}}`)
+	// Only the engine of this server counts. The option wins over a context that
+	// the configuration of root or DOCKER_HOST names.
+	command := exec.CommandContext(ctx, docker, slices.Concat([]string{"--host", localEngine, "ps"}, selection, []string{"--format", // #nosec G204 -- constant argv.
+		`{{.Label "com.docker.compose.project"}}` + "\t" + `{{.Label "com.docker.compose.project.working_dir"}}`})...)
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "HOME=/root"}
 	output := newBoundedStackKitBuffer(1 << 20)
 	command.Stdout, command.Stderr = output, io.Discard

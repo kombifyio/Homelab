@@ -68,6 +68,7 @@ func collectHost(ctx context.Context, configuredPublicIP string) (Host, error) {
 		SSHHostKeys:      observedSSHHostKeys(),
 		Network:          collectNetwork(ctx, firstNonEmpty(localIP, privateIP, publicIP)),
 		Volumes:          ObserveDataVolumes(ctx),
+		Drives:           ObserveHostDrives(ctx),
 		StorageCapacity:  ObserveDataRootStorageCapacity(ctx),
 	}, nil
 }

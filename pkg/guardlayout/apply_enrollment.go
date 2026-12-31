@@ -157,6 +157,9 @@ func captureBindingPins(opts *Options, enrollment string, info fs.FileInfo) erro
 		RuntimeAgentID string                     `json:"runtime_agent_id"`
 		AgentToken     string                     `json:"agent_token"`
 		Keys           []guardbinding.PinnedKey   `json:"binding_signing_keys"`
+		Identity       struct {
+			Enrollment int64 `json:"enrollment"`
+		} `json:"identity"`
 	}
 	var doc struct {
 		enrollmentKeys
@@ -179,6 +182,7 @@ func captureBindingPins(opts *Options, enrollment string, info fs.FileInfo) erro
 		!id.AgreesWith(doc.Data.GuardIdentity) || !id.AgreesWith(doc.Data.Channel) {
 		id = guardbinding.GuardIdentity{}
 	}
+	id.Enrollment = selection.Identity.Enrollment
 	root, err := privatefs.Open(opts.path(ExecutorStateDir))
 	if err != nil {
 		return err

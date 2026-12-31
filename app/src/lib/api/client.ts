@@ -1,3 +1,4 @@
+import { companion, companionRequest } from "#lib/creation/companion.js";
 /**
  * kombify-Homelab API Client - Core Utilities
  *
@@ -673,7 +674,7 @@ export async function fetchApi<T>(
 
   // SaaS data-plane calls must go through the Cloudflare gateway with a real
   // Auth0 API token so the edge signs identity and entitlement flags.
-  let gatewayUrl = gatewayUrlFor(endpoint, method);
+  let gatewayUrl = companion ? null : gatewayUrlFor(endpoint, method);
   if (gatewayUrl) {
     // The first request must read the service's channel answer before it can
     // reach the shared Gateway. An empty or unknown bootstrap answer must never
@@ -796,13 +797,18 @@ export async function fetchApi<T>(
   // The shared session renewal layer: a request whose session needs renewal
   // renews once for all waiting requests and is replayed once; pages never
   // interpret the signal themselves.
-  const response = await fetchWithSessionRenewal(send, {
-    viaGateway: Boolean(gatewayUrl),
-    url,
-    method,
-    pendingMessage: tr("sessionRenewal.pending"),
-    once,
-  });
+  const response =
+    companion &&
+    endpoint.startsWith("/api/v1/") &&
+    !mustStaySameOrigin(endpoint, method)
+      ? await companionRequest(endpoint, { ...fetchOptions, method }, timeoutMs)
+      : await fetchWithSessionRenewal(send, {
+          viaGateway: Boolean(gatewayUrl),
+          url,
+          method,
+          pendingMessage: tr("sessionRenewal.pending"),
+          once,
+        });
 
   if (!response.ok) {
     const error = await parseApiErrorResponse(response, {

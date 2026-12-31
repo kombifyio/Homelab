@@ -41,6 +41,7 @@ type guardEnrollmentIdentity struct {
 	State      string
 	AttemptID  string
 	Thumbprint string
+	Enrollment int64
 }
 
 // issueRuntimeAgentToken creates the persistent per-worker credential returned
@@ -146,6 +147,9 @@ func (h workerRouteHandlers) workerEnrollmentResponse(e *httpx.Event, ctx worker
 			"state":          ctx.GuardIdentity.State,
 			"attempt_id":     ctx.GuardIdentity.AttemptID,
 			"key_thumbprint": ctx.GuardIdentity.Thumbprint,
+			// Root keeps this number: a statement for an earlier enrollment
+			// of the same server is refused.
+			"enrollment": ctx.GuardIdentity.Enrollment,
 			// The credential is active for the token exchange immediately and
 			// confirmed by its first successful, proof-authenticated use.
 			"confirmation": "first-proof-authenticated-request",

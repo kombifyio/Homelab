@@ -1,14 +1,17 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -117,13 +120,21 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 			return ReadOnlyResult{}, err
 		}
 	}
+	run.Dir = dir
+	return runInstalledReadOnly(runCtx, release, run, timeout)
+}
+
+// runInstalledReadOnly runs the release. Its caller holds the runtime.
+func runInstalledReadOnly(ctx context.Context, release stackkitrelease.Release, run ReadOnlyRun, timeout time.Duration) (ReadOnlyResult, error) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	stdout := newBoundedStackKitBuffer(MaxReadOnlyOutputBytes)
 	stderr := newBoundedStackKitBuffer(64 << 10)
 	process := newStackKitProcess(runCtx, release.BinaryPath(), run.Args...)
 	if run.Undoes {
 		configureTerminatingStackKitProcess(process, applicationUpdateRollbackGrace)
 	}
-	process.Dir = dir
+	process.Dir = run.Dir
 	process.Env = stackKitChildEnvironment(os.Environ())
 	// An observation never wakes a stopped engine, whatever the release asks. A
 	// run that finishes approved work on the home may need the engine.
@@ -158,17 +169,32 @@ var (
 // are restated with every control poll, so one answer per release is kept; a
 // probe that could not run is not an answer.
 func (executor *StackKitExecutor) drivesSupported(release string) bool {
-	if known, ok := executor.driveSupport.Load(release); ok {
+	return executor.releaseHelpShows(&executor.driveSupport, release, []string{"drive", "--help"}, driveUseHelpLine, driveSyncHelpLine)
+}
+
+var agentLinkAttemptHelpLine = regexp.MustCompile(`(?m)^\s+--attempt\s`)
+
+// agentLinkAttemptsSupported reports whether the pinned release answers a
+// numbered agent link attempt, decided and kept like drivesSupported.
+func (executor *StackKitExecutor) agentLinkAttemptsSupported(release string) bool {
+	return executor.releaseHelpShows(&executor.agentLinkAttempts, release, []string{"identity", "agent-link", "install", "--help"}, agentLinkAttemptHelpLine)
+}
+
+func (executor *StackKitExecutor) releaseHelpShows(answers *sync.Map, release string, args []string, lines ...*regexp.Regexp) bool {
+	if known, ok := answers.Load(release); ok {
 		return known.(bool)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
 	defer cancel()
-	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"drive", "--help"}, Timeout: hostSecurityHelpTimeout})
+	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: args, Timeout: hostSecurityHelpTimeout})
 	if err != nil {
 		return false
 	}
-	supported := result.ExitCode == 0 && driveUseHelpLine.Match(result.Stdout) && driveSyncHelpLine.Match(result.Stdout)
-	executor.driveSupport.Store(release, supported)
+	supported := result.ExitCode == 0
+	for _, line := range lines {
+		supported = supported && line.Match(result.Stdout)
+	}
+	answers.Store(release, supported)
 	return supported
 }
 
@@ -198,6 +224,82 @@ func (executor *StackKitExecutor) PinnedBinarySHA256() string {
 		return ""
 	}
 	return pin.BinarySHA256
+}
+
+// InstalledCommand is the path of the installed StackKits CLI for a unit that
+// root runs: the release the pin names, with its bytes checked, at a path that
+// only root can change and that no link leads elsewhere.
+func (executor *StackKitExecutor) InstalledCommand(ctx context.Context) (string, error) {
+	release, err := executor.resolveInstalledRelease(ctx)
+	if err != nil {
+		return "", err
+	}
+	return rootOnlyCommand(release)
+}
+
+// RootOnlyChanges reports a file or folder that belongs to root and that no group
+// and nobody else can change.
+func RootOnlyChanges(info os.FileInfo) bool {
+	uid, _, ok := fileOwner(info)
+	return ok && uid == 0 && info.Mode()&0o022 == 0
+}
+
+func rootOnlyCommand(release stackkitrelease.Release) (string, error) {
+	command := release.BinaryPath()
+	if !filepath.IsAbs(command) || filepath.Clean(command) != command {
+		return "", errors.New("the installed StackKits command has no plain path")
+	}
+	for step := command; ; step = filepath.Dir(step) {
+		info, err := os.Lstat(step)
+		if err != nil {
+			return "", err
+		}
+		if step == command && (!info.Mode().IsRegular() || info.Mode()&0o111 == 0) || step != command && !info.IsDir() {
+			return "", fmt.Errorf("%s is not a plain file or folder", step)
+		}
+		if !RootOnlyChanges(info) {
+			return "", fmt.Errorf("not root alone can change %s", step)
+		}
+		if filepath.Dir(step) == step {
+			return command, nil
+		}
+	}
+}
+
+// HoldNetworkRebind is InstalledCommand for the network watcher. It asks that
+// command whether it has the one the watcher runs, and keeps the installed
+// release as it is until the caller calls release.
+func (executor *StackKitExecutor) HoldNetworkRebind(ctx context.Context) (command string, supported bool, release func(), err error) {
+	// Brings an old pin into its current form, which needs the runtime alone.
+	if _, err := executor.resolveInstalledRelease(ctx); err != nil {
+		return "", false, nil, err
+	}
+	executor.mu.RLock()
+	lockCtx, cancel := context.WithTimeout(ctx, hostSecurityHelpTimeout)
+	defer cancel()
+	unlock, err := executor.lockRuntime(lockCtx, false)
+	if err != nil {
+		executor.mu.RUnlock()
+		return "", false, nil, err
+	}
+	release = func() {
+		unlock()
+		executor.mu.RUnlock()
+	}
+	installed, err := executor.releaseCache().ResolvePin(executor.pinPath)
+	if err == nil {
+		command, err = rootOnlyCommand(installed)
+	}
+	var result ReadOnlyResult
+	if err == nil {
+		result, err = runInstalledReadOnly(ctx, installed, ReadOnlyRun{Args: []string{"network", "rebind", "--help"}, Dir: os.TempDir()}, hostSecurityHelpTimeout)
+	}
+	if err != nil {
+		release()
+		return "", false, nil, err
+	}
+	supported = result.ExitCode == 0 && bytes.Contains(result.Stdout, []byte("--auto")) && bytes.Contains(result.Stdout, []byte("--yes"))
+	return command, supported, release, nil
 }
 
 var backupEnsureHelpLine = regexp.MustCompile(`(?m)^\s+ensure\s`)

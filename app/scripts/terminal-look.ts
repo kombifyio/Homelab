@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import type { Plugin } from "vite";
 import type { CanonicalServer } from "../src/lib/api/registry.js";
+import { agentLinkLook, agentLinkTooSoon } from "./agent-link-look.js";
 import { driveRefusals, drivesLook } from "./drives-look.js";
 import { homeReachLook } from "./home-reach-look.js";
 import { serverRecoveryLook } from "./server-recovery-look.js";
@@ -50,6 +51,8 @@ function canonicalServer(id: string, name: string) {
     mutations_allowed: true,
     allowed_actions: [],
     stack_actions: [],
+    capabilities: { home_names: { domain: "lab.home" } },
+    reach: agentLinkLook(id),
     created_at: AT,
     updated_at: AT,
   };
@@ -388,6 +391,26 @@ export function terminalLook(backend: string, flagOn = true): Plugin {
           );
           return send(answer.status, answer.body);
         }
+        const assistant =
+          /^\/api\/v1\/servers\/(look-[a-z-]+)\/reach\/agent-link\/confirmation$/.exec(
+            path,
+          )?.[1];
+        if (assistant && req.method === "POST" && agentLinkTooSoon(assistant))
+          return send(429, {
+            error: {
+              code: "RATE_LIMITED",
+              message: "The last try failed a moment ago",
+              details: { reason_code: "agent_link_too_soon" },
+            },
+          });
+        if (assistant && req.method === "POST")
+          return send(202, { data: agentLinkLook(assistant, true) });
+        const looked =
+          /^\/api\/v1\/servers\/(look-[a-z-]+)\/reach\/agent-link\/look$/.exec(
+            path,
+          )?.[1];
+        if (looked && req.method === "POST")
+          return send(200, { data: agentLinkLook(looked) });
         const settings = serverRecoveryLook(path, req, AT);
         if (settings)
           return send(settings.status, { data: settings.data }, settings.headers);

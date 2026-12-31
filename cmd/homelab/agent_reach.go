@@ -43,11 +43,12 @@ func startGuardReach(ctx context.Context, cfg *agentModeConfig, enrollment agent
 			paperwork = agent.PaperworkSignInCustody{Executor: stackkits, Workspace: workspace, Bundle: bundle}
 		}
 	}
+	connector, _ := execution.postureObserver().(reachagent.ConnectorPairer)
 	reach, err := reachagent.New(reachagent.Config{
 		ExchangeURL: exchangeURL, HTTPClient: identity.httpClient(20 * time.Second), Manager: manager,
 		WorkerID: enrollment.RuntimeAgentID, ServerID: enrollment.ServerID, TenantID: enrollment.TenantID,
 		Version: version, ManageRelay: strings.TrimSpace(cfg.kombifyMeAPIKey) == "", Logger: log,
-		PaperworkSignIn: paperwork,
+		PaperworkSignIn: paperwork, Connector: connector,
 	})
 	if err != nil {
 		log.Warn("guard_reach_unavailable", "error", err.Error())

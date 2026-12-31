@@ -36,6 +36,24 @@ export const COPY_START_MS = 5 * 60_000;
 // up to two minutes; its answer is collected this often.
 export const REFRESH_CHECKS = { everyMs: 3_000, rereads: 40 };
 
+// Only choose a drive that can be used without erasing it. Preserve an
+// existing library first. Size is not a measurement of free space.
+export function preferredDrive(
+  drives: readonly ServerDrive[],
+  media: MediaFolder | null,
+) {
+  if (media?.change) return;
+  const ready = drives.filter((drive) => drive.state === "ready");
+  return (
+    ready.find(
+      (drive) =>
+        drive.use === "media" &&
+        !!media?.folder &&
+        media.folder === drive.media_folder,
+    ) ?? (!media?.folder ? ready.find((drive) => !drive.use) : undefined)
+  );
+}
+
 export function formatDriveSize(bytes: number): string {
   const [unit, divisor] =
     bytes >= 1e12
@@ -117,14 +135,13 @@ export function appsState(
   hasApps: boolean,
 ) {
   if (!media) return stackId ? "" : "noHomelab";
-  if (!hasApps) {
-    return media.folder === drive.media_folder ? "later" : "laterNotYet";
-  }
-  const onDrive = media.folder === drive.media_folder;
+  const onDrive = !!drive.media_folder && media.folder === drive.media_folder;
+  if (!hasApps) return onDrive ? "later" : "laterNotYet";
   if (!onDrive && onAnotherDrive(drive, drives, media)) return "notYet";
   if (media.change === "applying")
     return onDrive ? "switching" : "switchingBack";
   if (media.change === "failed") return onDrive ? "failed" : "failedBack";
+  if (drive.state !== "ready") return "";
   return onDrive ? "reading" : "notYet";
 }
 
@@ -148,8 +165,7 @@ export function appsRefused(
 
 export function reasonCode(error: unknown): string | undefined {
   const details = parseApiError(error).details as
-    | { reason_code?: string }
-    | undefined;
+    { reason_code?: string } | undefined;
   return details?.reason_code;
 }
 

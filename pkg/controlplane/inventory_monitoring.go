@@ -469,8 +469,12 @@ type InventoryBackupFacts struct {
 	// snapshots together), not the size of one run.
 	StoredBytes     *int64
 	UsageMeasuredAt *time.Time
-	Schedule        *BackupScheduleFact
-	Runs            []BackupRunFact
+	// RemoteCopyMaxBytes is the fixed size the plan's remote copy may reach
+	// (stack_backup_schedules.remote_copy_max_bytes), the limit StoredBytes is
+	// admitted against. Nil without a fixed limit.
+	RemoteCopyMaxBytes *int64
+	Schedule           *BackupScheduleFact
+	Runs               []BackupRunFact
 }
 
 // InventoryMonitoringReader is the optional authorization-scoped read seam of

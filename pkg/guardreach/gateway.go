@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
 
@@ -29,6 +30,7 @@ const (
 
 	gatewayNodesPath       = "/v1/internal/connect/homelab-nodes"
 	gatewayRevokePath      = gatewayNodesPath + "/revoke"
+	gatewayEnrollmentPath  = gatewayNodesPath + "/enrollment"
 	gatewayRevocationsPath = gatewayNodesPath + "/revocations"
 	gatewayWriteScope      = "connect:homelab-nodes:write"
 	gatewayReadScope       = "connect:homelab-nodes:read"
@@ -146,7 +148,6 @@ type Node struct {
 	Status            string
 	BindingGeneration int64
 	Created           bool
-	RevokedNow        bool
 	// AgentEnvelope is the node's agent envelope verification key from the
 	// registration answer, checked against the node id and generation; nil
 	// while the Gateway hands none. AgentEnvelopeInvalid reports a key that
@@ -156,6 +157,9 @@ type Node struct {
 	// SignInOrigin is the validated https://<host> homelab sign-in origin
 	// Gateway stored for this active node binding (D-2026-12-16-08).
 	SignInOrigin string
+	// Enrollment is the enrollment Gateway holds for this binding; empty from a
+	// Gateway that keeps none.
+	Enrollment string
 }
 
 // NodeUpsert registers or refreshes one server for its owner.
@@ -163,8 +167,20 @@ type NodeUpsert struct {
 	OwnerSubject, ConnectTenantID string
 	HostProof                     string
 	KeyThumbprint                 string
-	DisplayName, StackID          string
-	Placement                     string
+	// KeySuccession is the Guard's own proof that this key replaced the one
+	// Gateway knows. The control plane passes it on and cannot make one.
+	KeySuccession []string
+	// Pairing and Reset name the enrollment this key belongs to.
+	Pairing, Reset int64
+	// EnrolledGeneration is the generation the pairing began at, 0 unless the
+	// control plane saw it begin; it lets a server return after a revocation
+	// Gateway recorded without a pairing.
+	EnrolledGeneration int64
+	// EnrolledSince and KeyChangedAt are what the owner sees about a server
+	// Gateway listed before it could be paired by its own key; zero is left out.
+	EnrolledSince, KeyChangedAt time.Time
+	DisplayName, StackID        string
+	Placement                   string
 	// MCPHost is the https://<name>.kombify.me/mcp host of the server's product MCP (Gateway ADR 0042 rule 3); empty
 	// registers none. Gateway refuses any host that is not a kombify.me name.
 	MCPHost         string
@@ -185,8 +201,11 @@ type nodeBody struct {
 	Status string `json:"status"`
 	Guard  struct {
 		BindingGeneration int64 `json:"binding_generation"`
+		Enrollment        *struct {
+			Pairing int64 `json:"pairing"`
+			Reset   int64 `json:"reset"`
+		} `json:"enrollment"`
 	} `json:"guard"`
-	RevokedNow    bool              `json:"revoked_now"`
 	AgentEnvelope *AgentEnvelopeKey `json:"agent_envelope"`
 	SignInOrigin  string            `json:"signin_origin"`
 }
@@ -203,6 +222,20 @@ func (g *Gateway) PutNode(ctx context.Context, in NodeUpsert) (*Node, error) {
 	fields := map[string]any{
 		"host_proof": in.HostProof, "guard_key_thumbprint": in.KeyThumbprint,
 		"display_name": in.DisplayName, "stack_id": in.StackID, "placement": in.Placement,
+		"enrollment": map[string]int64{"pairing": in.Pairing, "reset": in.Reset},
+	}
+	if in.EnrolledGeneration > 0 {
+		fields["enrolled_generation"] = in.EnrolledGeneration
+	}
+	if !in.EnrolledSince.IsZero() {
+		enrolled := map[string]int64{"since": in.EnrolledSince.Unix()}
+		if !in.KeyChangedAt.IsZero() {
+			enrolled["key_changed_at"] = in.KeyChangedAt.Unix()
+		}
+		fields["enrolled"] = enrolled
+	}
+	if n := len(in.KeySuccession); n > 0 {
+		fields["key_succession"] = in.KeySuccession[max(0, n-guardidentity.MaxKeySuccessions):]
 	}
 	if in.MCPHost != "" {
 		fields["mcp_host"] = in.MCPHost
@@ -235,6 +268,9 @@ func (g *Gateway) PutNode(ctx context.Context, in NodeUpsert) (*Node, error) {
 	if origin, ok := ParseSignInOrigin(parsed.SignInOrigin); ok {
 		node.SignInOrigin = origin
 	}
+	if held := parsed.Guard.Enrollment; held != nil {
+		node.Enrollment = enrollment(held.Pairing, held.Reset)
+	}
 	if key := parsed.AgentEnvelope; key != nil {
 		if key.Validate(parsed.NodeID, parsed.Guard.BindingGeneration) == nil {
 			node.AgentEnvelope = key
@@ -245,23 +281,63 @@ func (g *Gateway) PutNode(ctx context.Context, in NodeUpsert) (*Node, error) {
 	return node, nil
 }
 
-// RevokeNode detaches one server. Revoking a revoked node answers with
-// RevokedNow false, and a server Gateway never registered is reported as
-// (nil, nil): there is nothing to revoke.
-func (g *Gateway) RevokeNode(ctx context.Context, owner, connectTenant, serverID, reason string) (*Node, error) {
-	body, err := json.Marshal(map[string]string{"server_id": serverID, "reason": reason})
+// NodeRevoke names what a detach ends: the server under this worker, up to and
+// including the pairing (0: whichever it has).
+type NodeRevoke struct {
+	OwnerSubject, ConnectTenantID, ServerID, WorkerID string
+	Pairing                                           int64
+	Reason                                            string
+}
+
+// RevokeNode detaches one server. It succeeds only when Gateway confirms that
+// the binding is revoked, never knew the server, or holds another worker or a
+// later pairing there; every other answer is repeated.
+func (g *Gateway) RevokeNode(ctx context.Context, in NodeRevoke) error {
+	fields := map[string]any{"server_id": in.ServerID, "reason": in.Reason, "worker_id": in.WorkerID}
+	if in.Pairing > 0 {
+		fields["pairing"] = in.Pairing
+	}
+	body, err := json.Marshal(fields)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var parsed nodeBody
-	if _, err := g.do(ctx, gatewayWriteScope, http.MethodPost, gatewayRevokePath, body, g.obo(owner, connectTenant), &parsed); err != nil {
+	if _, err := g.do(ctx, gatewayWriteScope, http.MethodPost, gatewayRevokePath, body, g.obo(in.OwnerSubject, in.ConnectTenantID), &parsed); err != nil {
 		var denial *GatewayError
-		if errors.As(err, &denial) && denial.Status == http.StatusNotFound && denial.ReasonCode == "node_not_found" {
-			return nil, nil
+		if errors.As(err, &denial) && ((denial.Status == http.StatusNotFound && denial.ReasonCode == "node_not_found") ||
+			(denial.Status == http.StatusConflict && denial.ReasonCode == "enrollment_superseded")) {
+			return nil
 		}
-		return nil, err
+		return err
 	}
-	return &Node{NodeID: parsed.NodeID, Status: parsed.Status, BindingGeneration: parsed.Guard.BindingGeneration, RevokedNow: parsed.RevokedNow}, nil
+	if parsed.Status != "revoked" {
+		return errors.New("Gateway did not confirm the revocation")
+	}
+	return nil
+}
+
+// EndEarlierEnrollments reports a new pairing or an emergency replacement.
+func (g *Gateway) EndEarlierEnrollments(ctx context.Context, owner, connectTenant, serverID, workerID, enrolled string) error {
+	var pairing, reset int64
+	if _, err := fmt.Sscanf(enrolled, "%d.%d", &pairing, &reset); err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"server_id": serverID, "worker_id": workerID, "enrollment": map[string]int64{"pairing": pairing, "reset": reset},
+	})
+	if err != nil {
+		return err
+	}
+	var confirmed struct {
+		EarlierEnded bool `json:"earlier_ended"`
+	}
+	if _, err := g.do(ctx, gatewayWriteScope, http.MethodPut, gatewayEnrollmentPath, body, g.obo(owner, connectTenant), &confirmed); err != nil {
+		return err
+	}
+	if !confirmed.EarlierEnded {
+		return errors.New("Gateway did not confirm the end of the earlier enrollment")
+	}
+	return nil
 }
 
 // Revocation is one event of the Gateway revocation log.
@@ -273,8 +349,10 @@ type Revocation struct {
 	WorkerID          string `json:"worker_id"`
 	KeyThumbprint     string `json:"guard_key_thumbprint"`
 	BindingGeneration int64  `json:"binding_generation"`
-	Reason            string `json:"reason"`
-	RevokedBy         string `json:"revoked_by"`
+	// Pairing is the revoked pairing; 0 in events from before Gateway kept it.
+	Pairing   int64  `json:"pairing"`
+	Reason    string `json:"reason"`
+	RevokedBy string `json:"revoked_by"`
 }
 
 // RevocationPage is one page of the cursor.

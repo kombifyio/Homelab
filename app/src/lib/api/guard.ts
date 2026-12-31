@@ -756,6 +756,25 @@ export async function setGuardPaperworkSignIn(
   return res.data;
 }
 
+/** Asks the server again for the owner's confirmation of the assistant link. */
+export async function requestAgentLinkConfirmation(
+  serverId: string,
+): Promise<CanonicalGuardReach> {
+  const res = await fetchApi<CanonicalGuardReach>(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/reach/agent-link/confirmation`,
+    { method: "POST" },
+  );
+  return res.data;
+}
+
+/** Has Homelab read the assistant link's state from the server itself soon. */
+export async function lookAtAgentLink(serverId: string): Promise<void> {
+  await fetchApi<CanonicalGuardReach>(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/reach/agent-link/look`,
+    { method: "POST" },
+  );
+}
+
 export interface GuardIdentityUpgrade {
   worker_id: string;
   /** `legacy_bearer` until an owner-approved key is bound, then `host_key`. */

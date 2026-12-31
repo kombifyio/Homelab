@@ -67,6 +67,7 @@
     capacityHint?: CapacityHintModel;
     onCapacitySize?: (size: CapacitySize) => void;
     onCapacityOmit?: (goal: string) => void;
+    storageHeld?: boolean;
     fitEnabled?: boolean;
     recommendationState?: WizardPreviewState;
     detectedExistingApps?: DetectedExistingApp[];
@@ -98,6 +99,7 @@
     capacityHint,
     onCapacitySize,
     onCapacityOmit,
+    storageHeld = false,
     fitEnabled = false,
     recommendationState,
     detectedExistingApps = [],
@@ -380,12 +382,13 @@
         {reviewMode}
         {joinSurface}
         substepOffset={homelabShown ? 1 : 0}
+        {storageHeld}
         serverFit={resolvedServerFit}
       />
     {/if}
 
     <!-- The rating below says more about a server nobody could check. -->
-    {#if showCapacity && capacityHint && !(fitEnabled && capacityHint.status === "unknown")}
+    {#if !storageHeld && showCapacity && capacityHint && !(fitEnabled && capacityHint.status === "unknown")}
       <CapacityHint
         hint={capacityHint}
         onsize={onCapacitySize}
@@ -393,7 +396,7 @@
       />
     {/if}
 
-    {#if showCapacity && fitEnabled}
+    {#if !storageHeld && showCapacity && fitEnabled}
       <ServerFitNotice
         state={recommendationState}
         target={fitTarget}
@@ -442,7 +445,7 @@
       {/if}
     </section>
   {/if}
-  {#if fitEnabled && existingChosen}
+  {#if !storageHeld && fitEnabled && existingChosen}
     <ServerFitNotice
       state={recommendationState}
       target={homelab?.selected ? { server_id: homelab.selected } : undefined}

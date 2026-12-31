@@ -170,6 +170,10 @@ type Host struct {
 	// Volumes are mounted filesystems other than the root disk. The root disk
 	// stays in DiskGB. Absent when the host has no separate data volume.
 	Volumes []HostVolume `json:"volumes,omitempty"`
+	// Drives is every attached physical disk with its filesystems, the time
+	// it was observed and what each may be offered for. Absent when the Guard
+	// could not look; older than HostDrivesMaxAge it decides nothing.
+	Drives *HostDrives `json:"drives,omitempty"`
 	// StorageCapacity is the observed filesystem class, type, ownership support,
 	// and free GiB of the container/application data root.
 	StorageCapacity *HostStorageCapacity `json:"storage_capacity,omitempty"`
@@ -226,6 +230,9 @@ type Service struct {
 	// Fingerprint is the application id the Guard proved over HTTP on this
 	// unit's own published port; empty when the probe proved nothing.
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Favicon is the unit's own icon as an inline image, read when the probe
+	// could not name the application (fingerprint_mark.go).
+	Favicon string `json:"favicon,omitempty"`
 	// ObservedRelations are the relations this Guard read for the unit, keyed
 	// by RelationExposesPort and RelationDependsOn, each saying whether it was
 	// read whole (discovery_relations.go). Absent from a Guard without the

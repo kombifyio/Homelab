@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { StackServerDetailsPayload } from "#lib/api/stacks.js";
-  import { brandDomainForTool } from "#lib/brand-logo.js";
   import BrandLogoIcon from "#lib/components/BrandLogoIcon.svelte";
   import BrandLogoScope from "#lib/components/BrandLogoScope.svelte";
   import { applicationEntryUrl } from "#lib/dashboard/homelab-model.js";
@@ -8,6 +7,7 @@
   import {
     openServiceUrl,
     serviceCardLabels,
+    serviceCardLogo,
     serviceCardMeta,
     serviceCardName,
     serviceCardPlacement,
@@ -49,13 +49,14 @@
           [service],
           serviceOpenUrl({ open_url: service.url }),
         )}
-        <BrandLogoScope
-          domain={brandDomainForTool(
-            service.name,
-            service.display_name,
-            service.type,
-          )}
-        >
+        {@const logo = serviceCardLogo(
+          service.catalog,
+          service.name,
+          [service.name, service.display_name, service.type],
+          // The card's logo sits on a light plate in every theme.
+          "light",
+        )}
+        <BrandLogoScope domain={logo.domain} logoUrl={logo.src}>
           <ServiceCardCompact
             name={serviceCardName(service)}
             meta={serviceCardMeta(service)}

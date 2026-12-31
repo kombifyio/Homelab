@@ -16,6 +16,7 @@
   import CreationGoalSummary from "./CreationGoalSummary.svelte";
   import CreationArchitecturePreview from "../CreationArchitecturePreview.svelte";
   import PlatformStep from "../steps/PlatformStep.svelte";
+  import StorageChoice from "./StorageChoice.svelte";
   import WizardHintZone from "../WizardHintZone.svelte";
   import type { CloudDataNotice } from "./frame-helpers.js";
 
@@ -67,6 +68,10 @@
     {/if}
   {/if}
 
+  {#if frame.storageHold && (frame.current === "server" || frame.current === frame.lastStep)}
+    <StorageChoice {frame} hold={frame.storageHold} {onOpenServerStep} />
+  {/if}
+
   {#if frame.current === frame.lastStep}
     <div class="mt-6">
       {#if !process.inactive.goals && frame.current !== "goals"}
@@ -103,10 +108,12 @@
           />
         </div>
       {/if}
-      <WizardHintZone
-        state={frame.recommendationState}
-        onopen={onOpenServerStep}
-      />
+      {#if !frame.storageHold}
+        <WizardHintZone
+          state={frame.recommendationState}
+          onopen={onOpenServerStep}
+        />
+      {/if}
       <CreationArchitecturePreview
         config={frame.config}
         recommendedStackKit={frame.recommendedStackKit}

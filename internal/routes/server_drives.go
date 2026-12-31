@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/kombifyio/homelab/internal/readcoalesce"
+	"github.com/kombifyio/homelab/internal/storagerisk"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -85,8 +86,14 @@ type serverDriveView struct {
 	Name      string `json:"name"`
 	SizeBytes int64  `json:"size_bytes"`
 	// Use is backup, media or empty.
-	Use         string `json:"use,omitempty"`
-	MediaFolder string `json:"media_folder,omitempty"`
+	Use                   string `json:"use,omitempty"`
+	MediaFolder           string `json:"media_folder,omitempty"`
+	ParentDisk            string `json:"parent_disk,omitempty"`
+	Kind                  string `json:"kind,omitempty"`
+	FreeBytes             *int64 `json:"free_bytes,omitempty"`
+	ObservedAt            string `json:"observed_at,omitempty"`
+	PhysicallyIndependent *bool  `json:"physically_independent,omitempty"`
+	ReadOnly              *bool  `json:"read_only,omitempty"`
 }
 
 type serverDriveCopyView struct {
@@ -119,6 +126,10 @@ type serverDrivesResponse struct {
 	Copy     *serverDriveCopyView `json:"copy,omitempty"`
 	// Photos is empty on releases that do not report them.
 	Photos []serverDrivePhotoView `json:"photos,omitempty"`
+	// StorageRisks is what is at risk on these drives, the most urgent first,
+	// in the same form as in the backup read (storagerisk.Fact). It is absent
+	// when the drives could not be read.
+	StorageRisks []storagerisk.Fact `json:"storage_risks,omitzero"`
 	// ObservedAt is when the server reported this state; Refreshing tells that
 	// it is being asked again, so another read brings a newer one.
 	ObservedAt string `json:"observed_at,omitempty"`
@@ -234,6 +245,7 @@ func (h serverRuntimeHandlers) serverDrives(e *httpx.Event) error {
 	response.Drives = serverDriveViews(current.Value.list)
 	response.Copy = serverDriveCopy(current.Value.status)
 	response.Photos = serverDrivePhotos(current.Value.status.Photos)
+	response.StorageRisks = listedStorageRisks(*server, response, current.At.UTC())
 	response.ObservedAt = current.At.UTC().Format(time.RFC3339)
 	response.Refreshing = current.Refreshing
 	return httpx.Success(e, http.StatusOK, response)
@@ -442,7 +454,11 @@ func serverDriveViews(list stackkitcommand.DriveList) []serverDriveView {
 		media[strings.ToLower(drive.DriveID)] = drive
 	}
 	for _, drive := range list.Drives {
-		view := serverDriveView{ID: drive.ID, State: drive.State, Name: drive.Name, SizeBytes: drive.SizeBytes, Reason: driveReasonCode(drive.Reason)}
+		view := serverDriveView{
+			ID: drive.ID, State: drive.State, Name: drive.Name, SizeBytes: drive.SizeBytes, Reason: driveReasonCode(drive.Reason),
+			ParentDisk: drive.ParentDisk, Kind: drive.Kind, FreeBytes: drive.FreeBytes, ObservedAt: drive.ObservedAt,
+			PhysicallyIndependent: drive.PhysicallyIndependent, ReadOnly: drive.ReadOnly,
+		}
 		key := strings.ToLower(drive.UUID)
 		kept, forMedia := media[key]
 		switch {
@@ -468,6 +484,27 @@ func serverDriveViews(list stackkitcommand.DriveList) []serverDriveView {
 		views = append(views, serverDriveView{ID: drive.DriveID, State: driveStateUnplugged, Use: stackkitcommand.DrivePurposeMedia, MediaFolder: drive.MediaRoot})
 	}
 	return views
+}
+
+// listedStorageRisks judges what the server listed just now.
+func listedStorageRisks(server controlplane.ServerRuntime, listed serverDrivesResponse, at time.Time) []storagerisk.Fact {
+	risk := storagerisk.Server{ID: server.ID, Name: server.Name, Listed: true, ObservedAt: &at}
+	for _, drive := range listed.Drives {
+		risk.Drives = append(risk.Drives, storagerisk.Drive{ID: drive.ID, State: drive.State, Name: drive.Name, Use: drive.Use})
+	}
+	for _, photo := range listed.Photos {
+		risk.Photos = append(risk.Photos, storagerisk.Photo{App: photo.App, State: photo.State, Place: photo.Place})
+	}
+	if c := listed.Copy; c != nil {
+		risk.Copy = &storagerisk.Copy{State: c.State, Connected: c.Connected, Running: c.Running, DriveName: c.DriveName, FailureCode: c.FailureCode}
+		if last, err := time.Parse(time.RFC3339, c.LastCopyAt); err == nil {
+			last = last.UTC()
+			risk.Copy.LastCopyAt = &last
+			free := c.FreeBytes
+			risk.Copy.FreeBytes = &free
+		}
+	}
+	return storagerisk.Judge([]storagerisk.Server{risk})
 }
 
 func serverDrivePhotos(photos []stackkitcommand.PhotoCopy) []serverDrivePhotoView {

@@ -87,10 +87,28 @@ type Row struct {
 
 	KeyThumbprint   string
 	CredentialEpoch int64
+	// KeyReset counts the emergency replacements of the Guard key.
+	KeyReset int64
 	// Generation is the binding generation sent to both registries and minted
 	// into every host proof. It rises whenever the Guard key or pairing
 	// changes, never falls.
 	Generation int64
+	// PairedGeneration is the first generation of the current pairing. A key
+	// change alone never moves it, so an owner's revocation of an earlier key
+	// still ends the pairing it was meant for.
+	PairedGeneration int64
+	// PairingSeen is set when the control plane saw the current pairing begin at
+	// PairedGeneration. A value filled in for a row from before is no proof that
+	// the pairing is newer than an old revocation.
+	PairingSeen bool
+	// ConnectEnrollment is the enrollment Connect confirmed last. Only then may
+	// the Guard renew its key by itself (KeyContinuity). With unconfirmedPrefix
+	// it names a registration that was sent and may exist, with the mark of the
+	// send that wrote it last.
+	ConnectEnrollment string
+	// ConnectBreak is the enrollment that ended every earlier one, owed to
+	// Connect until it confirms (reportBreak).
+	ConnectBreak string
 
 	Me      Target
 	Connect Target
@@ -111,9 +129,10 @@ type Row struct {
 	// the node pinned (registered), last failed on (failed) or removed
 	// (revoked).
 	AgentLink Target
-	// AgentLinkPinned is the digest of the request the node last pinned,
-	// recorded on every successful install and cleared by a removal; it
-	// decides whether there is a pin to remove.
+	// AgentLinkPinned is the digest of the request the node last pinned. It is
+	// noted before the first request leaves, because the node may pin it without
+	// Homelab hearing of it, and cleared only when the node confirmed a removal;
+	// it decides whether there may be a pin to remove.
 	AgentLinkPinned          string
 	PaperworkSignIn          PaperworkSignInProgress
 	PaperworkSignInAvailable bool
@@ -167,6 +186,11 @@ func (p PublicReach) Normalize() (PublicReach, error) {
 		return PublicReach{}, ErrPublicReachInvalid
 	}
 	return p, nil
+}
+
+// sameRoute reports whether both publish the same thing.
+func (p PublicReach) sameRoute(other PublicReach) bool {
+	return p.Enabled == other.Enabled && p.Service == other.Service && p.Scheme == other.Scheme && p.Port == other.Port
 }
 
 // TargetAddr is the loopback origin the route forwards to. The host is fixed:

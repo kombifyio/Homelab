@@ -28,6 +28,7 @@ var guardOperations = map[string]guardOperation{
 	OpHostSecurityVerify:     (*Server).serveHostSecurityVerify,
 	OpBackupStatus:           (*Server).serveBackupStatus,
 	OpConnectorStatus:        (*Server).serveConnectorStatus,
+	OpConnectorPair:          (*Server).serveConnectorPair,
 	OpHouseholdList:          (*Server).serveHouseholdList,
 	OpHomeObserve:            (*Server).serveHomeObserve,
 	OpRecoveryResume:         (*Server).serveRecoveryResume,

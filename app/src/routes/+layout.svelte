@@ -1,5 +1,9 @@
 <script lang="ts">
   import "../app.css";
+  import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
+  import FirstSetupApprovalDialog from "#lib/components/FirstSetupApprovalDialog.svelte";
+  import Toast from "#lib/components/Toast.svelte";
+  import { companion } from "#lib/creation/companion.js";
   import { page } from "$app/state";
   import { accountChange } from "#lib/auth/account-change.svelte.js";
   import { inClientShell } from "#lib/client/shell-bridge.js";
@@ -81,6 +85,11 @@
 
 {#if accountChange.leaving}
   <!-- The browser is signed in as somebody else: the page starts over. -->
+{:else if companion}
+  <!-- Companion owns all navigation, account UI and introductory messages. -->
+  <main data-kx="app" data-navigation-owner="host" class="h-dvh overflow-hidden">
+    {@render children()}
+  </main>
 {:else if shell.authInitialized && shell.isLoggedIn && !shell.isAuthPage}
   <!-- Authenticated Layout -->
 
@@ -192,12 +201,18 @@
   </div>
 {/if}
 
-<ClientUpdateBar />
-<ShellOverlays
-  {chunks}
-  isMobileViewport={shell.isMobileViewport}
-  {sidebarOpen}
-/>
+{#if companion}
+  <InAppDialogHost />
+  <FirstSetupApprovalDialog />
+  <Toast />
+{:else}
+  <ClientUpdateBar />
+  <ShellOverlays
+    {chunks}
+    isMobileViewport={shell.isMobileViewport}
+    {sidebarOpen}
+  />
+{/if}
 
 <style>
   @media (width < 48rem) {

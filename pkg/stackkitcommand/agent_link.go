@@ -23,6 +23,10 @@ const (
 	// AgentLinkCapability marks an agent whose pinned StackKits release ships
 	// `stackkit identity agent-link`.
 	AgentLinkCapability = "stackkit.agent-link.v1"
+	// AgentLinkAttemptCapability marks one whose release takes numbered requests
+	// and removals (`--attempt`) and waits for the Owner by itself: the same
+	// number reads its state again, a newer one ends it with its answer.
+	AgentLinkAttemptCapability = "stackkit.agent-link.v2"
 	// MinAgentLinkRelease is the first StackKits release that ships
 	// `stackkit identity agent-link install --expect-sha256` (pending its
 	// publication and adoption; an older pin never advertises the capability).
@@ -31,13 +35,17 @@ const (
 	AgentLinkRequestSchema = "stackkit.home-agent-link-request/v1"
 	// MaxAgentLinkRequestBytes is the StackKits request size limit.
 	MaxAgentLinkRequestBytes = 64 << 10
-	// AgentLinkOwnerWait is how long the node waits, per dispatch, for the
-	// Owner's passkey step-up that a new key or owner needs; the request
-	// stays open on the node for five minutes and a later dispatch picks up
-	// the approval.
+	// AgentLinkOwnerWait is how long a node without numbered attempts waits,
+	// per dispatch, for the Owner's passkey step-up that a new key or owner
+	// needs; the request stays open on the node for five minutes and a later
+	// dispatch picks up the approval. A numbered attempt answers at once.
 	AgentLinkOwnerWait = "20s"
 	// AgentLinkPendingOwner is the node's answer while that step-up is open.
 	AgentLinkPendingOwner = "owner_step_up"
+	// AgentLinkConfirmationExpired ends an attempt the Owner left unanswered,
+	// AgentLinkAttemptSuperseded one that is no longer the newest.
+	AgentLinkConfirmationExpired = "agent_link_confirmation_expired"
+	AgentLinkAttemptSuperseded   = "agent_link_attempt_superseded"
 )
 
 // IsAgentLinkOperation reports the two agent link operations.
@@ -60,7 +68,7 @@ func AgentLinkRequestDigest(request []byte) string {
 // AgentLinkRequestBindingIdentity returns the canonical serverId and tenantId
 // of an AGENT_LINK_INSTALL request after strict bounded parsing.
 func AgentLinkRequestBindingIdentity(raw []byte) (serverID, tenantID string, err error) {
-	serverID, tenantID, err = parseAgentLinkRequest(raw)
+	serverID, tenantID, _, err = parseAgentLinkRequest(raw)
 	if err != nil {
 		return "", "", err
 	}
@@ -70,25 +78,35 @@ func AgentLinkRequestBindingIdentity(raw []byte) (serverID, tenantID string, err
 	return serverID, tenantID, nil
 }
 
+// AgentLinkRequestAttempt is the attempt number of an AGENT_LINK_INSTALL
+// request, 0 for a request without one.
+func AgentLinkRequestAttempt(raw []byte) int64 {
+	_, _, attempt, err := parseAgentLinkRequest(raw)
+	if err != nil {
+		return 0
+	}
+	return attempt
+}
+
 // parseAgentLinkRequest parses one bounded stackkit.home-agent-link-request/v1
 // JSON object with duplicate-key rejection and exact canonical names for
-// schema, serverId and tenantId (rejecting any Go JSON EqualFold variant).
-func parseAgentLinkRequest(raw []byte) (serverID, tenantID string, err error) {
+// schema, serverId, tenantId and attempt (rejecting any Go JSON EqualFold variant).
+func parseAgentLinkRequest(raw []byte) (serverID, tenantID string, attempt int64, err error) {
 	if len(raw) == 0 || len(raw) > MaxAgentLinkRequestBytes {
-		return "", "", fmt.Errorf("StackKit agent link install requires one JSON request within %d bytes", MaxAgentLinkRequestBytes)
+		return "", "", 0, fmt.Errorf("StackKit agent link install requires one JSON request within %d bytes", MaxAgentLinkRequestBytes)
 	}
 	if err := rejectConnectorDuplicateKeys(raw); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	var fields map[string]json.RawMessage
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if decoder.Decode(&fields) != nil || decoder.Decode(new(any)) != io.EOF || len(fields) == 0 {
-		return "", "", fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
+		return "", "", 0, fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
 	}
 	for name := range fields {
-		for _, canonical := range []string{"schema", "serverId", "tenantId"} {
+		for _, canonical := range []string{"schema", "serverId", "tenantId", "attempt"} {
 			if strings.EqualFold(name, canonical) && name != canonical {
-				return "", "", fmt.Errorf("StackKit agent link install request must use canonical %q key", canonical)
+				return "", "", 0, fmt.Errorf("StackKit agent link install request must use canonical %q key", canonical)
 			}
 		}
 	}
@@ -105,17 +123,20 @@ func parseAgentLinkRequest(raw []byte) (serverID, tenantID string, err error) {
 	}
 	schema, okSchema, err := readField("schema")
 	if err != nil || !okSchema || schema != AgentLinkRequestSchema {
-		return "", "", fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
+		return "", "", 0, fmt.Errorf("StackKit agent link install request must be one %s document", AgentLinkRequestSchema)
 	}
 	serverID, _, err = readField("serverId")
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	tenantID, _, err = readField("tenantId")
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
-	return serverID, tenantID, nil
+	if val, numbered := fields["attempt"]; numbered && (json.Unmarshal(val, &attempt) != nil || attempt < 1) {
+		return "", "", 0, fmt.Errorf("StackKit agent link install request has invalid attempt")
+	}
+	return serverID, tenantID, attempt, nil
 }
 
 // validateAgentLinkCommand admits an install with Owner approval and one
@@ -134,11 +155,14 @@ func validateAgentLinkCommand(command *agentpb.StackKitCommand) error {
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE {
 		if len(command.AgentLinkRequest) != 0 {
-			return fmt.Errorf("StackKit agent link remove carries no request")
+			// A removal carries nothing but its number.
+			if _, _, attempt, err := parseAgentLinkRequest(command.AgentLinkRequest); err != nil || attempt == 0 {
+				return fmt.Errorf("StackKit agent link remove carries only its number")
+			}
 		}
 		return nil
 	}
-	_, _, err := parseAgentLinkRequest(command.AgentLinkRequest)
+	_, _, _, err := parseAgentLinkRequest(command.AgentLinkRequest)
 	return err
 }
 
@@ -212,6 +236,52 @@ func ParseAgentLinkEvidence(command *agentpb.StackKitCommand, result *agentpb.St
 		return AgentLinkEvidence{}, fmt.Errorf("StackKit agent link evidence does not pin the dispatched key")
 	}
 	return evidence, nil
+}
+
+// agentLinkFailureReasons is every fixed code `stackkit identity agent-link`
+// answers a refusal with. A server's answer is not trusted text: anything else
+// it names is no code.
+var agentLinkFailureReasons = map[string]bool{
+	"agent_link_authority_unavailable":    true,
+	"agent_link_server_mismatch":          true,
+	"agent_link_account_unavailable":      true,
+	"agent_link_request_refused":          true,
+	"agent_link_asked_too_often":          true,
+	"agent_link_confirmation_unavailable": true,
+	"agent_link_confirmation_rejected":    true,
+	AgentLinkConfirmationExpired:          true,
+	AgentLinkAttemptSuperseded:            true,
+}
+
+// AgentLinkFailureReason returns the fixed reason code of a refused agent link
+// operation, or "" when the server gave none that is known here.
+func AgentLinkFailureReason(result *agentpb.StackKitResult) string {
+	if result == nil || result.Success {
+		return ""
+	}
+	var envelope struct {
+		Data struct {
+			ReasonCode string `json:"reasonCode"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(result.CommandResultJson, &envelope) != nil || !agentLinkFailureReasons[envelope.Data.ReasonCode] {
+		return ""
+	}
+	return envelope.Data.ReasonCode
+}
+
+// AgentLinkResultMoreRights reports a pinned link whose server offers the
+// assistant rights the Owner has not confirmed.
+func AgentLinkResultMoreRights(result *agentpb.StackKitResult) bool {
+	if result == nil {
+		return false
+	}
+	var envelope struct {
+		Data struct {
+			MoreRights bool `json:"moreRights"`
+		} `json:"data"`
+	}
+	return json.Unmarshal(result.CommandResultJson, &envelope) == nil && envelope.Data.MoreRights
 }
 
 // AgentLinkResultPending reports a validated install result whose request

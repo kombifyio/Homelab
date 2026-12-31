@@ -77,6 +77,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 		config.AppUpdateAuthority = o.cfg.AutomaticUpdates
 	}
 	config.RestoreChecks = o.cfg.RestoreChecks
+	config.AfterUpdateReadWanted = o.afterUpdateReadWanted
 	config.HomeGraph = o.homeGraphStore()
 	config.KeepOwnApplicationRecipe = o.keepOwnApplicationRecipe
 	config.HomeRestore = o.homeRestore

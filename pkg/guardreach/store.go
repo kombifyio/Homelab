@@ -73,7 +73,8 @@ const rowColumns = `tenant_id, worker_id, server_id, stack_id, owner_subject_id,
 	revoke_reason, attempts, next_attempt_at, last_error, created_at, updated_at,
 	public_enabled, public_service, public_scheme, public_port, public_enabled_by, public_enabled_at,
 	agent_envelope_key, agent_link_state, agent_link_generation, agent_link_digest, agent_link_reason,
-	agent_link_updated_at, agent_link_retry_at, agent_link_pinned, paperwork_sign_in`
+	agent_link_updated_at, agent_link_retry_at, agent_link_pinned, paperwork_sign_in,
+	key_reset, paired_generation, connect_enrollment, pairing_seen, connect_break`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -92,6 +93,7 @@ func scanRow(scanner rowScanner) (*Row, error) {
 		&r.Public.Enabled, &r.Public.Service, &r.Public.Scheme, &r.Public.Port, &r.Public.EnabledBy, &publicAt,
 		&r.AgentKey, &agentLinkState, &r.AgentLink.Generation, &r.AgentLink.Ref, &r.AgentLink.ReasonCode,
 		&agentLinkAt, &agentLinkRetry, &r.AgentLinkPinned, &paperworkSignIn,
+		&r.KeyReset, &r.PairedGeneration, &r.ConnectEnrollment, &r.PairingSeen, &r.ConnectBreak,
 	); err != nil {
 		return nil, err
 	}
@@ -240,6 +242,15 @@ func (s *PostgresStore) ListByTenant(ctx context.Context, tenantID string) ([]Ro
 	return out, err
 }
 
+func getForUpdate(ctx context.Context, tx *sql.Tx, tenantID, workerID string) (*Row, error) {
+	row, err := scanRow(tx.QueryRowContext(ctx,
+		`SELECT `+rowColumns+` FROM guard_reach_states WHERE tenant_id = $1 AND worker_id = $2 FOR UPDATE`, tenantID, workerID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return row, err
+}
+
 func (s *PostgresStore) Update(ctx context.Context, tenantID, workerID string, fn func(*Row) bool) (*Row, error) {
 	tenantID, workerID, err := scope(tenantID, workerID)
 	if err != nil {
@@ -247,11 +258,7 @@ func (s *PostgresStore) Update(ctx context.Context, tenantID, workerID string, f
 	}
 	var out *Row
 	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		row, queryErr := scanRow(tx.QueryRowContext(ctx,
-			`SELECT `+rowColumns+` FROM guard_reach_states WHERE tenant_id = $1 AND worker_id = $2 FOR UPDATE`, tenantID, workerID))
-		if errors.Is(queryErr, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		row, queryErr := getForUpdate(ctx, tx, tenantID, workerID)
 		if queryErr != nil {
 			return queryErr
 		}
@@ -276,7 +283,9 @@ func (s *PostgresStore) Update(ctx context.Context, tenantID, workerID string, f
 				public_enabled_by = $31, public_enabled_at = $32,
 				agent_envelope_key = $33, agent_link_state = $34, agent_link_generation = $35, agent_link_digest = $36,
 				agent_link_reason = $37, agent_link_updated_at = $38, agent_link_retry_at = $39, agent_link_pinned = $40,
-				paperwork_sign_in = $41::jsonb
+				paperwork_sign_in = $41::jsonb,
+				key_reset = $42, paired_generation = $43, connect_enrollment = $44,
+				pairing_seen = $45, connect_break = $46
 			WHERE tenant_id = $1 AND worker_id = $2
 		`, tenantID, workerID, string(row.Desired), row.KeyThumbprint, row.CredentialEpoch, row.Generation,
 			row.ConnectTenantID,
@@ -287,7 +296,8 @@ func (s *PostgresStore) Update(ctx context.Context, tenantID, workerID string, f
 			row.Connect.RetryAt, row.RevokeReason,
 			row.Public.Enabled, row.Public.Service, row.Public.Scheme, row.Public.Port, row.Public.EnabledBy, row.Public.EnabledAt,
 			row.AgentKey, string(row.AgentLink.State), row.AgentLink.Generation, row.AgentLink.Ref,
-			clampReason(row.AgentLink.ReasonCode), row.AgentLink.UpdatedAt, row.AgentLink.RetryAt, row.AgentLinkPinned, string(paperworkSignIn))
+			clampReason(row.AgentLink.ReasonCode), row.AgentLink.UpdatedAt, row.AgentLink.RetryAt, row.AgentLinkPinned, string(paperworkSignIn),
+			row.KeyReset, row.PairedGeneration, row.ConnectEnrollment, row.PairingSeen, row.ConnectBreak)
 		return execErr
 	})
 	return out, err

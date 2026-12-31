@@ -203,6 +203,7 @@ func preserveWorkerCredentialResources(existing, incoming map[string]any) map[st
 		WorkerStackKitsTargetResourceKey,
 		WorkerStackKitsUpdateBehaviorResourceKey,
 		WorkerStackKitsUpdateAttemptResourceKey,
+		workerAppliedStateReadKey,
 		WorkerTenantRebindResourceKey,
 	} {
 		delete(out, key)

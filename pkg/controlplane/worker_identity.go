@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -61,14 +62,17 @@ var (
 // WorkerIdentity is the host-key binding of one worker. It holds only public
 // material: the thumbprint and public JWK of the Guard key, never a secret.
 type WorkerIdentity struct {
-	TenantID             string
-	WorkerID             string
-	State                string
-	Thumbprint           string
-	PublicKeyJWK         string
-	AttemptID            string
-	PairingTokenHash     string
-	CredentialEpoch      int64
+	TenantID         string
+	WorkerID         string
+	State            string
+	Thumbprint       string
+	PublicKeyJWK     string
+	AttemptID        string
+	PairingTokenHash string
+	CredentialEpoch  int64
+	// KeyReset counts emergency replacements of the key; a routine rotation
+	// leaves it. With CredentialEpoch it names the enrollment.
+	KeyReset             int64
 	PreviousThumbprint   string
 	PreviousPublicKeyJWK string
 	PreviousValidUntil   *time.Time
@@ -159,6 +163,11 @@ type WorkerIdentityRotation struct {
 	NewPublicJWK  string
 	Now           time.Time
 	Overlap       time.Duration
+	// Emergency ends the old key at once and starts a new enrollment.
+	Emergency bool
+	// Admit decides on a routine rotation inside its transaction, with the
+	// identity it replaces locked; its error leaves the key. tx is nil in memory.
+	Admit func(ctx context.Context, tx *sql.Tx, current WorkerIdentity) error
 }
 
 // WorkerIdentityStore persists Guard host-key bindings and the proof replay
@@ -460,7 +469,7 @@ func (s *MemoryStore) ConfirmWorkerIdentity(_ context.Context, tenantID, workerI
 	return cloneWorkerIdentity(identity), nil
 }
 
-func (s *MemoryStore) RotateWorkerIdentity(_ context.Context, command WorkerIdentityRotation) (*WorkerIdentity, error) {
+func (s *MemoryStore) RotateWorkerIdentity(ctx context.Context, command WorkerIdentityRotation) (*WorkerIdentity, error) {
 	if err := validateIdentityKey(command.NewThumbprint, command.NewPublicJWK); err != nil {
 		return nil, err
 	}
@@ -475,11 +484,26 @@ func (s *MemoryStore) RotateWorkerIdentity(_ context.Context, command WorkerIden
 	case identity.State == WorkerIdentityRevoked:
 		return nil, ErrWorkerIdentityRevoked
 	case identity.Thumbprint == command.NewThumbprint:
+		if command.Emergency && identity.AcceptsThumbprint(command.OldThumbprint, command.Now) && identity.Thumbprint != command.OldThumbprint {
+			ended := command.Now.UTC()
+			identity.PreviousValidUntil, identity.UpdatedAt = &ended, s.now()
+			identity.KeyReset++
+			s.workerIdentities[key] = identity
+		}
 		return cloneWorkerIdentity(identity), nil
 	case identity.State != WorkerIdentityBound || identity.Thumbprint != command.OldThumbprint:
 		return nil, ErrConflict
 	}
+	if !command.Emergency && command.Admit != nil {
+		if err := command.Admit(ctx, nil, identity); err != nil {
+			return nil, err
+		}
+	}
 	validUntil := command.Now.UTC().Add(command.Overlap)
+	if command.Emergency {
+		validUntil = command.Now.UTC()
+		identity.KeyReset++
+	}
 	identity.PreviousThumbprint, identity.PreviousPublicKeyJWK = identity.Thumbprint, identity.PublicKeyJWK
 	identity.PreviousValidUntil = &validUntil
 	identity.Thumbprint, identity.PublicKeyJWK = command.NewThumbprint, command.NewPublicJWK

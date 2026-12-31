@@ -42,11 +42,12 @@ export function stackKitBackupResultMatchesScope(
   );
 }
 
-export function stackKitRecoveryPoints(
+/** What a finished backup status job of exactly this server says, else undefined. */
+export function stackKitBackupStatusData(
   jobResult: unknown,
   agentId: string,
   stackId: string,
-): StackKitRecoveryPoint[] {
+): Record<string, unknown> | undefined {
   const result = backupRecord(jobResult);
   if (
     !stackKitBackupResultMatchesScope(
@@ -57,15 +58,23 @@ export function stackKitRecoveryPoints(
     ) ||
     result?.success !== true
   )
-    return [];
+    return undefined;
   const command = backupRecord(result.command_result);
-  if (
-    command?.schemaVersion !== "stackkit.command-result/v1" ||
-    command.command !== "stackkit backup status" ||
-    command.status !== "success"
-  )
-    return [];
-  const history = backupRecord(backupRecord(command.data)?.history);
+  return command?.schemaVersion === "stackkit.command-result/v1" &&
+    command.command === "stackkit backup status" &&
+    command.status === "success"
+    ? backupRecord(command.data)
+    : undefined;
+}
+
+export function stackKitRecoveryPoints(
+  jobResult: unknown,
+  agentId: string,
+  stackId: string,
+): StackKitRecoveryPoint[] {
+  const history = backupRecord(
+    stackKitBackupStatusData(jobResult, agentId, stackId)?.history,
+  );
   if (!Array.isArray(history?.recoveryPoints)) return [];
   const seen = new Set<string>();
   return history.recoveryPoints.flatMap((value: unknown) => {
@@ -132,7 +141,7 @@ function finitePositiveNumber(value: unknown): number | undefined {
  * (its backup stays local) or the evidence does not answer this job.
  */
 export interface StackKitOffsiteCopy {
-  state: "succeeded" | "failed" | "running" | "";
+  state: "succeeded" | "failed" | "running" | "paused" | "unverified" | "";
   /** Snapshot time of a finished copy, ISO 8601. */
   time?: string;
   /** Measured off-site storage usage in bytes, when returned. */
@@ -148,30 +157,16 @@ export function stackKitOffsiteCopy(
   agentId: string,
   stackId: string,
 ): StackKitOffsiteCopy | null {
-  const result = backupRecord(jobResult);
-  if (
-    !stackKitBackupResultMatchesScope(
-      result,
-      stackId,
-      agentId,
-      "backup_status",
-    ) ||
-    result?.success !== true
-  )
-    return null;
-  const command = backupRecord(result.command_result);
-  if (
-    command?.schemaVersion !== "stackkit.command-result/v1" ||
-    command.command !== "stackkit backup status" ||
-    command.status !== "success"
-  )
-    return null;
-  const offsite = backupRecord(backupRecord(command.data)?.offsite);
+  const offsite = backupRecord(
+    stackKitBackupStatusData(jobResult, agentId, stackId)?.offsite,
+  );
   if (!offsite) return null;
   if (
     offsite.state !== "succeeded" &&
     offsite.state !== "failed" &&
     offsite.state !== "running" &&
+    offsite.state !== "paused" &&
+    offsite.state !== "unverified" &&
     offsite.state !== ""
   )
     return null;
@@ -183,7 +178,9 @@ export function stackKitOffsiteCopy(
     copy.time = offsite.time;
   if (copy.state === "succeeded" && !copy.time) return null;
   const storedBytes = finiteNonNegativeNumber(
-    offsite.stored_bytes ?? offsite.storedBytes,
+    backupRecord(offsite.usage)?.stored_bytes ??
+      offsite.stored_bytes ??
+      offsite.storedBytes,
   );
   if (storedBytes !== undefined) copy.storedBytes = storedBytes;
   const maxBytes = finitePositiveNumber(
@@ -215,7 +212,11 @@ export interface ServerBackupRemoteCopySummary {
   last_failure_at?: string;
   last_failure_reason?: string;
   waiting_for_update?: boolean;
+  /** When the copies of an ended plan are deleted. */
   kept_until?: string;
+  own_hardware?: boolean;
+  recovery_key_missing?: boolean;
+  photos?: { state: string; last_copy_at?: string; size_bytes?: number }[];
 }
 
 export interface ServerBackupScheduleSummary {

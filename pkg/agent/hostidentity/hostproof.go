@@ -14,19 +14,30 @@ var ErrNoIdentityKey = errors.New("kombify Guard identity key is not available")
 // compact JWS. A Guard whose identity is revoked or needs recovery signs
 // nothing, so a stale or cloned state directory cannot keep reach alive.
 func (m *Manager) MintHostProof(in guardidentity.HostProofInput) (string, error) {
+	proof, _, err := m.MintConnectProof(in)
+	return proof, err
+}
+
+// MintConnectProof is MintHostProof with the renewals that led to exactly the
+// signing key, so a rotation in between never pairs a proof with another key's
+// history.
+func (m *Manager) MintConnectProof(in guardidentity.HostProofInput) (string, []string, error) {
 	m.mu.Lock()
-	key, state := m.key, m.rec.State
-	m.mu.Unlock()
-	if key == nil {
-		return "", ErrNoIdentityKey
+	defer m.mu.Unlock()
+	if m.key == nil {
+		return "", nil, ErrNoIdentityKey
 	}
-	switch state {
+	switch m.rec.State {
 	case StateRevoked:
-		return "", ErrRevoked
+		return "", nil, ErrRevoked
 	case StateRecoveryNeeded:
-		return "", ErrRecoveryNeeded
+		return "", nil, ErrRecoveryNeeded
 	}
-	return guardidentity.SignHostProof(key, in)
+	if !m.recordNamesLocked(m.key) {
+		return "", nil, errors.New("the kombify Guard identity key is not the recorded one")
+	}
+	proof, err := guardidentity.SignHostProof(m.key, in)
+	return proof, append([]string(nil), m.rec.KeySuccession...), err
 }
 
 func (m *Manager) MintPaperworkMoveProof(in guardidentity.HostProofInput, grant string) (string, error) {
@@ -75,4 +86,15 @@ func (m *Manager) MintPaperworkSignInProof(in guardidentity.HostProofInput, body
 		return "", errors.New("paperwork sign-in proof requires a bound Guard")
 	}
 	return guardidentity.SignPaperworkSignInProof(m.key, in, body)
+}
+
+// MintConnectorProof vouches for the connector key of this server. Only a bound
+// Guard does, with exactly its recorded key.
+func (m *Manager) MintConnectorProof(in guardidentity.ConnectorProofInput) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.key == nil || m.rec.State != StateBound || !m.recordNamesLocked(m.key) {
+		return "", errors.New("a connector proof requires a bound Guard")
+	}
+	return guardidentity.SignConnectorProof(m.key, in)
 }

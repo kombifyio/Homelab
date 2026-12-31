@@ -60,6 +60,7 @@ export function createServerDrivesController(
   let releaseAfter = $state("");
   let request = 0;
   let scope = "";
+  let mediaRequest = 0;
 
   // The drives on the page are from before: a change or a new check is running,
   // or the server did not answer.
@@ -106,6 +107,7 @@ export function createServerDrivesController(
     },
     getMedia: () => media,
     setMedia: (value) => {
+      mediaRequest++;
       media = value;
     },
     getDrives: () => drives,
@@ -126,14 +128,19 @@ export function createServerDrivesController(
   async function loadMedia(server: string) {
     const stackId = options.getStackId();
     if (!stackId) return;
+    const sequence = ++mediaRequest;
+    const current = () =>
+      sequence === mediaRequest &&
+      server === options.getServerId() &&
+      stackId === options.getStackId();
     let next: MediaFolder;
     try {
       next = await getMediaFolder(stackId);
     } catch {
-      // Without it the drives are still shown; the apps lines stay away.
+      if (current() && media?.change !== "applying") media = null;
       return;
     }
-    if (server !== options.getServerId()) return;
+    if (!current()) return;
     media = next;
     if (releaseAfter && next.change !== "applying") {
       const drive = releaseAfter;
@@ -181,11 +188,12 @@ export function createServerDrivesController(
 
   $effect(() => {
     const server = options.getServerId();
+    const context = JSON.stringify([server, options.getStackId()]);
     void options.getRefreshKey();
     void localRefresh;
     const current = ++request;
     untrack(() => {
-      if (scope !== server) {
+      if (scope !== context) {
         report = null;
         pending = null;
         actionError = "";
@@ -196,11 +204,25 @@ export function createServerDrivesController(
         recoveryRequest++;
         settingUpRecovery = false;
       }
-      scope = server;
+      scope = context;
       if (!server) return;
       loading = true;
       const show = (value: ServerDrives) => {
         report = value;
+        const asking = pending;
+        if (
+          asking &&
+          !value.drives.some(
+            (drive) =>
+              drive.id === asking.id &&
+              (asking.kind !== "erase" ||
+                (drive.state === "blank" &&
+                  drive.name === asking.name &&
+                  drive.size_bytes === asking.bytes)),
+          )
+        ) {
+          pending = null;
+        }
         // From here on the server itself says whether a copy is running.
         if (
           value.copy?.running ||
@@ -211,11 +233,19 @@ export function createServerDrivesController(
         }
         loadProblem = "";
       };
-      void readUntilCurrent(() => getServerDrives(server), {
-        ...REFRESH_CHECKS,
-        wanted: () => current === request,
-        onEarlier: show,
-      }).then(
+      void readUntilCurrent(
+        async () => {
+          const answer = await getServerDrives(server);
+          if (answer.server_id !== server)
+            throw new Error("Unexpected drive report");
+          return answer;
+        },
+        {
+          ...REFRESH_CHECKS,
+          wanted: () => current === request,
+          onEarlier: show,
+        },
+      ).then(
         (value) => {
           if (!value) return;
           show(value);
@@ -232,6 +262,7 @@ export function createServerDrivesController(
           loading = false;
         },
       );
+      media = null;
       void loadMedia(server);
     });
     return () => {
@@ -313,6 +344,7 @@ export function createServerDrivesController(
       return backupDriveListed;
     },
     refresh: () => {
+      pending = null;
       localRefresh++;
     },
     openRecoverySetup: () => {

@@ -36,6 +36,8 @@ var ObservedStackKitCapabilities = append([]string{
 	// capabilities from the stored heartbeat list before a rollout touches a host.
 	FederationHandoffCapability,
 	OwnerRecoveryCapability,
+	// Homelab reads it before it numbers a confirmation of the assistant link.
+	AgentLinkAttemptCapability,
 }, releaseCapabilityNames()...)
 
 // GuardTerminalCapability is reported by a Guard whose daemon runs the
@@ -154,6 +156,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && IsAgentLinkOperation(command.Operation) {
 		required = append(required, AgentLinkCapability)
+		if AgentLinkRequestAttempt(command.AgentLinkRequest) != 0 {
+			required = append(required, AgentLinkAttemptCapability)
+		}
 	}
 	if command != nil && IsBackupRestoreAbandon(command.Operation) {
 		required = append(required, BackupRestoreAbandonCapability)

@@ -46,7 +46,11 @@ const (
 // Connect is the Gateway registration surface the control plane drives.
 type Connect interface {
 	PutNode(ctx context.Context, in NodeUpsert) (*Node, error)
-	RevokeNode(ctx context.Context, owner, connectTenant, serverID, reason string) (*Node, error)
+	// RevokeNode returns nil only when the named pairing is not registered any more.
+	RevokeNode(ctx context.Context, in NodeRevoke) error
+	// EndEarlierEnrollments ends what is bound under every enrollment before the
+	// named one and leaves the server listed.
+	EndEarlierEnrollments(ctx context.Context, owner, connectTenant, serverID, workerID, enrollment string) error
 	Revocations(ctx context.Context, after int64, limit int) (*RevocationPage, error)
 }
 
@@ -54,7 +58,7 @@ type Connect interface {
 type Registry interface {
 	EnsureRoute(ctx context.Context, address kombifyme.ManagedAddress, service, localAddr, description string, place RoutePlacement, until time.Time) (Route, error)
 	RegisterServer(ctx context.Context, in MeRegistration) error
-	RevokeServer(ctx context.Context, tenantID, serverID, reason string) error
+	RevokeServer(ctx context.Context, tenantID, serverID string, generation int64, reason string) error
 	DeregisterBinding(ctx context.Context, address kombifyme.ManagedAddress) error
 }
 
@@ -71,6 +75,7 @@ type Subject struct {
 	IdentityState   string
 	Thumbprint      string
 	CredentialEpoch int64
+	KeyReset        int64
 }
 
 // Identities resolves the live worker and host-key binding.
@@ -79,9 +84,10 @@ type Identities interface {
 }
 
 // AccessRevoker ends a Guard's access in the control plane (credential, worker
-// and host-key binding), the same effect as an owner detaching the key binding.
+// and host-key binding), the same effect as an owner detaching the key binding,
+// unless the worker was paired anew after the named pairing.
 type AccessRevoker interface {
-	RevokeGuardAccess(ctx context.Context, tenantID, workerID string, now time.Time) error
+	RevokeGuardPairing(ctx context.Context, tenantID, workerID string, pairing int64, now time.Time) error
 }
 
 // Config wires the Service.
@@ -100,6 +106,9 @@ type Config struct {
 	AnnounceMCPHost bool
 	PaperworkRoutes PaperworkRouteVerifier
 	PaperworkSignIn bool
+	// ServerKeyPairing lets servers ask kombify to be paired without a pairing
+	// text. Off by default.
+	ServerKeyPairing bool
 	// InstallZones places a server's route of a stack without routes yet in
 	// the stack's install zone, <service>.<base>.kombify.me (D-72), instead of
 	// the flat <base>-<service>.kombify.me. A stack keeps the layout kombify.me
@@ -222,8 +231,7 @@ func (s *Service) SetPublic(ctx context.Context, tenantID, workerID, ownerSubjec
 		if normalized.Enabled {
 			normalized.EnabledBy, normalized.EnabledAt = ownerSubject, &now
 		}
-		if r.Public.Enabled == normalized.Enabled && r.Public.Service == normalized.Service &&
-			r.Public.Scheme == normalized.Scheme && r.Public.Port == normalized.Port {
+		if r.Public.sameRoute(normalized) {
 			return false
 		}
 		r.Public = normalized

@@ -101,12 +101,6 @@ export type {
   ManagedServiceLogOptions,
   ApplicationUpdateSelection,
   ApplicationUpdateOutcome,
-  CuratedManagedAppEntry,
-  ManagedMigrationEligibility,
-  ManagedMigrationPlanStep,
-  ManagedMigrationWorkloadReceipt,
-  ManagedMigrationPlan,
-  PlanManagedMigrationOptions,
 } from "./services/managed";
 export {
   getAutomaticUpdateHolds,
@@ -114,8 +108,6 @@ export {
   getGovernedActionCard,
   runManagedServiceAction,
   getManagedServiceLogs,
-  getManagedMigrationEligibility,
-  planManagedMigration,
 } from "./services/managed";
 
 // ./services/adoption

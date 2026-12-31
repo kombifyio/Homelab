@@ -34,6 +34,9 @@ type WizardRecommendationInventory struct {
 	SnapshotID     string
 	ObservedAt     time.Time
 	StaleInputs    []string
+	// StorageForecasts are measured filesystem trends by storage target ref
+	// ("<server>:internal", "<server>:volume:<mount>").
+	StorageForecasts map[string]core.WizardStorageForecast
 }
 
 // WizardRecommendationEvaluation is the complete server-side input bundle
@@ -150,6 +153,7 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 	response.ProStarters = starters
 	response.Selection = GuideWizardSelection(req, input)
 	response.Capacity = AssessWizardCapacity(req)
+	response.Capacity.StorageRecommendation = RecommendWizardStorage(req, input.Inventory)
 	var hybrid []core.NodeSpec
 	if input.ModernFoundingEnabled && a.resolver != nil && a.resolver.availableKits[StackKitModernHomelab] {
 		hybrid = modernHybridNodes(input.Inventory)

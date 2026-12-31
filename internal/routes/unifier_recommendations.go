@@ -312,6 +312,9 @@ func validateWizardRecommendationRequest(request kscore.WizardRecommendationRequ
 			}
 		}
 	}
+	if _, err := unifier.ResolveWizardStorageNeed(request.StorageNeed); err != nil {
+		return err.Error()
+	}
 	if lane := strings.ToLower(strings.TrimSpace(request.DeploymentLane)); lane != "saas" && lane != "self-hosted" {
 		return "deployment_lane must be saas or self-hosted"
 	}

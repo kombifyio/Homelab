@@ -1,3 +1,4 @@
+import { companion, companionRequest } from "#lib/creation/companion.js";
 /**
  * The person's confirmation of a homelab's own kombify.me address.
  *
@@ -37,9 +38,7 @@ export interface AddressEnrollment {
 export class HomelabAddressError extends ApiRequestError {}
 
 /** The confirmation a request asks for, or null for every other error. */
-function addressConfirmationOf(
-  error: unknown,
-): AddressConfirmation | null {
+function addressConfirmationOf(error: unknown): AddressConfirmation | null {
   if (!(error instanceof ApiRequestError) || error.status !== 409) return null;
   const details = error.details as
     | {
@@ -105,8 +104,7 @@ function isEmailMissing(error: unknown): boolean {
 function addressRefusalOf(error: unknown, otherwise: MessageKey): unknown {
   if (!(error instanceof ApiRequestError)) return error;
   const details = error.details as
-    | { reason_code?: unknown; home_address_reason?: unknown }
-    | undefined;
+    { reason_code?: unknown; home_address_reason?: unknown } | undefined;
   if (
     typeof details?.reason_code !== "string" ||
     !ADDRESS_REFUSALS.has(details.reason_code)
@@ -126,27 +124,36 @@ async function confirmHomelabAddress(
 ): Promise<AddressEnrollment> {
   const method = "POST";
   const url = `${connectGatewayOrigin()}/v1/subdomains/auth/register`;
-  const response = await fetchWithSessionRenewal(
-    async () =>
-      fetch(url, {
-        method,
-        body: JSON.stringify(confirmation.proof),
-        cache: "no-store",
-        credentials: "omit",
-        signal: AbortSignal.timeout(CONFIRM_TIMEOUT_MS),
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${await resolveGatewayBearer(url, method)}`,
-          "content-type": "application/json",
+  const response = companion
+    ? await companionRequest(
+        "/v1/subdomains/auth/register",
+        {
+          method,
+          body: JSON.stringify(confirmation.proof),
         },
-      }),
-    {
-      viaGateway: true,
-      url,
-      method,
-      pendingMessage: SESSION_RENEWAL_PENDING_CODE,
-    },
-  );
+        CONFIRM_TIMEOUT_MS,
+      )
+    : await fetchWithSessionRenewal(
+        async () =>
+          fetch(url, {
+            method,
+            body: JSON.stringify(confirmation.proof),
+            cache: "no-store",
+            credentials: "omit",
+            signal: AbortSignal.timeout(CONFIRM_TIMEOUT_MS),
+            headers: {
+              accept: "application/json",
+              authorization: `Bearer ${await resolveGatewayBearer(url, method)}`,
+              "content-type": "application/json",
+            },
+          }),
+        {
+          viaGateway: true,
+          url,
+          method,
+          pendingMessage: SESSION_RENEWAL_PENDING_CODE,
+        },
+      );
   if (!response.ok) {
     const refusal = (await response
       .clone()
@@ -189,7 +196,7 @@ export async function withConfirmedAddress<T>(
     try {
       return await send(enrollment);
     } catch (error) {
-      if (!tokenRenewed && isEmailMissing(error)) {
+      if (!companion && !tokenRenewed && isEmailMissing(error)) {
         tokenRenewed = true;
         if (await renewGatewayTokenForAccountChange()) continue;
       }

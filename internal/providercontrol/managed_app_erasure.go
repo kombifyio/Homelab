@@ -28,11 +28,6 @@ func ListHeldManagedApps(ctx context.Context, database *sql.DB, identity Managed
 		SELECT generation_id, app_id, 'fly' FROM fly_machine_generations
 		 WHERE tenant_id = $1 AND subject_id = $2 AND NOT released
 		UNION
-		SELECT c.generation_id, c.app_id, 'ionos-shared-pool' FROM ionos_pool_commands c
-		 WHERE c.tenant_id = $1 AND c.subject_id = $2 AND NOT EXISTS (
-		       SELECT 1 FROM ionos_pool_generations g
-		        WHERE g.tenant_id = c.tenant_id AND g.generation_id = c.generation_id AND g.released)
-		UNION
 		SELECT generation_id, app_id, placement FROM managed_app_slot_reservations
 		 WHERE tenant_id = $1 AND subject_id = $2 AND state <> 'released'
 		 ORDER BY 1, 2, 3`, identity.TenantID, identity.SubjectID)
@@ -63,23 +58,6 @@ func (c *FlyMachinesControl) RemoveForDataSubject(ctx context.Context, identity 
 		CommandID: subjectCommandID(accountEnds), GenerationID: app.GenerationID, AppID: app.AppID, Action: FlyMachineActionDecommission,
 	}, erasureAdmission)
 	if err == nil && result.State != "absent" {
-		return managedAppRefuse("absence_unconfirmed", "retry until the provider confirms absence")
-	}
-	return err
-}
-
-// RemoveForDataSubject decommissions one pool app on reset or erasure, under the
-// same conditions as for a Fly Machine.
-func (c *IONOSSharedPoolControl) RemoveForDataSubject(ctx context.Context, identity ManagedAppIdentity, app HeldManagedApp, accountEnds bool) error {
-	if err := erasureAuthority(ctx); err != nil {
-		return err
-	}
-	result, err := c.execute(ctx, identity, IONOSPoolRequest{
-		CommandID: subjectCommandID(accountEnds), GenerationID: app.GenerationID, AppID: app.AppID, Action: IONOSPoolDecommission,
-	}, func(ctx context.Context, id IONOSPoolIdentity, _ IONOSPoolRequest) (ManagedAppBudget, error) {
-		return erasureAdmission(ctx, id, FlyMachinesRequest{})
-	})
-	if err == nil && (result.State != "absent" || !result.IsolationRemoved) {
 		return managedAppRefuse("absence_unconfirmed", "retry until the provider confirms absence")
 	}
 	return err

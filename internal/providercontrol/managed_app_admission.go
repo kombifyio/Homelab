@@ -26,7 +26,7 @@ type ManagedAppBudget struct {
 type ManagedAppDispatch struct{ GenerationID, AppID, Placement, Action string }
 
 func AdmitManagedAppDispatchTx(ctx context.Context, tx *sql.Tx, identity ManagedAppIdentity, request ManagedAppDispatch, budget ManagedAppBudget) error {
-	if identity.TenantID == "" || identity.SubjectID == "" || request.GenerationID == "" || request.AppID == "" || (request.Placement != "ionos-shared-pool" && request.Placement != "fly" && request.Placement != "cloud-run") {
+	if identity.TenantID == "" || identity.SubjectID == "" || request.GenerationID == "" || request.AppID == "" || (request.Placement != "fly" && request.Placement != "cloud-run") {
 		return managedAppRefuse("ownership_refused", "use a verified identity and exact placement generation")
 	}
 	cleanup := IsManagedAppCleanup(request.Action)

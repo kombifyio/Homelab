@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "fb8f9dcb1d62231398300c526c6065f82d0eea2213092c4c611df79aa1889917"
+    "sha256": "ca767385faa90412689ca6230a056b44db3d36e9dfb7f09d4b740b0d51060828"
   },
   "envelope": "data",
   "cli": {
@@ -8235,6 +8235,12 @@
                     ],
                     "type": "object"
                   },
+                  "remote_copy_max_bytes": {
+                    "description": "The fixed size the plan's remote copy may reach, the limit offsite_stored_bytes is admitted against. Absent without a fixed limit.",
+                    "format": "int64",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   "restore_drill": {
                     "properties": {
                       "state": {
@@ -8339,6 +8345,208 @@
                   "recent",
                   "verified_apply",
                   "photo_protection"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "storage_risks": {
+              "description": "What is at risk on the storage of those homes, the most urgent first, each event and reason once. Made from the facts on record: a full server, a backup drive that is away and a second copy that is too old. A drive that was just attached, data on the wrong storage and a home with one copy only are named by the drive list of the server (`storage_risks` of GET /api/v1/servers/{serverId}/drives) in the same form. Absent whenever `homes` is; an absent list is never to be taken for storage without a risk.",
+              "items": {
+                "description": "One thing at risk on the storage of a server. Homelab alone judges it; the dashboard, the place applications are opened from, the Companion and Kubi show the same fact and judge nothing. It carries codes and measured values, never text. It is derived from what was observed at the read: it is gone once the observation that made it is, and nothing clears it by hand. Homelab changes nothing inside the affected applications and shows nothing there.",
+                "properties": {
+                  "class": {
+                    "description": "safety can lose data and stays until it is settled; no client may hide it. tip is a suggestion.",
+                    "enum": [
+                      "safety",
+                      "tip"
+                    ],
+                    "type": "string"
+                  },
+                  "code": {
+                    "description": "storage_full: the server's own storage is full or about to be. drive_full: the backup drive has no room for another copy. drive_unplugged: a drive in use is not connected. drive_closed: a media drive is plugged in again and not opened. placement_mismatch: data that belongs on a drive was confirmed on the server. copy_stale: the second copy is too old. single_copy: the data exists once. drive_attached: a usable drive is connected and used for nothing.",
+                    "enum": [
+                      "storage_full",
+                      "drive_full",
+                      "drive_unplugged",
+                      "drive_closed",
+                      "placement_mismatch",
+                      "copy_stale",
+                      "single_copy",
+                      "drive_attached"
+                    ],
+                    "type": "string"
+                  },
+                  "details": {
+                    "properties": {
+                      "affected_uploads": {
+                        "description": "The applications whose new uploads are not safe, or do not arrive, while the fact stands.",
+                        "items": {
+                          "properties": {
+                            "app": {
+                              "type": "string"
+                            },
+                            "component": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "app"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "free_bytes": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "last_backup_at": {
+                        "description": "The last successful backup on the server.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "last_copy_at": {
+                        "description": "The last finished second copy.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "loss_since": {
+                        "description": "What was added after this moment exists once and is lost if the server fails now.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reconnect": {
+                        "description": "How to connect the drive again safely.",
+                        "enum": [
+                          "same_drive_any_port",
+                          "same_drive_then_open"
+                        ],
+                        "type": "string"
+                      },
+                      "used_percent": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "diagnostics": {
+                    "properties": {
+                      "forecast": {
+                        "properties": {
+                          "earliest_days": {
+                            "description": "Days until the storage is full at the fastest observed growth.",
+                            "type": "number"
+                          },
+                          "latest_days": {
+                            "description": "The same at the slowest; absent without an upper bound.",
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "earliest_days"
+                        ],
+                        "type": "object"
+                      },
+                      "migration_required": {
+                        "description": "The first step does not settle it for good; the data has to move to other storage later.",
+                        "type": "boolean"
+                      },
+                      "observed_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "enum": [
+                          "guard_finding",
+                          "drive_status",
+                          "disk_history"
+                        ],
+                        "type": "string"
+                      },
+                      "uncertainty": {
+                        "description": "What is not known. A forecast that does not hold is NO_RELIABLE_TREND; a client says so instead of a date.",
+                        "items": {
+                          "enum": [
+                            "NO_RELIABLE_TREND",
+                            "FREE_SPACE_UNKNOWN",
+                            "LAST_COPY_UNKNOWN",
+                            "LAST_BACKUP_UNKNOWN",
+                            "AFFECTED_UPLOADS_UNKNOWN",
+                            "REMOTE_COPY_UNKNOWN"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "uncertainty",
+                      "migration_required"
+                    ],
+                    "type": "object"
+                  },
+                  "dismissible": {
+                    "description": "True for a tip only.",
+                    "type": "boolean"
+                  },
+                  "drive_name": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "The same for the same event and reason on the same server and drive.",
+                    "type": "string"
+                  },
+                  "next_action": {
+                    "description": "The one safe step to take first.",
+                    "enum": [
+                      "reconnect_drive",
+                      "open_drive",
+                      "free_space",
+                      "replace_drive",
+                      "copy_now",
+                      "choose_drive",
+                      "use_drive",
+                      "move_data"
+                    ],
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "backup",
+                      "media"
+                    ],
+                    "type": "string"
+                  },
+                  "server_id": {
+                    "type": "string"
+                  },
+                  "server_name": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "critical",
+                      "warning",
+                      "info"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "code",
+                  "class",
+                  "dismissible",
+                  "severity",
+                  "server_id",
+                  "next_action",
+                  "details",
+                  "diagnostics"
                 ],
                 "type": "object"
               },
@@ -13115,6 +13323,12 @@
                     ],
                     "type": "object"
                   },
+                  "remote_copy_max_bytes": {
+                    "description": "The fixed size the plan's remote copy may reach, the limit offsite_stored_bytes is admitted against. Absent without a fixed limit.",
+                    "format": "int64",
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   "restore_drill": {
                     "properties": {
                       "state": {
@@ -13219,6 +13433,208 @@
                   "recent",
                   "verified_apply",
                   "photo_protection"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "storage_risks": {
+              "description": "What is at risk on the storage of those homes, the most urgent first, each event and reason once. Made from the facts on record: a full server, a backup drive that is away and a second copy that is too old. A drive that was just attached, data on the wrong storage and a home with one copy only are named by the drive list of the server (`storage_risks` of GET /api/v1/servers/{serverId}/drives) in the same form. Absent whenever `homes` is; an absent list is never to be taken for storage without a risk.",
+              "items": {
+                "description": "One thing at risk on the storage of a server. Homelab alone judges it; the dashboard, the place applications are opened from, the Companion and Kubi show the same fact and judge nothing. It carries codes and measured values, never text. It is derived from what was observed at the read: it is gone once the observation that made it is, and nothing clears it by hand. Homelab changes nothing inside the affected applications and shows nothing there.",
+                "properties": {
+                  "class": {
+                    "description": "safety can lose data and stays until it is settled; no client may hide it. tip is a suggestion.",
+                    "enum": [
+                      "safety",
+                      "tip"
+                    ],
+                    "type": "string"
+                  },
+                  "code": {
+                    "description": "storage_full: the server's own storage is full or about to be. drive_full: the backup drive has no room for another copy. drive_unplugged: a drive in use is not connected. drive_closed: a media drive is plugged in again and not opened. placement_mismatch: data that belongs on a drive was confirmed on the server. copy_stale: the second copy is too old. single_copy: the data exists once. drive_attached: a usable drive is connected and used for nothing.",
+                    "enum": [
+                      "storage_full",
+                      "drive_full",
+                      "drive_unplugged",
+                      "drive_closed",
+                      "placement_mismatch",
+                      "copy_stale",
+                      "single_copy",
+                      "drive_attached"
+                    ],
+                    "type": "string"
+                  },
+                  "details": {
+                    "properties": {
+                      "affected_uploads": {
+                        "description": "The applications whose new uploads are not safe, or do not arrive, while the fact stands.",
+                        "items": {
+                          "properties": {
+                            "app": {
+                              "type": "string"
+                            },
+                            "component": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "app"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "free_bytes": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "last_backup_at": {
+                        "description": "The last successful backup on the server.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "last_copy_at": {
+                        "description": "The last finished second copy.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "loss_since": {
+                        "description": "What was added after this moment exists once and is lost if the server fails now.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reconnect": {
+                        "description": "How to connect the drive again safely.",
+                        "enum": [
+                          "same_drive_any_port",
+                          "same_drive_then_open"
+                        ],
+                        "type": "string"
+                      },
+                      "used_percent": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "diagnostics": {
+                    "properties": {
+                      "forecast": {
+                        "properties": {
+                          "earliest_days": {
+                            "description": "Days until the storage is full at the fastest observed growth.",
+                            "type": "number"
+                          },
+                          "latest_days": {
+                            "description": "The same at the slowest; absent without an upper bound.",
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "earliest_days"
+                        ],
+                        "type": "object"
+                      },
+                      "migration_required": {
+                        "description": "The first step does not settle it for good; the data has to move to other storage later.",
+                        "type": "boolean"
+                      },
+                      "observed_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "enum": [
+                          "guard_finding",
+                          "drive_status",
+                          "disk_history"
+                        ],
+                        "type": "string"
+                      },
+                      "uncertainty": {
+                        "description": "What is not known. A forecast that does not hold is NO_RELIABLE_TREND; a client says so instead of a date.",
+                        "items": {
+                          "enum": [
+                            "NO_RELIABLE_TREND",
+                            "FREE_SPACE_UNKNOWN",
+                            "LAST_COPY_UNKNOWN",
+                            "LAST_BACKUP_UNKNOWN",
+                            "AFFECTED_UPLOADS_UNKNOWN",
+                            "REMOTE_COPY_UNKNOWN"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "uncertainty",
+                      "migration_required"
+                    ],
+                    "type": "object"
+                  },
+                  "dismissible": {
+                    "description": "True for a tip only.",
+                    "type": "boolean"
+                  },
+                  "drive_name": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "The same for the same event and reason on the same server and drive.",
+                    "type": "string"
+                  },
+                  "next_action": {
+                    "description": "The one safe step to take first.",
+                    "enum": [
+                      "reconnect_drive",
+                      "open_drive",
+                      "free_space",
+                      "replace_drive",
+                      "copy_now",
+                      "choose_drive",
+                      "use_drive",
+                      "move_data"
+                    ],
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "backup",
+                      "media"
+                    ],
+                    "type": "string"
+                  },
+                  "server_id": {
+                    "type": "string"
+                  },
+                  "server_name": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "critical",
+                      "warning",
+                      "info"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "code",
+                  "class",
+                  "dismissible",
+                  "severity",
+                  "server_id",
+                  "next_action",
+                  "details",
+                  "diagnostics"
                 ],
                 "type": "object"
               },
@@ -25431,142 +25847,6 @@
       }
     },
     {
-      "operationId": "executeIONOSManagedWorkloadCommand",
-      "method": "POST",
-      "path": "/api/v1/runtime/managed-workloads/ionos/commands",
-      "summary": "Execute an owned IONOS Managed App command",
-      "description": "Default-off hosted adapter. Requires a verified Edge tenant and subject,\nsigned operation entitlement, and a fresh Cloud account allowance for\nprovision, start, backup and restore. Cleanup requires an existing owned\nreservation and remains possible during Cloud outages or module rollback.\nProvision additionally requires the provision entitlement. Reserves an\nexact generation globally across placements before calling the worker.\nStop and ambiguous outcomes retain the slot; release requires exact\nauthoritative absence including isolation resources. Retry completed\ncommand IDs to replay receipts; synchronous execution is capped at four\nminutes and requires enough verified database identity lifetime. Reconcile uncertain dispatches with a\nnew observe or decommission command. No tenant or provider input is accepted.",
-      "tags": [
-        "Runtime"
-      ],
-      "confirmation": "This operation can provision, stop, restore or remove this Managed App generation.",
-      "mutating": true,
-      "arguments": [
-        {
-          "name": "action",
-          "in": "body",
-          "wireName": "action",
-          "required": true,
-          "schema": {
-            "enum": [
-              "provision",
-              "start",
-              "stop",
-              "observe",
-              "backup",
-              "restore",
-              "decommission"
-            ],
-            "type": "string"
-          }
-        },
-        {
-          "name": "app_id",
-          "in": "body",
-          "wireName": "app_id",
-          "required": true,
-          "schema": {
-            "enum": [
-              "vaultwarden",
-              "cloudreve-r2"
-            ],
-            "type": "string"
-          }
-        },
-        {
-          "name": "backup",
-          "in": "body",
-          "wireName": "backup",
-          "description": "Exact worker-issued R2 backup manifest; required only for restore, validated and verified on the worker.",
-          "schema": {
-            "description": "Exact worker-issued R2 backup manifest; required only for restore, validated and verified on the worker.",
-            "type": "object"
-          }
-        },
-        {
-          "name": "command_id",
-          "in": "body",
-          "wireName": "command_id",
-          "required": true,
-          "schema": {
-            "maxLength": 128,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        {
-          "name": "generation_id",
-          "in": "body",
-          "wireName": "generation_id",
-          "required": true,
-          "description": "Opaque exact-generation identifier; never reuse a released generation.",
-          "schema": {
-            "description": "Opaque exact-generation identifier; never reuse a released generation.",
-            "maxLength": 128,
-            "minLength": 1,
-            "type": "string"
-          }
-        }
-      ],
-      "body": {
-        "contentType": "application/json",
-        "required": true,
-        "mode": "properties"
-      },
-      "output": {
-        "contentType": "application/json",
-        "schema": {
-          "properties": {
-            "backup": {
-              "type": "object"
-            },
-            "evidence_ref": {
-              "type": "string"
-            },
-            "isolation_removed": {
-              "type": "boolean"
-            },
-            "spec": {
-              "type": "object"
-            },
-            "state": {
-              "enum": [
-                "running",
-                "stopped",
-                "absent"
-              ],
-              "type": "string"
-            }
-          },
-          "required": [
-            "spec",
-            "state",
-            "evidence_ref"
-          ],
-          "type": "object"
-        }
-      },
-      "cli": {
-        "command": [
-          "managed-workloads",
-          "ionos",
-          "command"
-        ]
-      },
-      "mcp": {
-        "toolName": "execute_ionos_managed_workload_command",
-        "requiredCapability": "homelab.inventory.operate",
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "idempotentHint": true,
-          "openWorldHint": true
-        },
-        "costBearing": true,
-        "actionClass": "cost_bearing"
-      }
-    },
-    {
       "operationId": "getSecurityUpdatePolicy",
       "method": "GET",
       "path": "/api/v1/security-update-policy",
@@ -26647,6 +26927,35 @@
               "reach": {
                 "description": "kombify Guard reach, persisted and never derived client-side: whether the server's kombify.me address answers through the Guard relay and whether the server is listed as a Connect resource. `ready` is shown as \"Reachable and governed\". A reach failure never blocks Guard enrollment or execution and never changes the server lifecycle. Absent on deployments without a Cloud connection.",
                 "properties": {
+                  "agent_link": {
+                    "description": "Whether the owner's assistant may use this server. Absent on a server without a link. The first link and a changed key need the owner's passkey in the homelab's Hub.",
+                    "properties": {
+                      "reason_code": {
+                        "description": "Fixed code of what stopped a failed link. On not_confirmed, agent_link_update_required says that this server's older StackKits release must be updated before it can be asked again. On linked, agent_link_more_rights says that its apps offer more than the owner confirmed.",
+                        "type": "string"
+                      },
+                      "state": {
+                        "description": "awaiting_confirmation has an open question in the Hub; not_confirmed had one that ran out unanswered. withdrawal_open is a link that has ended here while the server has not confirmed its removal.",
+                        "enum": [
+                          "preparing",
+                          "awaiting_confirmation",
+                          "not_confirmed",
+                          "linked",
+                          "failed",
+                          "withdrawal_open"
+                        ],
+                        "type": "string"
+                      },
+                      "updated_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
                   "connect": {
                     "properties": {
                       "address": {
@@ -27974,6 +28283,35 @@
             "reach": {
               "description": "kombify Guard reach, persisted and never derived client-side: whether the server's kombify.me address answers through the Guard relay and whether the server is listed as a Connect resource. `ready` is shown as \"Reachable and governed\". A reach failure never blocks Guard enrollment or execution and never changes the server lifecycle. Absent on deployments without a Cloud connection.",
               "properties": {
+                "agent_link": {
+                  "description": "Whether the owner's assistant may use this server. Absent on a server without a link. The first link and a changed key need the owner's passkey in the homelab's Hub.",
+                  "properties": {
+                    "reason_code": {
+                      "description": "Fixed code of what stopped a failed link. On not_confirmed, agent_link_update_required says that this server's older StackKits release must be updated before it can be asked again. On linked, agent_link_more_rights says that its apps offer more than the owner confirmed.",
+                      "type": "string"
+                    },
+                    "state": {
+                      "description": "awaiting_confirmation has an open question in the Hub; not_confirmed had one that ran out unanswered. withdrawal_open is a link that has ended here while the server has not confirmed its removal.",
+                      "enum": [
+                        "preparing",
+                        "awaiting_confirmation",
+                        "not_confirmed",
+                        "linked",
+                        "failed",
+                        "withdrawal_open"
+                      ],
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
+                },
                 "connect": {
                   "properties": {
                     "address": {
@@ -30910,6 +31248,208 @@
             },
             "server_id": {
               "type": "string"
+            },
+            "storage_risks": {
+              "description": "What is at risk on these drives as the server lists them now, the most urgent first. Absent when the drives could not be read.",
+              "items": {
+                "description": "One thing at risk on the storage of a server. Homelab alone judges it; the dashboard, the place applications are opened from, the Companion and Kubi show the same fact and judge nothing. It carries codes and measured values, never text. It is derived from what was observed at the read: it is gone once the observation that made it is, and nothing clears it by hand. Homelab changes nothing inside the affected applications and shows nothing there.",
+                "properties": {
+                  "class": {
+                    "description": "safety can lose data and stays until it is settled; no client may hide it. tip is a suggestion.",
+                    "enum": [
+                      "safety",
+                      "tip"
+                    ],
+                    "type": "string"
+                  },
+                  "code": {
+                    "description": "storage_full: the server's own storage is full or about to be. drive_full: the backup drive has no room for another copy. drive_unplugged: a drive in use is not connected. drive_closed: a media drive is plugged in again and not opened. placement_mismatch: data that belongs on a drive was confirmed on the server. copy_stale: the second copy is too old. single_copy: the data exists once. drive_attached: a usable drive is connected and used for nothing.",
+                    "enum": [
+                      "storage_full",
+                      "drive_full",
+                      "drive_unplugged",
+                      "drive_closed",
+                      "placement_mismatch",
+                      "copy_stale",
+                      "single_copy",
+                      "drive_attached"
+                    ],
+                    "type": "string"
+                  },
+                  "details": {
+                    "properties": {
+                      "affected_uploads": {
+                        "description": "The applications whose new uploads are not safe, or do not arrive, while the fact stands.",
+                        "items": {
+                          "properties": {
+                            "app": {
+                              "type": "string"
+                            },
+                            "component": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "app"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "free_bytes": {
+                        "format": "int64",
+                        "type": "integer"
+                      },
+                      "last_backup_at": {
+                        "description": "The last successful backup on the server.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "last_copy_at": {
+                        "description": "The last finished second copy.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "loss_since": {
+                        "description": "What was added after this moment exists once and is lost if the server fails now.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reconnect": {
+                        "description": "How to connect the drive again safely.",
+                        "enum": [
+                          "same_drive_any_port",
+                          "same_drive_then_open"
+                        ],
+                        "type": "string"
+                      },
+                      "used_percent": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "diagnostics": {
+                    "properties": {
+                      "forecast": {
+                        "properties": {
+                          "earliest_days": {
+                            "description": "Days until the storage is full at the fastest observed growth.",
+                            "type": "number"
+                          },
+                          "latest_days": {
+                            "description": "The same at the slowest; absent without an upper bound.",
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "earliest_days"
+                        ],
+                        "type": "object"
+                      },
+                      "migration_required": {
+                        "description": "The first step does not settle it for good; the data has to move to other storage later.",
+                        "type": "boolean"
+                      },
+                      "observed_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "enum": [
+                          "guard_finding",
+                          "drive_status",
+                          "disk_history"
+                        ],
+                        "type": "string"
+                      },
+                      "uncertainty": {
+                        "description": "What is not known. A forecast that does not hold is NO_RELIABLE_TREND; a client says so instead of a date.",
+                        "items": {
+                          "enum": [
+                            "NO_RELIABLE_TREND",
+                            "FREE_SPACE_UNKNOWN",
+                            "LAST_COPY_UNKNOWN",
+                            "LAST_BACKUP_UNKNOWN",
+                            "AFFECTED_UPLOADS_UNKNOWN",
+                            "REMOTE_COPY_UNKNOWN"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "uncertainty",
+                      "migration_required"
+                    ],
+                    "type": "object"
+                  },
+                  "dismissible": {
+                    "description": "True for a tip only.",
+                    "type": "boolean"
+                  },
+                  "drive_name": {
+                    "type": "string"
+                  },
+                  "id": {
+                    "description": "The same for the same event and reason on the same server and drive.",
+                    "type": "string"
+                  },
+                  "next_action": {
+                    "description": "The one safe step to take first.",
+                    "enum": [
+                      "reconnect_drive",
+                      "open_drive",
+                      "free_space",
+                      "replace_drive",
+                      "copy_now",
+                      "choose_drive",
+                      "use_drive",
+                      "move_data"
+                    ],
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "backup",
+                      "media"
+                    ],
+                    "type": "string"
+                  },
+                  "server_id": {
+                    "type": "string"
+                  },
+                  "server_name": {
+                    "type": "string"
+                  },
+                  "severity": {
+                    "enum": [
+                      "critical",
+                      "warning",
+                      "info"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "code",
+                  "class",
+                  "dismissible",
+                  "severity",
+                  "server_id",
+                  "next_action",
+                  "details",
+                  "diagnostics"
+                ],
+                "type": "object"
+              },
+              "type": "array"
             },
             "support": {
               "enum": [
@@ -37522,6 +38062,35 @@
         "schema": {
           "description": "kombify Guard reach, persisted and never derived client-side: whether the server's kombify.me address answers through the Guard relay and whether the server is listed as a Connect resource. `ready` is shown as \"Reachable and governed\". A reach failure never blocks Guard enrollment or execution and never changes the server lifecycle. Absent on deployments without a Cloud connection.",
           "properties": {
+            "agent_link": {
+              "description": "Whether the owner's assistant may use this server. Absent on a server without a link. The first link and a changed key need the owner's passkey in the homelab's Hub.",
+              "properties": {
+                "reason_code": {
+                  "description": "Fixed code of what stopped a failed link. On not_confirmed, agent_link_update_required says that this server's older StackKits release must be updated before it can be asked again. On linked, agent_link_more_rights says that its apps offer more than the owner confirmed.",
+                  "type": "string"
+                },
+                "state": {
+                  "description": "awaiting_confirmation has an open question in the Hub; not_confirmed had one that ran out unanswered. withdrawal_open is a link that has ended here while the server has not confirmed its removal.",
+                  "enum": [
+                    "preparing",
+                    "awaiting_confirmation",
+                    "not_confirmed",
+                    "linked",
+                    "failed",
+                    "withdrawal_open"
+                  ],
+                  "type": "string"
+                },
+                "updated_at": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "type": "object"
+            },
             "connect": {
               "properties": {
                 "address": {
