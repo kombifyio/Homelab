@@ -255,6 +255,7 @@ export function createSubmissionController(options: CreateSubmissionOptions) {
       }
       if (!verifiedScope || !frame.canDeploy) return false;
     }
+    if (!frame.canDeploy) return false;
     options.getOnCreate()?.(frame.finalizedConfig(), {
       layoutRecommendation: frame.layoutAcceptance,
       layoutTarget: frame.layoutTarget,

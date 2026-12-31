@@ -73,9 +73,13 @@ func (f *fakeSignInConnect) PutNode(_ context.Context, in NodeUpsert) (*Node, er
 	}, nil
 }
 
-func (f *fakeSignInConnect) RevokeNode(context.Context, string, string, string, string) (*Node, error) {
+func (f *fakeSignInConnect) RevokeNode(context.Context, NodeRevoke) error {
 	f.revokes++
-	return &Node{NodeID: "tsn_01JABCDEFGHJKMNPQRSTVWXYZ1", Status: "revoked"}, nil
+	return nil
+}
+
+func (f *fakeSignInConnect) EndEarlierEnrollments(context.Context, string, string, string, string, string) error {
+	return nil
 }
 
 func (f *fakeSignInConnect) Revocations(context.Context, int64, int) (*RevocationPage, error) {
@@ -88,7 +92,7 @@ func (fakeSignInMe) EnsureRoute(context.Context, kombifyme.ManagedAddress, strin
 	return Route{}, nil
 }
 func (fakeSignInMe) RegisterServer(context.Context, MeRegistration) error              { return nil }
-func (fakeSignInMe) RevokeServer(context.Context, string, string, string) error        { return nil }
+func (fakeSignInMe) RevokeServer(context.Context, string, string, int64, string) error { return nil }
 func (fakeSignInMe) DeregisterBinding(context.Context, kombifyme.ManagedAddress) error { return nil }
 
 type fakeSignInIdentities struct{ subject Subject }
@@ -120,7 +124,7 @@ type recordingRevoker struct {
 	revoked []string
 }
 
-func (r *recordingRevoker) RevokeGuardAccess(_ context.Context, _, workerID string, _ time.Time) error {
+func (r *recordingRevoker) RevokeGuardPairing(_ context.Context, _, workerID string, _ int64, _ time.Time) error {
 	if r.err != nil {
 		return r.err
 	}

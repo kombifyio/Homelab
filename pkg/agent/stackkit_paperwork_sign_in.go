@@ -43,7 +43,7 @@ func (custody PaperworkSignInCustody) PaperworkRecipient(ctx context.Context, ch
 
 func (custody PaperworkSignInCustody) ApplyPaperworkSignIn(ctx context.Context, task guardreach.PaperworkSignInTask) error {
 	binding := []string{"--owner-approve", "--tenant-ref", task.TenantID, "--server-id", task.ServerID,
-		"--guard-generation", strconv.FormatInt(task.Generation, 10)}
+		"--guard-generation", strconv.FormatInt(task.Generation, 10), "--guard-generation-since", strconv.FormatInt(task.Since, 10)}
 	result, err := custody.run(ctx, 15*time.Second, task.Envelope, nil, append([]string{"apply-paperwork-sign-in"}, binding...)...)
 	if err != nil {
 		return err

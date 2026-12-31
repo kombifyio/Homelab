@@ -274,7 +274,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			SELECT v.id, COALESCE(v.stack_id, ''), COALESCE(v.worker_id, ''),
 				u.stored_bytes, u.measured_at,
 				sch.cadence, sch.enabled, sch.last_run_at, sch.next_due_at,
-				sch.remote_copy_denied_at, sch.remote_copy_denied_reason,
+				sch.remote_copy_denied_at, sch.remote_copy_denied_reason, sch.remote_copy_max_bytes,
 				`+remoteCopyColumns+`,
 				COALESCE(NULLIF(btrim(v.spec_node_id), ''), w.hostname, ''), COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '')
 			FROM (`+monitoringVisibleServers+` AND ($4 = '' OR servers.id = $4)
@@ -295,7 +295,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var fact InventoryBackupFacts
-			var storedBytes sql.NullInt64
+			var storedBytes, maxBytes sql.NullInt64
 			var measuredAt, lastRunAt, nextDueAt, deniedAt sql.NullTime
 			var cadence, deniedReason sql.NullString
 			var enabled sql.NullBool
@@ -303,7 +303,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			var nodeRef, kit string
 			if scanErr := rows.Scan(append([]any{&fact.ServerID, &fact.StackID, &fact.WorkerID,
 				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt, &nextDueAt,
-				&deniedAt, &deniedReason}, append(remote.columns(), &nodeRef, &kit)...)...); scanErr != nil {
+				&deniedAt, &deniedReason, &maxBytes}, append(remote.columns(), &nodeRef, &kit)...)...); scanErr != nil {
 				return scanErr
 			}
 			// The joins above already matched this server's own store node:
@@ -320,6 +320,10 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			if measuredAt.Valid {
 				value := measuredAt.Time.UTC()
 				fact.UsageMeasuredAt = &value
+			}
+			if maxBytes.Valid && maxBytes.Int64 > 0 {
+				value := maxBytes.Int64
+				fact.RemoteCopyMaxBytes = &value
 			}
 			if enabled.Bool {
 				schedule := BackupScheduleFact{Cadence: cadence.String, Enabled: enabled.Bool}

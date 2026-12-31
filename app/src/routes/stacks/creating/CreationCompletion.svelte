@@ -1,6 +1,7 @@
 <script lang="ts">
   import { creation } from "./creation-controller.svelte.js";
   import HomeAddressStatus from "#lib/components/HomeAddressStatus.svelte";
+  import ServerAgentLinkSetting from "#lib/components/server-access/ServerAgentLinkSetting.svelte";
   import HostBaselineSummary from "#lib/components/HostBaselineSummary.svelte";
   import IdentitySetup from "#lib/components/wizard/owner/IdentitySetup.svelte";
   import OwnerAccessGuide from "#lib/components/wizard/owner/OwnerAccessGuide.svelte";
@@ -129,6 +130,12 @@
     route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
     recoveryOnly
   />
+  <!-- After the passkey: the owner confirms the assistant with it. -->
+  {#if creation.homelabInstalled}
+    <div class="mb-6">
+      <ServerAgentLinkSetting stackId={creation.stackId} openOnly />
+    </div>
+  {/if}
 {/if}
 {#if profileOwner && !creation.degradedCompletion}
   <CreationProfileOwner />

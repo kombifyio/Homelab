@@ -2,15 +2,20 @@ package routes
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
@@ -22,6 +27,9 @@ const workerReachMaxBody = 16 << 10
 type WorkerReach interface {
 	Enroll(ctx context.Context, enrollment guardreach.Enrollment) error
 	Exchange(ctx context.Context, tenantID, workerID string, request guardreach.ExchangeRequest) (*guardreach.Document, error)
+	KeyContinuity(ctx context.Context, tenantID, workerID string, pairing, reset int64) (guardidentity.KeyContinuity, error)
+	KeyContinuityTx(ctx context.Context, tx *sql.Tx, tenantID, workerID string, pairing, reset int64) (guardidentity.KeyContinuity, error)
+	RecordKeySuccession(ctx context.Context, tx *sql.Tx, tenantID, workerID, next, statement string) error
 }
 
 // Reach document states a Guard receives when reach cannot apply to it.
@@ -29,6 +37,42 @@ const (
 	reachStateDisabled     = "disabled"
 	reachStateNeedsHostKey = "needs_host_key"
 )
+
+// keyContinuity is what the Guard of identity needs for a routine key renewal;
+// without reach nothing at Connect depends on its key.
+func (h workerRouteHandlers) keyContinuity(ctx context.Context, identity controlplane.WorkerIdentity) (guardidentity.KeyContinuity, error) {
+	if h.reach == nil {
+		return guardidentity.KeyContinuity{State: guardidentity.ContinuityNone}, nil
+	}
+	return h.reach.KeyContinuity(ctx, identity.TenantID, identity.WorkerID, identity.CredentialEpoch, identity.KeyReset)
+}
+
+var errKeyStays = errors.New("the Guard keeps its key")
+
+// admitKeyRenewal refuses a routine renewal Connect could not follow: it would
+// end the server's pairing. The statement of an admitted one is kept for kombify.me. It is asked in the transaction that replaces the key.
+func (h workerRouteHandlers) admitKeyRenewal(statement, thumbprint string) func(context.Context, *sql.Tx, controlplane.WorkerIdentity) error {
+	return func(ctx context.Context, tx *sql.Tx, current controlplane.WorkerIdentity) error {
+		var continuity guardidentity.KeyContinuity
+		var err error
+		if h.reach != nil && tx != nil {
+			continuity, err = h.reach.KeyContinuityTx(ctx, tx, current.TenantID, current.WorkerID, current.CredentialEpoch, current.KeyReset)
+		} else {
+			continuity, err = h.keyContinuity(ctx, current)
+		}
+		if err != nil {
+			return err
+		}
+		if continuity.State == guardidentity.ContinuityWait || (continuity.State == guardidentity.ContinuityRequired &&
+			!guardidentity.VerifyKeySuccession(statement, current.Thumbprint, thumbprint, continuity.SuccessionScope)) {
+			return errKeyStays
+		}
+		if h.reach != nil && continuity.State == guardidentity.ContinuityRequired {
+			return h.reach.RecordKeySuccession(ctx, tx, current.TenantID, current.WorkerID, thumbprint, statement)
+		}
+		return nil
+	}
+}
 
 // enrollGuardReach records a key-bound Guard server for reach. It is best
 // effort by design: a reach failure must never block or fail Guard enrollment
@@ -100,6 +144,7 @@ func (h workerRouteHandlers) workerReach(e *httpx.Event) error {
 	if authCtx.IdentityBinding != controlplane.IdentityBindingHostKey {
 		return httpx.Success(e, http.StatusOK, map[string]any{"reach": guardreach.Document{State: reachStateNeedsHostKey}})
 	}
+	request.Identity = authCtx.Identity
 	document, err := h.reach.Exchange(e.Request.Context(), authCtx.TenantID, authCtx.RuntimeAgentID, request)
 	if err == nil && document.State == guardreach.StateNotEnrolled {
 		// A Guard paired before reach existed: record it once, then answer.
@@ -109,5 +154,36 @@ func (h workerRouteHandlers) workerReach(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Guard reach is unavailable", nil)
 	}
+	h.signConnectorPairing(e.Request.Context(), authCtx, document)
 	return httpx.Success(e, http.StatusOK, map[string]any{"reach": document})
+}
+
+// signConnectorPairing adds the statement the Guard's privileged half needs.
+// Without a signature the server is not told to ask at all.
+func (h workerRouteHandlers) signConnectorPairing(ctx context.Context, authCtx runtimeAgentAuthContext, document *guardreach.Document) {
+	if document.ConnectorPairing == nil {
+		return
+	}
+	task := document.ConnectorPairing
+	document.ConnectorPairing = nil
+	signer, err := h.bindingSignerFor(ctx, authCtx.TenantID, authCtx.RuntimeAgentID)
+	pairing, ok := signer.(interface {
+		SignConnectorPairing(*guardbinding.ConnectorPairingGrant) error
+	})
+	if err != nil || !ok || strings.TrimSpace(authCtx.ServerID) == "" || h.identityStore == nil {
+		slog.Warn("guard_connector_pairing_unsigned", "runtime_agent_id", authCtx.RuntimeAgentID)
+		return
+	}
+	identity, err := h.identityStore.GetWorkerIdentity(ctx, authCtx.TenantID, authCtx.RuntimeAgentID)
+	if err != nil || identity == nil {
+		slog.Warn("guard_connector_pairing_unsigned", "runtime_agent_id", authCtx.RuntimeAgentID)
+		return
+	}
+	grant := guardbinding.NewConnectorPairingGrant(authCtx.TenantID, authCtx.RuntimeAgentID, authCtx.ServerID, identity.CredentialEpoch, time.Now())
+	if err := pairing.SignConnectorPairing(&grant); err != nil {
+		slog.Warn("guard_connector_pairing_unsigned", "runtime_agent_id", authCtx.RuntimeAgentID)
+		return
+	}
+	task.Grant = &grant
+	document.ConnectorPairing = task
 }

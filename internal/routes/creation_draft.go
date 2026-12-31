@@ -67,9 +67,28 @@ type creationDraftAPI struct {
 
 func registerCreationDraftRoutes(r *httpx.Router, drafts controlplane.CreationDraftStore) {
 	api := &creationDraftAPI{drafts: drafts}
+	r.GET("/api/v1/creation/context", creationContext)
 	r.GET("/api/v1/creation/drafts/{key}", api.handleGet)
 	r.PUT("/api/v1/creation/drafts/{key}", api.handlePut)
 	r.DELETE("/api/v1/creation/drafts/{key}", api.handleDelete)
+}
+
+// The mobile host authenticates each call through the Gateway. Bind the
+// sheet to the same owner and tenant as a draft without minting a web session.
+func creationContext(e *httpx.Event) error {
+	ownerID, err := requireUnifierAuth(e)
+	if err != nil {
+		return err
+	}
+	tenantID, err := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, creationDraftCapability)
+	if err != nil {
+		return err
+	}
+	e.Response.Header().Set("Cache-Control", "no-store")
+	return httpx.Success(e, http.StatusOK, map[string]string{
+		"subject": ownerID, "tenantId": tenantID,
+		"creationScope": sessionpolicy.CreationScope(tenantID, ownerID),
+	})
 }
 
 func (api *creationDraftAPI) handleGet(e *httpx.Event) error {

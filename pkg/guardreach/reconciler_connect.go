@@ -6,6 +6,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/google/uuid"
+
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 )
 
@@ -13,8 +16,8 @@ import (
 // as a Connect resource. It fails closed: it forwards nothing unless the proof
 // answers the outstanding request for the row's current generation, is signed
 // by the bound key and would pass Gateway's own checks.
-func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof string) (*signInOriginDecision, error) {
-	now := s.now()
+func (s *Service) registerConnect(ctx context.Context, tenantID, workerID string, submission ProofSubmission, identity *controlplane.WorkerIdentity) (*signInOriginDecision, error) {
+	now, proof := s.now(), submission.Proof
 	row, err := s.cfg.Store.Get(ctx, tenantID, workerID)
 	if err != nil {
 		return nil, err
@@ -24,10 +27,11 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 	}
 	// A registered server repeats the registration once a day to read the
 	// Gateway's current agent envelope key (a new master key id rotates it),
+	// once to have Gateway confirm the enrollment (KeyContinuity),
 	// or when a linked Paperwork origin or validated homelab signin_origin
 	// needs to be pushed or explicitly cleared at Gateway.
 	proofWanted := row.ProofWanted(now)
-	refresh := (s.cfg.AgentLinks != nil && row.agentKeyRefreshWanted(now)) || s.paperworkOriginRefresh(*row)
+	refresh := row.enrollmentWanted(now) || s.dailyRefreshWanted(*row, now) || s.paperworkOriginRefresh(*row, now)
 	var wantSignIn *signInOriginDecision
 	if !proofWanted && !refresh {
 		if !s.signInOriginEligible(*row, now) {
@@ -74,6 +78,7 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 	clearSignInOrigin := wantSignIn.resolved && wantSignIn.origin == "" &&
 		row.Connect.registeredAt(row.Generation) &&
 		s.confirmedSignInOrigin(row.TenantID, row.WorkerID, row.Generation) != ""
+	enrolledSince, keyChanged := s.enrolledFacts(*row, identity, now)
 	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var paperworkOrigin *PaperworkOriginProof
@@ -83,7 +88,7 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 		cancelRoute()
 		if routeErr != nil {
 			s.log.Warn("guard_reach_paperwork_route_unverified", "server_id", row.ServerID)
-			if row.PaperworkSignIn.matches(*row) && row.PaperworkSignIn.active() {
+			if row.PaperworkSignIn.active() && row.PaperworkSignIn.ready(*row) {
 				return wantSignIn, routeErr
 			}
 		} else if observed != nil {
@@ -93,9 +98,38 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 			}
 		}
 	}
+	// Only a new generation asks whether the pairing goes on.
+	var succession []string
+	if proofWanted {
+		succession = submission.KeySuccession
+	}
+	// Recorded before it is sent: whatever becomes of the answer, the Guard does
+	// not renew its key past a registration that may exist. A key replaced since
+	// the row was read is not registered any more.
+	var before string
+	sent := unconfirmedMark(row.enrollment(), uuid.NewString()[:8])
+	current := false
+	_, err = s.cfg.Store.Update(ctx, tenantID, workerID, func(r *Row) bool {
+		before = r.ConnectEnrollment
+		current = r.sameBinding(*row) && r.KeyThumbprint == row.KeyThumbprint && r.Desired == DesiredActive
+		if !current || before == r.enrollment() {
+			return false
+		}
+		r.ConnectEnrollment = sent
+		return true
+	})
+	if err != nil || !current {
+		return wantSignIn, err
+	}
+	var enrolledAt int64
+	if row.PairingSeen {
+		enrolledAt = row.PairedGeneration
+	}
 	node, putErr := s.cfg.Connect.PutNode(callCtx, NodeUpsert{
+		EnrolledSince: enrolledSince, KeyChangedAt: keyChanged,
 		OwnerSubject: row.OwnerSubjectID, ConnectTenantID: row.ConnectTenantID,
-		HostProof: proof, KeyThumbprint: row.KeyThumbprint, DisplayName: connectDisplayName(row),
+		HostProof: proof, KeyThumbprint: row.KeyThumbprint, KeySuccession: succession,
+		Pairing: row.CredentialEpoch, Reset: row.KeyReset, EnrolledGeneration: enrolledAt, DisplayName: connectDisplayName(row),
 		StackID: gatewayStackID(row.StackID, row.ServerID), Placement: normalizePlacement(row.Placement),
 		MCPHost: s.mcpHostOf(row), PaperworkOrigin: paperworkOrigin,
 		SignInOrigin: wantSignIn.origin, ClearSignInOrigin: clearSignInOrigin,
@@ -112,20 +146,50 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 			if retryable {
 				retry = now.Add(connectRetryable)
 			}
-			if refresh && r.Connect.registeredAt(r.Generation) {
-				// A failed key refresh keeps the registration; it is retried.
+			// This send registered nothing; what was known before it holds, also
+			// that an earlier one may have. Everything else stays open until
+			// Connect confirms the enrollment.
+			if refusedUnstored(putErr) && r.ConnectEnrollment == sent {
+				r.ConnectEnrollment = before
+			}
+			if r.Connect.registeredAt(r.Generation) {
+				// A failed refresh, or the late refusal of a send another one
+				// overtook, keeps the registration; it is retried.
 				r.Connect.RetryAt = &retry
 				return true
 			}
 			r.Connect = Target{State: TargetFailed, Generation: r.Generation, ReasonCode: reason, UpdatedAt: &now, RetryAt: &retry}
+			if r.Desired == DesiredRevoked {
+				r.NextAttemptAt = now
+			}
 			return true
 		}
 		if r.Desired == DesiredRevoked {
-			// Detached while the registration was in flight: undo it below.
+			// Detached while the registration was in flight: undo it below, and
+			// until that is confirmed the reconciler repeats it.
 			revokeNow = true
-			return false
+			r.Connect = Target{State: TargetFailed, Generation: r.Generation, ReasonCode: ReasonRevokeIncomplete, UpdatedAt: &now}
+			r.NextAttemptAt = now
+			return true
 		}
 		r.Connect = Target{State: TargetRegistered, Generation: r.Generation, Ref: node.NodeID, UpdatedAt: &now}
+		if r.PaperworkSignIn.active() {
+			r.PaperworkSignIn.OriginGeneration = 0
+			if paperworkOrigin != nil {
+				r.PaperworkSignIn.OriginGeneration = r.Generation
+			}
+		}
+		if node.Enrollment == r.enrollment() {
+			r.ConnectEnrollment = node.Enrollment
+			if r.ConnectBreak == node.Enrollment {
+				r.ConnectBreak = ""
+			}
+		} else {
+			// A Gateway that does not confirm it would end the pairing at the next
+			// key renewal; the Guard keeps its key and this is asked again.
+			retry := now.Add(connectPermanent)
+			r.Connect.RetryAt = &retry
+		}
 		if storeAgentKey(r, node, now) {
 			// Deliver the new key now rather than at the next settled recheck.
 			r.NextAttemptAt = now
@@ -138,8 +202,10 @@ func (s *Service) registerConnect(ctx context.Context, tenantID, workerID, proof
 	}
 	if revokeNow {
 		s.forgetSignInOrigin(tenantID, workerID)
-		_, revokeErr := s.cfg.Connect.RevokeNode(ctx, row.OwnerSubjectID, row.ConnectTenantID, row.ServerID, defaultRevokeReason)
-		return wantSignIn, revokeErr
+		return wantSignIn, s.cfg.Connect.RevokeNode(ctx, NodeRevoke{
+			OwnerSubject: row.OwnerSubjectID, ConnectTenantID: row.ConnectTenantID, ServerID: row.ServerID,
+			WorkerID: row.WorkerID, Pairing: row.CredentialEpoch, Reason: defaultRevokeReason,
+		})
 	}
 	if recordedConnect {
 		// Cache the sent/applied value when Homelab explicitly set or cleared

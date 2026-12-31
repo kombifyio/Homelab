@@ -1677,6 +1677,12 @@ components:
                     description: True once a finished remote copy exists that can still be read.
                   offsite_stored_bytes: { type: integer, minimum: 0 }
                   offsite_measured_at: { type: string, format: date-time }
+                  remote_copy_max_bytes:
+                    type: integer
+                    minimum: 1
+                    description: >-
+                      The fixed size the plan's remote copy may reach, the limit offsite_stored_bytes is admitted
+                      against. Absent without a fixed limit.
                   schedule:
                     type: object
                     required: [cadence, enabled]

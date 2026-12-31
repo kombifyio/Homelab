@@ -81,6 +81,57 @@ func (h serverRuntimeHandlers) reachSetPaperworkSignIn(e *httpx.Event) error {
 	}
 }
 
+// ServerAgentLinkControl asks a server for the owner's confirmation of the
+// assistant link and reads how it stands.
+type ServerAgentLinkControl interface {
+	RequestAgentLink(ctx context.Context, tenantID, workerID, ownerSubject string) (*guardreach.Row, error)
+	LookAtAgentLink(ctx context.Context, tenantID, workerID, ownerSubject string) (*guardreach.Row, error)
+}
+
+// reachRequestAgentLink lets the owner, signed in personally, ask for the
+// confirmation. The confirmation itself is the passkey in the Hub.
+func (h serverRuntimeHandlers) reachRequestAgentLink(e *httpx.Event) error {
+	return h.reachAgentLink(e, "guard_agent_link_requested", ServerAgentLinkControl.RequestAgentLink)
+}
+
+// reachLookAtAgentLink has the server's own state read soon, for the owner who
+// opens the page.
+func (h serverRuntimeHandlers) reachLookAtAgentLink(e *httpx.Event) error {
+	return h.reachAgentLink(e, "", ServerAgentLinkControl.LookAtAgentLink)
+}
+
+func (h serverRuntimeHandlers) reachAgentLink(e *httpx.Event, logged string, act func(ServerAgentLinkControl, context.Context, string, string, string) (*guardreach.Row, error)) error {
+	server, err := h.ownedServer(e, "homelab.servers.reach.agent-link")
+	if err != nil || server == nil {
+		return err
+	}
+	owner, _, _ := authenticatedUser(e)
+	if !agentActionsSwitchAdmitted(e, *server, owner, false) {
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner can ask for this confirmation", map[string]any{inventoryReasonCodeField: terminalReasonOwnerSessionRequired})
+	}
+	control, ok := h.reach.(ServerAgentLinkControl)
+	if !ok {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Guard reach is unavailable", map[string]any{"reason": reachReasonUnavailable})
+	}
+	workerID := strings.TrimSpace(server.WorkerID)
+	if workerID == "" {
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no kombify Guard", map[string]any{"reason": postureReasonNotReady})
+	}
+	row, err := act(control, e.Request.Context(), server.TenantID, workerID, owner)
+	switch {
+	case errors.Is(err, guardreach.ErrNotFound), errors.Is(err, guardreach.ErrAgentLinkNotReady):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has nothing to confirm yet", map[string]any{"reason": postureReasonNotReady})
+	case errors.Is(err, guardreach.ErrAgentLinkTooSoon):
+		return httpx.Error(e, http.StatusTooManyRequests, "RATE_LIMITED", "The last question was only a moment ago", map[string]any{inventoryReasonCodeField: "agent_link_too_soon"})
+	case err != nil:
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Guard reach is unavailable", map[string]any{"reason": reachReasonUnavailable})
+	}
+	if logged != "" {
+		slog.Info(logged, "tenant_id", server.TenantID, "worker_id", workerID, "actor", owner)
+	}
+	return httpx.Success(e, http.StatusOK, guardreach.ViewOf(*row))
+}
+
 type serverReachRequest struct {
 	Enabled      bool   `json:"enabled"`
 	Service      string `json:"service"`

@@ -166,74 +166,6 @@ security:
   - bearerAuth: []
 
 paths:
-  /api/v1/runtime/managed-workloads/ionos/commands:
-    post:
-      operationId: executeIONOSManagedWorkloadCommand
-      x-kombify-envelope: false
-      summary: Execute an owned IONOS Managed App command
-      description: |
-        Default-off hosted adapter. Requires a verified Edge tenant and subject,
-        signed operation entitlement, and a fresh Cloud account allowance for
-        provision, start, backup and restore. Cleanup requires an existing owned
-        reservation and remains possible during Cloud outages or module rollback.
-        Provision additionally requires the provision entitlement. Reserves an
-        exact generation globally across placements before calling the worker.
-        Stop and ambiguous outcomes retain the slot; release requires exact
-        authoritative absence including isolation resources. Retry completed
-        command IDs to replay receipts; synchronous execution is capped at four
-        minutes and requires enough verified database identity lifetime. Reconcile uncertain dispatches with a
-        new observe or decommission command. No tenant or provider input is accepted.
-      tags: [Runtime]
-      x-kombify-cli: { command: "managed-workloads ionos command" }
-      x-kombify-confirmation: "This operation can provision, stop, restore or remove this Managed App generation."
-      x-kombify-mcp:
-        requiredCapability: homelab.inventory.operate
-        costBearing: true
-        actionClass: cost_bearing
-        annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: true, openWorldHint: true }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [command_id, generation_id, app_id, action]
-              properties:
-                command_id: { type: string, minLength: 1, maxLength: 128 }
-                generation_id: { type: string, minLength: 1, maxLength: 128, description: "Opaque exact-generation identifier; never reuse a released generation." }
-                app_id: { type: string, enum: [vaultwarden, cloudreve-r2] }
-                action: { type: string, enum: [provision, start, stop, observe, backup, restore, decommission] }
-                backup:
-                  type: object
-                  description: Exact worker-issued R2 backup manifest; required only for restore, validated and verified on the worker.
-      responses:
-        "200":
-          description: Exact worker observation or replayed completed receipt
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [spec, state, evidence_ref]
-                properties:
-                  state: { type: string, enum: [running, stopped, absent] }
-                  evidence_ref: { type: string }
-                  isolation_removed: { type: boolean }
-                  spec: { type: object }
-                  backup: { type: object }
-        "400":
-          description: Malformed command
-        "401":
-          description: Verified Edge identity required
-        "409":
-          description: Worker or account admission busy; retry after the Retry-After delay
-        "403":
-          description: Module, tenant, entitlement, admission or workload policy refusal with reason_code and repair
-        "503":
-          description: Dispatch unconfirmed; retain custody and reconcile exact generation
-  # ============================================================
-  # HEALTH & INFO
-  # ============================================================
   /api/v1/health:
     get:
       operationId: getHealth
@@ -4838,6 +4770,69 @@ paths:
                   data: { $ref: "#/components/schemas/GuardReach" }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/servers/{serverId}/reach/agent-link/confirmation:
+    post:
+      operationId: requestServerAgentLinkConfirmation
+      x-kombify-internal: true
+      tags: [Servers]
+      summary: Ask a server again for the owner's confirmation of the assistant link
+      description: >-
+        The server asks in the homelab's Hub within seconds. The owner answers there with the passkey; this call approves
+        nothing. Only the owner's own sign-in may ask, never an agent (reason_code `owner_session_required`). An open
+        question and a finished link stay as they are, except a link whose apps offer more than the owner confirmed
+        (reason_code `agent_link_more_rights`). The same server can be asked again only 30 seconds later (429,
+        reason_code `agent_link_too_soon`).
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The reach section with the current assistant link state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/GuardReach" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: The last try on this server failed a moment ago
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/servers/{serverId}/reach/agent-link/look:
+    post:
+      operationId: lookAtServerAgentLink
+      x-kombify-internal: true
+      tags: [Servers]
+      summary: Have a server's own assistant link state read soon
+      description: >-
+        The server knows first whether the owner confirmed. This call has Homelab read it with its next pass instead of
+        the regular one, at most every five seconds, and answers with the state recorded so far. It asks nobody and
+        changes nothing. Only the owner's own sign-in may call it (reason_code `owner_session_required`).
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The reach section with the current assistant link state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/GuardReach" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -19708,6 +19703,13 @@ components:
           description: True once a finished remote copy exists that can still be read.
         offsite_stored_bytes: { type: integer, format: int64 }
         offsite_measured_at: { type: string, format: date-time }
+        remote_copy_max_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            The fixed size the plan's remote copy may reach, the limit offsite_stored_bytes is admitted against.
+            Absent without a fixed limit.
         schedule:
           type: object
           description: >-
@@ -20106,6 +20108,15 @@ components:
           type: array
           description: One verdict per home of the reader. Absent for a household member, for another delegated reader, with `server_id`, and when the facts could not be read; a home without a verdict is never to be called protected.
           items: { $ref: "#/components/schemas/HomeProtection" }
+        storage_risks:
+          type: array
+          description: >-
+            What is at risk on the storage of those homes, the most urgent first, each event and reason once. Made from
+            the facts on record: a full server, a backup drive that is away and a second copy that is too old. A drive
+            that was just attached, data on the wrong storage and a home with one copy only are named by the drive
+            list of the server (`storage_risks` of GET /api/v1/servers/{serverId}/drives) in the same form. Absent
+            whenever `homes` is; an absent list is never to be taken for storage without a risk.
+          items: { $ref: "#/components/schemas/StorageRisk" }
         servers:
           type: array
           items: { $ref: "#/components/schemas/RuntimeBackupServer" }
@@ -21654,6 +21665,82 @@ components:
           items: { $ref: "#/components/schemas/ServerDrivePhotos" }
         observed_at: { type: string, format: date-time, description: When the server reported this state. }
         refreshing: { type: boolean, description: The server is being asked again; another read brings a newer state. }
+        storage_risks:
+          type: array
+          description: What is at risk on these drives as the server lists them now, the most urgent first. Absent when the drives could not be read.
+          items: { $ref: "#/components/schemas/StorageRisk" }
+    StorageRisk:
+      type: object
+      description: >-
+        One thing at risk on the storage of a server. Homelab alone judges it; the dashboard, the place applications
+        are opened from, the Companion and Kubi show the same fact and judge nothing. It carries codes and measured
+        values, never text. It is derived from what was observed at the read: it is gone once the observation that
+        made it is, and nothing clears it by hand. Homelab changes nothing inside the affected applications and shows
+        nothing there.
+      required: [id, code, class, dismissible, severity, server_id, next_action, details, diagnostics]
+      properties:
+        id: { type: string, description: The same for the same event and reason on the same server and drive. }
+        code:
+          type: string
+          enum: [storage_full, drive_full, drive_unplugged, drive_closed, placement_mismatch, copy_stale, single_copy, drive_attached]
+          description: >-
+            storage_full: the server's own storage is full or about to be. drive_full: the backup drive has no room for
+            another copy. drive_unplugged: a drive in use is not connected. drive_closed: a media drive is plugged in
+            again and not opened. placement_mismatch: data that belongs on a drive was confirmed on the server.
+            copy_stale: the second copy is too old. single_copy: the data exists once. drive_attached: a usable drive
+            is connected and used for nothing.
+        class:
+          type: string
+          enum: [safety, tip]
+          description: safety can lose data and stays until it is settled; no client may hide it. tip is a suggestion.
+        dismissible: { type: boolean, description: True for a tip only. }
+        severity: { type: string, enum: [critical, warning, info] }
+        server_id: { type: string }
+        server_name: { type: string }
+        purpose: { type: string, enum: [backup, media] }
+        drive_name: { type: string }
+        next_action:
+          type: string
+          enum: [reconnect_drive, open_drive, free_space, replace_drive, copy_now, choose_drive, use_drive, move_data]
+          description: The one safe step to take first.
+        details:
+          type: object
+          properties:
+            affected_uploads:
+              type: array
+              description: The applications whose new uploads are not safe, or do not arrive, while the fact stands.
+              items:
+                type: object
+                required: [app]
+                properties:
+                  app: { type: string }
+                  component: { type: string }
+            last_backup_at: { type: string, format: date-time, description: The last successful backup on the server. }
+            last_copy_at: { type: string, format: date-time, description: The last finished second copy. }
+            loss_since: { type: string, format: date-time, description: What was added after this moment exists once and is lost if the server fails now. }
+            reconnect: { type: string, enum: [same_drive_any_port, same_drive_then_open], description: How to connect the drive again safely. }
+            used_percent: { type: number }
+            free_bytes: { type: integer, format: int64 }
+        diagnostics:
+          type: object
+          required: [source, uncertainty, migration_required]
+          properties:
+            source: { type: string, enum: [guard_finding, drive_status, disk_history] }
+            observed_at: { type: string, format: date-time }
+            reason_code: { type: string }
+            uncertainty:
+              type: array
+              description: What is not known. A forecast that does not hold is NO_RELIABLE_TREND; a client says so instead of a date.
+              items:
+                type: string
+                enum: [NO_RELIABLE_TREND, FREE_SPACE_UNKNOWN, LAST_COPY_UNKNOWN, LAST_BACKUP_UNKNOWN, AFFECTED_UPLOADS_UNKNOWN, REMOTE_COPY_UNKNOWN]
+            forecast:
+              type: object
+              required: [earliest_days]
+              properties:
+                earliest_days: { type: number, description: Days until the storage is full at the fastest observed growth. }
+                latest_days: { type: number, description: The same at the slowest; absent without an upper bound. }
+            migration_required: { type: boolean, description: The first step does not settle it for good; the data has to move to other storage later. }
     ServerDrivePhotos:
       type: object
       required: [app, state]
@@ -21991,6 +22078,26 @@ components:
           properties:
             state: { type: string, enum: ["off", pending, pending_reconcile, delivered, revoking, revoked] }
             can_enable: { type: boolean }
+        agent_link:
+          type: object
+          description: >-
+            Whether the owner's assistant may use this server. Absent on a server without a link. The first link and a
+            changed key need the owner's passkey in the homelab's Hub.
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [preparing, awaiting_confirmation, not_confirmed, linked, failed, withdrawal_open]
+              description: >-
+                awaiting_confirmation has an open question in the Hub; not_confirmed had one that ran out unanswered.
+                withdrawal_open is a link that has ended here while the server has not confirmed its removal.
+            reason_code:
+              type: string
+              description: >-
+                Fixed code of what stopped a failed link. On not_confirmed, agent_link_update_required says that this
+                server's older StackKits release must be updated before it can be asked again. On linked,
+                agent_link_more_rights says that its apps offer more than the owner confirmed.
+            updated_at: { type: string, format: date-time }
         kombify_me:
           $ref: "#/components/schemas/GuardReachTarget"
         connect:

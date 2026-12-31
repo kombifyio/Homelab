@@ -325,7 +325,8 @@ func establishGuardIdentity(
 // problem or a staged rotation keeps the Guard establishing.
 func offlineBoundIdentity(manager *hostidentity.Manager, err error) bool {
 	var noAnswer *url.Error
-	return errors.As(err, &noAnswer) && manager.Record().State == hostidentity.StateBound && manager.PendingRotation() == nil
+	staged, stagedErr := manager.PendingRotation()
+	return errors.As(err, &noAnswer) && manager.Record().State == hostidentity.StateBound && staged == nil && stagedErr == nil
 }
 
 // settleOfflineIdentity keeps establishing an identity the Guard started

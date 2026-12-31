@@ -3,20 +3,33 @@ package guardreach
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/kombifyme"
 )
 
-func (s *Service) register(ctx context.Context, snapshot Row, subject Subject) error {
-	now := s.now()
+// register brings a bound server to both registries. It reports false when the
+// row moved on since it was leased: the run then ends without an effect, and the
+// row is due again for what changed.
+func (s *Service) register(ctx context.Context, snapshot Row, subject Subject) (bool, error) {
+	now, current := s.now(), false
 	row, err := s.cfg.Store.Update(ctx, snapshot.TenantID, snapshot.WorkerID, func(r *Row) bool {
+		older := subject.CredentialEpoch < r.CredentialEpoch || (subject.CredentialEpoch == r.CredentialEpoch && subject.KeyReset < r.KeyReset)
+		if current = r.current(snapshot) && r.Desired == snapshot.Desired && !older; !current {
+			return false
+		}
 		r.Desired, r.RevokeReason = DesiredActive, ""
-		if r.Generation == 0 || r.KeyThumbprint != subject.Thumbprint || r.CredentialEpoch != subject.CredentialEpoch {
+		newPairing := r.Generation == 0 || r.CredentialEpoch != subject.CredentialEpoch
+		if !newPairing && r.PairedGeneration == 0 {
+			r.PairedGeneration = r.Generation
+		}
+		if newPairing || r.KeyThumbprint != subject.Thumbprint || r.KeyReset != subject.KeyReset {
 			// A new key or pairing is a new binding at a higher generation; the
-			// registries replace the old binding and close its sessions.
+			// registries replace the old binding. kombify.me closes its sessions;
+			// Connect keeps what is bound to the server only over a routine
+			// renewal its Guard stated (KeyContinuity).
 			r.Generation++
-			r.KeyThumbprint, r.CredentialEpoch = subject.Thumbprint, subject.CredentialEpoch
 			// The previous route address is kept so a server that is not published
 			// still has the old binding's route withdrawn.
 			r.Me, r.Connect = Target{State: TargetPending, Ref: r.Me.Ref}, Target{State: TargetPending}
@@ -27,38 +40,57 @@ func (s *Service) register(ctx context.Context, snapshot Row, subject Subject) e
 			r.AgentKey = ""
 			r.AgentLink = Target{State: r.AgentLink.State, Generation: r.AgentLink.Generation, Ref: r.AgentLink.Ref}
 			r.Attempts = 0
+			if newPairing {
+				r.PairedGeneration, r.PairingSeen = r.Generation, true
+			}
+			if newPairing || r.KeyReset != subject.KeyReset || !r.PaperworkSignIn.names(subject.Thumbprint) {
+				// The binding the owner approved linked Paperwork sign-in for ended,
+				// unless the key before stated this one in a routine renewal.
+				if r.PaperworkSignIn.active() {
+					r.PaperworkSignIn.State = "revoking"
+				}
+				r.PaperworkSignIn.Succession = ""
+			}
+			r.KeyReset = subject.KeyReset
+			r.KeyThumbprint, r.CredentialEpoch = subject.Thumbprint, subject.CredentialEpoch
 		}
 		return true
 	})
-	if err != nil {
-		return err
+	if err != nil || !current {
+		return false, err
 	}
-	current := *row
+	registering := *row
 	var failure string
 	switch {
-	case !current.Public.Enabled:
-		failure = s.withdrawPublic(ctx, &current)
-	case !current.Me.registeredAt(current.Generation):
-		failure = s.registerMe(ctx, &current)
-	case s.routeRenewalDue(current):
+	case !registering.Public.Enabled:
+		failure = s.withdrawPublic(ctx, &registering)
+	case !registering.Me.registeredAt(registering.Generation):
+		failure = s.registerMe(ctx, &registering)
+	case s.routeRenewalDue(registering):
 		// A failed renewal keeps the route registered only while kombify.me
 		// still publishes it, and the row retries before then. Past the lease
 		// kombify.me answers 410, so the failure stands and the view and the
 		// Exchange stop reporting the route as ready.
-		registered := current.Me
-		if failure = s.registerMe(ctx, &current); failure != "" {
+		registered := registering.Me
+		if failure = s.registerMe(ctx, &registering); failure != "" {
 			if kept, live := leasedRoute(registered, now); live {
-				current.Me = kept
+				registering.Me = kept
 			}
 		}
 	}
-	if current.ConnectTenantID == "" && current.Connect.State != TargetFailed {
-		current.Connect = Target{State: TargetFailed, ReasonCode: ReasonTenantUnmappable, UpdatedAt: &now}
+	if registering.ConnectTenantID == "" && registering.Connect.State != TargetFailed {
+		registering.Connect = Target{State: TargetFailed, ReasonCode: ReasonTenantUnmappable, UpdatedAt: &now}
 	}
-	return s.settle(ctx, current, func(r *Row) {
-		r.Me = current.Me
+	return true, s.settle(ctx, registering, func(r *Row) {
+		// An address the owner changed meanwhile was not what this run registered.
+		if r.Public.sameRoute(registering.Public) {
+			r.Me = registering.Me
+			if r.Me.registeredAt(r.Generation) {
+				r.PaperworkSignIn.servedAt(r.Generation, r.KeyThumbprint)
+			}
+		}
 		if r.ConnectTenantID == "" && r.Connect.State != TargetFailed {
-			r.Connect = current.Connect
+			r.Connect = registering.Connect
 		}
 		switch {
 		case failure != "":
@@ -101,15 +133,25 @@ func (s *Service) registerMe(ctx context.Context, row *Row) string {
 	if zone != "" {
 		place = RoutePlacement{Zone: zone}
 	}
+	place.Passthrough = s.paperworkPassthrough(*row)
 	route, err := s.cfg.Me.EnsureRoute(ctx, address, routeServiceName(row.TenantID, row.ServerID, row.Public.Service),
 		row.Public.TargetAddr(), "kombify Guard reach", place, now.Add(routeLease))
 	if err != nil {
 		return fail(meReason(err))
 	}
-	if err := s.cfg.Me.RegisterServer(ctx, MeRegistration{
+	registration := MeRegistration{
 		TenantID: row.TenantID, ServerID: row.ServerID, WorkerID: row.WorkerID, Address: address,
 		KeyThumbprint: row.KeyThumbprint, Generation: row.Generation, Routes: []string{route.Name},
-	}); err != nil {
+		KeySuccession: row.PaperworkSignIn.statements(),
+	}
+	err = s.cfg.Me.RegisterServer(ctx, registration)
+	if len(registration.KeySuccession) > 0 && saysMe(err, http.StatusBadRequest, "request_invalid") {
+		// A kombify.me that does not know the member refuses the whole request.
+		// Without it the address serves the new key, and the sign-in ends there.
+		registration.KeySuccession = nil
+		err = s.cfg.Me.RegisterServer(ctx, registration)
+	}
+	if err != nil {
 		return fail(meReason(err))
 	}
 	row.Me = Target{State: TargetRegistered, Generation: row.Generation, Ref: route.FQDN, UpdatedAt: &now}
@@ -154,8 +196,7 @@ func (s *Service) withdrawPublic(ctx context.Context, row *Row) string {
 				KeyThumbprint: row.KeyThumbprint, Generation: row.Generation, Routes: []string{},
 			})
 		}
-		var denial *MeError
-		if err != nil && !(errors.As(err, &denial) && denial.ReasonCode == "binding_revoked") {
+		if err != nil && !saysMe(err, http.StatusConflict, "binding_revoked") {
 			reason := meReason(err)
 			row.Me = Target{State: TargetFailed, Generation: row.Generation, ReasonCode: reason, UpdatedAt: &now}
 			return reason

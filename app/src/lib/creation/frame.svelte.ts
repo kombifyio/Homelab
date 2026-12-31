@@ -4,6 +4,7 @@
  * step and the session. Created during a frame's initialization, because its
  * effects live as long as that frame.
  */
+import { storageHold } from "./frame/storage";
 import { untrack } from "svelte";
 import { on } from "svelte/events";
 import { creationCatalogChanges, hasCreationAttempt } from "./submit";
@@ -44,7 +45,7 @@ import {
   type StackConfig,
   type WizardPreviewState,
 } from "#lib/wizard/index.js";
-import { getLocale } from "#lib/i18n.svelte.js";
+import { getLocale, tr } from "#lib/i18n.svelte.js";
 import { deviceHomeRegion, isDefaultHomeRegion } from "#lib/wizard/home-region.js";
 import { OwnerStepState } from "#lib/wizard/owner-state.svelte.js";
 import type { WizardIssue } from "#lib/wizard/validation-context.js";
@@ -302,7 +303,7 @@ export class CreationFrame {
     });
 
     restoreDraft(this.#draftHost());
-    keepDraft(this.#draftHost());
+    keepDraft(this.#draftHost(), () => { this.storageDraftSaved = false; });
     adoptLateInitialConfig(this.#draftHost());
     followRecommendations(
       this.#recommendations,
@@ -424,12 +425,23 @@ export class CreationFrame {
   readonly earlierStepIncomplete: boolean = $derived.by(() =>
     earlierStepIncompleteValue(this),
   );
-  readonly canDeploy: boolean = $derived.by(() => canDeployValue(this));
+  readonly storageHold = $derived.by(() =>
+    storageHold(
+      this.#recommendationRequest,
+      this.recommendationState,
+      this.context.features.isEnabled("server_hardware_fit"),
+    ),
+  );
+  readonly canDeploy: boolean = $derived.by(
+    () => !this.storageHold && canDeployValue(this),
+  );
   readonly blockedReason = $derived.by(() =>
-    blockedReasonValue(this, this.#placeClosed),
+    this.storageHold && this.current === this.lastStep
+      ? tr(`wizard.storage.${this.storageHold.reason}`)
+      : blockedReasonValue(this, this.#placeClosed),
   );
   readonly hasUnsavedAnswers = $derived.by(() =>
-    hasUnsavedAnswersValue(
+    !this.storageDraftSaved && hasUnsavedAnswersValue(
       this,
       this.#draft.startStep,
       this.#draft.autoOpenedStep,
@@ -605,6 +617,15 @@ export class CreationFrame {
 
   forgetDraft() {
     forgetDraftValue(this.#draftHost());
+  }
+
+  // An explicitly saved draft must survive closing the sheet. The next
+  // edit restores the normal discard prompt.
+  storageDraftSaved = $state(false);
+
+  async saveStorageDraft() {
+    this.storageDraftSaved = await this.flushDraft();
+    return this.storageDraftSaved;
   }
 
   flushDraft(): Promise<boolean> {

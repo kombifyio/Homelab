@@ -1,3 +1,4 @@
+import { companion } from "#lib/creation/companion.js";
 /**
  * Unified Auth Store for kombify-Homelab
  *
@@ -254,6 +255,11 @@ class AuthStore {
       this.error = null;
 
       try {
+        if (companion) {
+          await this.detectAuthMode();
+          await this.syncV2Session();
+          return;
+        }
         // 1. Detect auth mode from backend
         await this.detectAuthMode();
 

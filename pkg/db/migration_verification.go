@@ -48,7 +48,8 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // whose personal Home Assistant copy download period starts then.
 // Migration 274 serializes managed Home Assistant uploads with a change of backup key.
 // Migration 275 holds the app recipes a homelab proved on its own servers.
-const SchemaFloor = 275
+// Migration 276 lets a routine Guard key renewal keep the pairing at Connect.
+const SchemaFloor = 276
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

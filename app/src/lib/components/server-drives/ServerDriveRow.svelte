@@ -63,6 +63,18 @@
     onCancelPending,
   }: Props = $props();
 
+  const uid = $props.id();
+  let row: HTMLLIElement | undefined = $state();
+  let confirm: HTMLDivElement | undefined = $state();
+  let previous: PendingDriveAction | null = null;
+  $effect(() => {
+    if (asking && asking !== previous) confirm?.focus();
+    if (!asking && previous) row?.focus();
+    previous = asking;
+  });
+  const mediaUnavailable = $derived(
+    !!stackId && (!media || media.change === "applying"),
+  );
   const appsLine = $derived(
     drive.use === "media"
       ? appsState(drive, drives, media, stackId, hasApps)
@@ -75,7 +87,12 @@
   );
 </script>
 
-<li class="py-4" data-drive-state={drive.state}>
+<li
+  bind:this={row}
+  tabindex="-1"
+  class="py-4 focus-visible:ring-2"
+  data-drive-state={drive.state}
+>
   <div
     class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
   >
@@ -115,26 +132,30 @@
           variant="ghost"
           size="sm"
           disabled={busy ||
+            (drive.use === "media" && mediaUnavailable) ||
             appsLine === "switching" ||
             appsLine === "switchingBack"}
           onclick={() => onStartStop(drive)}
           testId="server-drive-stop">{tr("drives.stop")}</Button
         >
       </div>
-    {:else if drive.state !== "unusable" && !asking}
+    {:else if !drive.use && (drive.state === "ready" || drive.state === "blank") && !asking}
       <div class="flex flex-wrap gap-2 sm:justify-end lg:shrink-0">
         <Button
-          variant="primary"
           size="sm"
-          disabled={busy}
-          onclick={() => onChoose(drive, "backup")}
-          testId="server-drive-backup">{tr("drives.useBackup")}</Button
+          variant={drive.state === "ready" ? "primary" : "secondary"}
+          disabled={busy || mediaUnavailable || media?.change === "failed"}
+          onclick={() => onChoose(drive, "media")}
+          testId="server-drive-media"
+          >{tr(
+            drive.state === "ready" ? "drives.guide.films" : "drives.useMedia",
+          )}</Button
         >
         <Button
           size="sm"
           disabled={busy}
-          onclick={() => onChoose(drive, "media")}
-          testId="server-drive-media">{tr("drives.useMedia")}</Button
+          onclick={() => onChoose(drive, "backup")}
+          testId="server-drive-backup">{tr("drives.useBackup")}</Button
         >
       </div>
     {/if}
@@ -168,11 +189,15 @@
     </p>
     {#if $homeChangesRefused === "owner_decides" && (appsLine === "failed" || appsLine === "failedBack")}
       <HomeChangeNote class="mt-2" />
-    {:else if appsLine === "failed" || appsLine === "failedBack" || ((appsLine === "notYet" || appsLine === "laterNotYet") && !asking)}
+    {:else if !asking && (appsLine === "failed" || appsLine === "failedBack" || appsLine === "notYet" || appsLine === "laterNotYet")}
       <Button
         class="mt-2"
         size="sm"
-        disabled={busy}
+        disabled={busy ||
+          (appsLine !== "failedBack" &&
+            (drive.state !== "ready" ||
+              !drive.media_folder ||
+              mediaUnavailable))}
         onclick={() => {
           if (appsLine === "failedBack") {
             onRetryStopMedia(drive);
@@ -200,11 +225,20 @@
     </p>
   {/if}
   {#if asking}
-    <div class="mt-3" role="group" data-testid="server-drive-confirm">
-      <p class="text-sm font-medium">
+    <div
+      bind:this={confirm}
+      tabindex="-1"
+      aria-labelledby={uid}
+      class="mt-3 rounded-md focus-visible:ring-2"
+      role="group"
+      data-testid="server-drive-confirm"
+    >
+      <p id={uid} class="text-sm font-medium">
         {confirmText(asking, drive, media, hasApps, apps)}
       </p>
-      {#if asking.kind === "apps" || (asking.kind === "erase" && asking.purpose === "media")}
+      {#if asking.kind === "erase"}
+        <p class="mt-1 text-sm">{tr("drives.guide.decline")}</p>
+      {:else if asking.kind === "apps"}
         {#if otherFolder(drive, media)}
           <p class="mt-1 text-sm">{tr("drives.otherFolder")}</p>
         {:else if hasApps}
@@ -221,7 +255,12 @@
           <Button
             variant={asking.kind === "erase" ? "destructive" : "primary"}
             size="sm"
-            disabled={busy}
+            disabled={busy ||
+              (asking.kind === "apps" &&
+                (mediaUnavailable || !!media?.change)) ||
+              (asking.kind === "stop" &&
+                asking.purpose === "media" &&
+                mediaUnavailable)}
             onclick={() => onConfirmPending(drive)}
             testId="server-drive-confirm-yes"
             >{tr(
@@ -237,7 +276,10 @@
           variant="ghost"
           size="sm"
           disabled={busy}
-          onclick={onCancelPending}>{tr("drives.cancel")}</Button
+          onclick={onCancelPending}
+          >{tr(
+            asking.kind === "erase" ? "drives.guide.leave" : "drives.cancel",
+          )}</Button
         >
       </div>
     </div>

@@ -71,9 +71,11 @@ type Server struct {
 	// GuardIdentity reads only the server and worker captured by root when
 	// it pinned the signing keys. The daemon cannot set either value.
 	GuardIdentity func() (guardbinding.GuardIdentity, error)
-	RILIdentity   func() (nodeproof.Identity, error)
-	Now           func() time.Time
-	Log           *slog.Logger
+	// KeepEnrollment records the enrollment named by a verified statement.
+	KeepEnrollment func(guardbinding.GuardIdentity, int64) error
+	RILIdentity    func() (nodeproof.Identity, error)
+	Now            func() time.Time
+	Log            *slog.Logger
 }
 
 // bindingPinState reads the same pin function the mutation check uses.

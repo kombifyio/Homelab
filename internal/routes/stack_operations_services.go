@@ -13,9 +13,10 @@ import (
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
-// Only the catalog ID is needed to choose the application's entry page.
+// The catalog ID chooses the application's entry page; the logo draws its card.
 type stackOperationCatalog struct {
-	ID string `json:"id"`
+	ID   string           `json:"id"`
+	Logo *appcatalog.Logo `json:"logo,omitempty"`
 }
 
 type stackOperationService struct {
@@ -114,7 +115,7 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 		projected := projector.response(row, server)
 		var catalog *stackOperationCatalog
 		if projected.Catalog != nil && projected.Catalog.ID != "" {
-			catalog = &stackOperationCatalog{ID: projected.Catalog.ID}
+			catalog = &stackOperationCatalog{ID: projected.Catalog.ID, Logo: projected.Catalog.Logo}
 		}
 		targetName := row.ServerID
 		if name, ok := serverNames[row.ServerID]; ok {

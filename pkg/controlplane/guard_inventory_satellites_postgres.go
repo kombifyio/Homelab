@@ -98,6 +98,7 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 					- 'stackkits_target'
 					- 'stackkits_update_behavior'
 					- 'stackkits_update_attempt'
+					- 'applied_state_read'
 					- 'guard_tenant_rebind'
 				) || jsonb_strip_nulls(jsonb_build_object(
 					'agent_token_sha256', workers.resources_json->'agent_token_sha256',
@@ -107,6 +108,7 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 					'stackkits_target', workers.resources_json->'stackkits_target',
 					'stackkits_update_behavior', workers.resources_json->'stackkits_update_behavior',
 					'stackkits_update_attempt', workers.resources_json->'stackkits_update_attempt',
+					'applied_state_read', workers.resources_json->'applied_state_read',
 					'guard_tenant_rebind', workers.resources_json->'guard_tenant_rebind'
 				)),
 				updated_at = now()

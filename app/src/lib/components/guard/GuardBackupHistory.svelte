@@ -1,20 +1,25 @@
 <script lang="ts">
   import type { CanonicalServer } from "#lib/api/registry.js";
-  import { formatRemoteCopyStorageBytes } from "#lib/api/stacks.js";
   import Button from "#lib/components/ui/Button.svelte";
-  import { formatNumber, tr } from "#lib/i18n.svelte.js";
+  import { tr } from "#lib/i18n.svelte.js";
+  import GuardBackupCoverage from "./GuardBackupCoverage.svelte";
+  import GuardBackupTargets from "./GuardBackupTargets.svelte";
   import { createGuardBackupController } from "./guard-backup-controller.svelte.js";
+  import { testedPoints } from "./guard-backup-coverage.js";
   import { formatTime } from "./guard-panel-format.js";
 
   interface Props {
     server: CanonicalServer | null;
     serverName: string;
+    /** The panel's clock: an age or a passed deadline shows without a reread. */
+    now: number;
     stackId?: string;
     agentId?: string;
     onChanged?: () => void | Promise<void>;
   }
 
-  let { server, serverName, stackId, agentId, onChanged }: Props = $props();
+  let { server, serverName, now, stackId, agentId, onChanged }: Props =
+    $props();
 
   const backup = createGuardBackupController({
     getServer: () => server,
@@ -29,19 +34,7 @@
       remoteCopyCap.maxBytes !== undefined ||
       remoteCopyCap.denialReason !== undefined,
   );
-  const remoteCopyUsagePercent = $derived.by(() => {
-    if (
-      remoteCopyCap.storedBytes === undefined ||
-      remoteCopyCap.maxBytes === undefined ||
-      remoteCopyCap.maxBytes <= 0
-    ) {
-      return null;
-    }
-    return Math.min(
-      100,
-      Math.round((remoteCopyCap.storedBytes / remoteCopyCap.maxBytes) * 100),
-    );
-  });
+  const tested = $derived(testedPoints(backup.receipts));
 </script>
 
 {#if backup.available || hasRemoteCopyCapInfo}
@@ -84,149 +77,23 @@
           {tr("guard.backup.offsiteRunning")}
         {:else if backup.offsiteCopy.state === "failed"}
           {tr("guard.backup.offsiteFailed")}
+        {:else if backup.offsiteCopy.state === "paused" || backup.offsiteCopy.state === "unverified"}
+          {tr("guard.backup.offsitePaused")}
         {:else}
           {tr("guard.backup.offsiteNone")}
         {/if}
       </p>
     {/if}
-    {#if remoteCopyCap.storedBytes !== undefined || remoteCopyCap.maxBytes !== undefined}
-      <div
-        class="mt-3 rounded-md border border-border bg-muted/30 p-3"
-        data-testid="guard-remote-copy-storage"
-      >
-        <div
-          class="flex flex-wrap items-baseline justify-between gap-2 text-xs"
-        >
-          <span class="font-medium text-foreground">
-            {tr("guard.backup.offsiteStorageLabel")}
-          </span>
-          {#if remoteCopyCap.storedBytes !== undefined && remoteCopyCap.maxBytes !== undefined}
-            <span class="font-medium text-foreground">
-              {tr("guard.backup.offsiteUsageWithCap", {
-                used: formatRemoteCopyStorageBytes(
-                  remoteCopyCap.storedBytes,
-                  formatNumber,
-                ),
-                limit: formatRemoteCopyStorageBytes(
-                  remoteCopyCap.maxBytes,
-                  formatNumber,
-                ),
-              })}
-            </span>
-          {:else if remoteCopyCap.storedBytes !== undefined}
-            <span class="text-muted-foreground">
-              {tr("guard.backup.offsiteUsageOnly", {
-                used: formatRemoteCopyStorageBytes(
-                  remoteCopyCap.storedBytes,
-                  formatNumber,
-                ),
-              })}
-            </span>
-          {:else if remoteCopyCap.maxBytes !== undefined}
-            <span class="text-muted-foreground">
-              {tr("guard.backup.offsiteCapOnly", {
-                limit: formatRemoteCopyStorageBytes(
-                  remoteCopyCap.maxBytes,
-                  formatNumber,
-                ),
-              })}
-            </span>
-          {/if}
-        </div>
-        {#if remoteCopyUsagePercent !== null}
-          <div
-            class="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted"
-            role="progressbar"
-            aria-label={tr("guard.backup.offsiteStorageLabel")}
-            aria-valuenow={remoteCopyUsagePercent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              class="h-full rounded-full transition-all {remoteCopyUsagePercent >=
-              100
-                ? 'bg-destructive'
-                : remoteCopyUsagePercent >= 85
-                  ? 'bg-warning'
-                  : 'bg-primary'}"
-              style:width={`${remoteCopyUsagePercent}%`}
-            ></div>
-          </div>
-        {/if}
-        {#if remoteCopyCap.measuredAt}
-          <p class="mt-1.5 text-[11px] text-muted-foreground">
-            {tr("guard.backup.offsiteMeasuredAt", {
-              when: formatTime(remoteCopyCap.measuredAt),
-            })}
-          </p>
-        {/if}
-      </div>
+    {#if backup.statusRead}
+      <GuardBackupCoverage
+        receipts={backup.receipts}
+        {now}
+        {stackId}
+        serverId={server?.id}
+        onChanged={() => void backup.loadRecoveryPoints()}
+      />
     {/if}
-    {#if remoteCopyCap.denialReason}
-      {@const capReason = remoteCopyCap.denialReason}
-      <div
-        class="mt-3 rounded-md border p-3 text-xs {capReason ===
-        'remote_copy_cap_exceeded'
-          ? 'border-destructive/40 bg-destructive/10 text-foreground'
-          : 'border-warning/40 bg-warning/10 text-foreground'}"
-        role={capReason === "remote_copy_cap_exceeded" ? "alert" : "status"}
-        data-testid="guard-remote-copy-denial"
-        data-reason={capReason}
-      >
-        {#if capReason === "remote_copy_cap_exceeded"}
-          <p class="font-semibold text-foreground">
-            {tr("guard.backup.remoteCopyCapExceeded.title")}
-          </p>
-          <p class="mt-1 text-muted-foreground">
-            {#if remoteCopyCap.maxBytes !== undefined}
-              {tr("guard.backup.remoteCopyCapExceeded.bodyWithLimit", {
-                limit: formatRemoteCopyStorageBytes(
-                  remoteCopyCap.maxBytes,
-                  formatNumber,
-                ),
-              })}
-            {:else}
-              {tr("guard.backup.remoteCopyCapExceeded.body")}
-            {/if}
-          </p>
-          <ul class="mt-2 list-disc space-y-1 ps-5 text-muted-foreground">
-            <li>
-              {tr("guard.backup.remoteCopyCapExceeded.stepFreeSpace")}
-            </li>
-            <li>
-              {tr("guard.backup.remoteCopyCapExceeded.stepUpgrade")}
-            </li>
-          </ul>
-        {:else if capReason === "remote_copy_usage_unavailable"}
-          <p class="font-semibold text-foreground">
-            {tr("guard.backup.remoteCopyUsageUnavailable.title")}
-          </p>
-          <p class="mt-1 text-muted-foreground">
-            {tr("guard.backup.remoteCopyUsageUnavailable.body")}
-          </p>
-          <p class="mt-1.5 text-muted-foreground">
-            {tr("guard.backup.remoteCopyUsageUnavailable.stepWait")}
-          </p>
-        {:else}
-          <p class="font-semibold text-foreground">
-            {tr("guard.backup.remoteCopyCapUnavailable.title")}
-          </p>
-          <p class="mt-1 text-muted-foreground">
-            {tr("guard.backup.remoteCopyCapUnavailable.body")}
-          </p>
-          <p class="mt-1.5 text-muted-foreground">
-            {tr("guard.backup.remoteCopyCapUnavailable.stepWait")}
-          </p>
-        {/if}
-        {#if remoteCopyCap.deniedAt}
-          <p class="mt-1.5 text-[11px] text-muted-foreground">
-            {tr("guard.backup.remoteCopyDeniedAt", {
-              when: formatTime(remoteCopyCap.deniedAt),
-            })}
-          </p>
-        {/if}
-      </div>
-    {/if}
+    <GuardBackupTargets cap={remoteCopyCap} copy={backup.remoteCopy} {now} />
     {#if backup.error}
       <p class="mt-2 text-sm text-destructive" role="alert">
         {backup.error}
@@ -257,6 +124,8 @@
                 : "guard.backup.historicalPlan",
             )}{point.state === "clock-skew"
               ? ` · ${tr("guard.backup.clockSkew")}`
+              : ""}{tested.has(point.evidenceId)
+              ? ` · ${tr("guard.backup.pointTested")}`
               : ""}</option
           >
         {/each}

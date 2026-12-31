@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
@@ -23,6 +24,7 @@ const (
 const (
 	serviceRecognitionLabelsKey = "labels"
 	serviceFingerprintKey       = "fingerprint"
+	serviceFaviconKey           = "favicon"
 	maxFingerprintLength        = 64
 )
 
@@ -34,6 +36,43 @@ func boundedFingerprint(value string) string {
 		return ""
 	}
 	return value
+}
+
+// maxFaviconLength bounds a stored favicon: the Guard sends at most 24 KiB of
+// image, a third longer as base64.
+const maxFaviconLength = 33 << 10
+
+var faviconPattern = regexp.MustCompile(`^data:image/(png|x-icon|gif|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$`)
+
+// boundedFavicon admits an application's own icon as the Guard reports it: a
+// small raster image inline. Anything else is dropped.
+func boundedFavicon(value string) string {
+	if len(value) > maxFaviconLength || !faviconPattern.MatchString(value) {
+		return ""
+	}
+	return value
+}
+
+// withApplicationLogo gives an entry without a logo the application's own: the
+// favicon the Guard read on the server (it stays in this account), else the
+// icon of a website the owner linked. The catalog's entry is never changed.
+func withApplicationLogo(service controlplane.ServiceRuntime, entry *appcatalog.Entry) *appcatalog.Entry {
+	if entry == nil || entry.Logo != nil || entry.LogoRemoved {
+		return entry
+	}
+	var logo *appcatalog.Logo
+	if favicon := boundedFavicon(stringFromAnyMap(service.Metadata, serviceFaviconKey)); favicon != "" {
+		logo = &appcatalog.Logo{URL: favicon, Source: "kombify"}
+	}
+	for index := 0; logo == nil && index < len(entry.Links); index++ {
+		logo = appcatalog.WebsiteLogo(entry.Links[index].URL)
+	}
+	if logo == nil {
+		return entry
+	}
+	shown := *entry
+	shown.Logo = logo
+	return &shown
 }
 
 // recognitionLabelsFromMetadata reads stored labels back, whether the store
@@ -59,7 +98,7 @@ func serviceCatalogEntry(service controlplane.ServiceRuntime) *appcatalog.Entry 
 	if entry == nil {
 		entry = appcatalog.GenericEntry(service.Name)
 	}
-	return ownApplicationEntry(service, entry)
+	return withApplicationLogo(service, ownApplicationEntry(service, entry))
 }
 
 // serviceSubject is what a persisted service row says about itself, in the

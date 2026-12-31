@@ -1,3 +1,4 @@
+import { companion, companionRequest } from "#lib/creation/companion.js";
 /**
  * kombify-Homelab API - Auth Module
  *
@@ -256,6 +257,14 @@ async function readV2WhoAmI(response: Response): Promise<V2WhoAmIResponse> {
 export async function getV2WhoAmI(
   purpose: "sign-in" | "recheck" | "decision" = "sign-in",
 ): Promise<V2WhoAmIResponse> {
+  if (companion) {
+    const response = await companionRequest("/api/v1/creation/context");
+    if (!response.ok) return readV2WhoAmI(response);
+    const { data } = await response.json();
+    if (!data?.subject || !data?.creationScope || !data?.tenantId)
+      throw new Error("Missing creation identity");
+    return data;
+  }
   const send =
     purpose === "sign-in"
       ? () => earlyReadOr("/api/v2/whoami", sendV2WhoAmI)
@@ -277,6 +286,7 @@ export async function getV2WhoAmI(
  * changed, so it never takes the early answer of the page load.
  */
 export async function probeV2WhoAmI(): Promise<V2WhoAmIResponse> {
+  if (companion) return getV2WhoAmI("recheck");
   return readV2WhoAmI(await sendV2WhoAmI());
 }
 

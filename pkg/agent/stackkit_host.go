@@ -224,6 +224,9 @@ var hostCapabilities = []hostCapability{
 	{stackkitcommand.AgentLinkCapability, func(_ *StackKitExecutor, release string) bool {
 		return stackkitcommand.ReleaseAtLeast(release, stackkitcommand.MinAgentLinkRelease)
 	}},
+	{stackkitcommand.AgentLinkAttemptCapability, func(executor *StackKitExecutor, release string) bool {
+		return stackkitcommand.ReleaseAtLeast(release, stackkitcommand.MinAgentLinkRelease) && executor.agentLinkAttemptsSupported(release)
+	}},
 	{stackkitcommand.DrivesCapability, func(executor *StackKitExecutor, release string) bool {
 		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != "" && executor.drivesSupported(release)
 	}},

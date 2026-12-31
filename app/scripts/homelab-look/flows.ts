@@ -5,6 +5,7 @@ import { APPLICATIONS } from "./applications.js";
 import { STOPPED_CHANGE } from "./operations.js";
 import {
   CLOUD,
+  DAY,
   HOME,
   HOUR,
   MINUTE,
@@ -65,6 +66,93 @@ export async function readBackupStatus(req: IncomingMessage, send: Send) {
   });
 }
 
+/**
+ * What a restore brings back per kind of data: whole on this server, copied to
+ * a drive, with a recovery key nobody has checked and a media library left out.
+ */
+const recoveryReceipts = () => {
+  const latestBackup = {
+    state: "current",
+    at: ago(5 * HOUR),
+    dueBy: ago(-19 * HOUR),
+  };
+  const never = { state: "never" };
+  const tested = {
+    state: "verified",
+    anchorId: `sha256:${"a".repeat(64)}`,
+    pointAt: ago(9 * DAY),
+    verifiedAt: ago(9 * DAY),
+    expiresAt: ago(-36 * DAY),
+  };
+  const kept = {
+    retention: { keepDaily: 7, keepWeekly: 4, keepMonthly: 6, keepYearly: 1 },
+    points: { daily: 7, weekly: 3, monthly: 1, yearly: 0, total: 11 },
+  };
+  const covered = (
+    name: string,
+    source: string,
+    app: string,
+    lastTested: object,
+  ) => ({
+    class: name,
+    coverage: "included",
+    sources: [{ name: source, kind: "volume", app, coverage: "snapshot" }],
+    latestBackup,
+    lastTested,
+    ...kept,
+    destinations: [
+      {
+        place: "this-server",
+        sources: [source],
+        state: "current",
+        backupAt: ago(5 * HOUR),
+        independence: "same-disk",
+        keyAuthority: "this-server",
+      },
+      {
+        place: "drive",
+        sources: [source],
+        state: "current",
+        backupAt: ago(5 * HOUR),
+        independence: "confirmed",
+        keyAuthority: "owner-only",
+      },
+    ],
+    hostLoss: { protected: false, reasons: ["owner-key-not-verified"] },
+  });
+  const nothing = {
+    latestBackup: { state: "not-applicable" },
+    lastTested: { state: "not-applicable" },
+    hostLoss: { protected: false },
+  };
+  return {
+    apiVersion: "stackkit.recovery-receipts/v1",
+    observedAt: ago(MINUTE),
+    checkpoint: { state: "complete" },
+    ownerKey: { state: "not-verified" },
+    classes: [
+      covered("configuration", "homelab-settings", "Homelab", tested),
+      covered("apps-and-databases", "paperless-data", "Paperless", tested),
+      covered("files", "nextcloud-files", "Nextcloud", never),
+      covered("photos", "immich-library", "Immich", never),
+      { class: "videos", coverage: "not-present", ...nothing },
+      {
+        class: "owner-media",
+        coverage: "excluded",
+        sources: [
+          {
+            name: "jellyfin-media",
+            kind: "owner-media",
+            app: "Jellyfin",
+            coverage: "excluded",
+          },
+        ],
+        ...nothing,
+      },
+    ],
+  };
+};
+
 export const backupStatusJob = (id: ServerId) => ({
   id: `backup-${id}`,
   type: "stackkit_lifecycle",
@@ -97,6 +185,8 @@ export const backupStatusJob = (id: ServerId) => ({
           id === HOME
             ? { state: "succeeded", time: ago(5 * HOUR) }
             : { state: "failed" },
+        // The second server stands for one on an earlier release.
+        ...(id === HOME ? { recoveryReceipts: recoveryReceipts() } : {}),
       },
     },
   },

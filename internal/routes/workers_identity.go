@@ -375,7 +375,7 @@ func (h workerRouteHandlers) authenticateKeyBoundRuntimeAgent(e *httpx.Event, id
 	return runtimeAgentAuthContext{
 		TenantID: worker.TenantID, OwnerID: worker.OwnerSubjectID, StackID: worker.StackID,
 		LeaseID: placement.LeaseID, ServerID: placement.ServerID, RuntimeAgentID: worker.ID,
-		Worker: worker, IdentityBinding: controlplane.IdentityBindingHostKey, ProofThumbprint: proof.Thumbprint,
+		Worker: worker, IdentityBinding: controlplane.IdentityBindingHostKey, ProofThumbprint: proof.Thumbprint, Identity: identity,
 	}, true
 }
 
@@ -468,6 +468,12 @@ func (h workerRouteHandlers) workerIdentityToken(e *httpx.Event) error {
 		denyGuard(e, guardidentity.CodeIdentityUnavailable, "")
 		return nil
 	}
+	continuity, continuityErr := h.keyContinuity(ctx, *identity)
+	if continuityErr != nil {
+		// The Guard keeps its key and asks again; its access never depends on it.
+		slog.Warn("guard_key_continuity_unread", "worker_id", authCtx.RuntimeAgentID, "error", continuityErr.Error())
+		continuity = guardidentity.KeyContinuity{State: guardidentity.ContinuityWait}
+	}
 	e.Response.Header().Set("Cache-Control", "no-store")
 	return httpx.Success(e, http.StatusOK, map[string]any{
 		"access_token":      token,
@@ -479,6 +485,7 @@ func (h workerRouteHandlers) workerIdentityToken(e *httpx.Event) error {
 		"key_thumbprint":    identity.Thumbprint,
 		"credential_epoch":  identity.CredentialEpoch,
 		"rotation_deadline": rotationDeadline(identity),
+		"key_continuity":    continuity,
 	})
 }
 
@@ -580,8 +587,13 @@ func (h workerRouteHandlers) workerIdentityBind(e *httpx.Event) error {
 type workerIdentityRotateRequest struct {
 	NewPublicKey json.RawMessage `json:"new_public_key"`
 	NewKeyProof  string          `json:"new_key_proof"`
+	// KeySuccession is the current key's own statement that the server goes on
+	// with the new key in this enrollment. The Guard hands the same statement to
+	// Connect, which ends the server's pairing without it.
+	KeySuccession string `json:"key_succession,omitempty"`
 	// Emergency ends the predecessor key at once instead of after the short
-	// overlap, for a Guard that suspects its key was copied.
+	// overlap, for a Guard that suspects its key was copied. It also ends the
+	// enrollment: no statement of an earlier key keeps the pairing after it.
 	Emergency bool `json:"emergency,omitempty"`
 }
 
@@ -629,9 +641,14 @@ func (h workerRouteHandlers) workerIdentityRotate(e *httpx.Event) error {
 	}
 	identity, err := h.identityStore.RotateWorkerIdentity(e.Request.Context(), controlplane.WorkerIdentityRotation{
 		TenantID: authCtx.TenantID, WorkerID: authCtx.RuntimeAgentID, OldThumbprint: authCtx.ProofThumbprint,
-		NewThumbprint: thumbprint, NewPublicJWK: canonical, Now: now, Overlap: overlap,
+		NewThumbprint: thumbprint, NewPublicJWK: canonical, Now: now, Overlap: overlap, Emergency: req.Emergency,
+		Admit: h.admitKeyRenewal(req.KeySuccession, thumbprint),
 	})
 	switch {
+	case errors.Is(err, errKeyStays):
+		// The Guard keeps both keys and asks again; an emergency never waits, and a
+		// repeated request for the key that is already current passes.
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The Guard keeps its key for now; it renews it by itself once kombify Guard is up to date on this server and kombify Connect has confirmed it", nil)
 	case errors.Is(err, controlplane.ErrWorkerIdentityRevoked):
 		denyGuard(e, guardidentity.CodeIdentityRevoked, "")
 		return nil

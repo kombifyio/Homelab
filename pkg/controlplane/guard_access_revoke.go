@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,20 @@ import (
 // is what a Connect-initiated revoke-everywhere applies. Missing rows are not
 // an error, so the call is idempotent.
 func (s *PostgresStore) RevokeGuardAccess(ctx context.Context, tenantID, workerID string, now time.Time) error {
+	return s.revokeGuardAccess(ctx, tenantID, workerID, 0, now)
+}
+
+// RevokeGuardPairing is RevokeGuardAccess for one pairing: when the worker was
+// issued credentials for a later one, nothing changes. A routine key renewal
+// keeps the pairing and does not save it.
+func (s *PostgresStore) RevokeGuardPairing(ctx context.Context, tenantID, workerID string, pairing int64, now time.Time) error {
+	if pairing < 1 {
+		return fmt.Errorf("controlplane: the revoked pairing is required")
+	}
+	return s.revokeGuardAccess(ctx, tenantID, workerID, pairing, now)
+}
+
+func (s *PostgresStore) revokeGuardAccess(ctx context.Context, tenantID, workerID string, pairing int64, now time.Time) error {
 	tenantID, workerID = strings.TrimSpace(tenantID), strings.TrimSpace(workerID)
 	if tenantID == "" || workerID == "" {
 		return fmt.Errorf("controlplane: tenant and worker are required to revoke Guard access")
@@ -22,6 +37,20 @@ func (s *PostgresStore) RevokeGuardAccess(ctx context.Context, tenantID, workerI
 		return fmt.Errorf("controlplane: database not configured")
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		if pairing > 0 {
+			// The worker row first, like a bind; an issuance takes both rows too.
+			if _, err := tx.ExecContext(ctx, `SELECT 1 FROM workers WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, workerID); err != nil {
+				return fmt.Errorf("controlplane: lock Guard worker: %w", err)
+			}
+			var current int64
+			err := tx.QueryRowContext(ctx, `SELECT credential_epoch FROM worker_identities WHERE tenant_id = $1 AND worker_id = $2 FOR UPDATE`, tenantID, workerID).Scan(&current)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("controlplane: read Guard pairing: %w", err)
+			}
+			if current > pairing {
+				return nil
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE techstack_agent_enrollments
 			SET revoked_at = COALESCE(revoked_at, $3)
@@ -51,4 +80,12 @@ func (s *MemoryStore) RevokeGuardAccess(ctx context.Context, tenantID, workerID 
 	}
 	s.mu.Unlock()
 	return s.RevokeWorkerIdentity(ctx, tenantID, workerID, now)
+}
+
+// RevokeGuardPairing is the in-memory equivalent.
+func (s *MemoryStore) RevokeGuardPairing(ctx context.Context, tenantID, workerID string, pairing int64, now time.Time) error {
+	if identity, err := s.GetWorkerIdentity(ctx, tenantID, workerID); err == nil && identity.CredentialEpoch > pairing {
+		return nil
+	}
+	return s.RevokeGuardAccess(ctx, tenantID, workerID, now)
 }

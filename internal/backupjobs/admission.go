@@ -91,8 +91,10 @@ func NewAdmission(cfg AdmissionConfig) (jobs.BackupAdmission, error) {
 //     (0 bytes stored), so the first remote copy is allowed.
 //   - Any other measurement error or a nil UsageReader fails closed with
 //     DenialRemoteCopyUsageUnavailable (CONSTITUTION.md rule 21).
-//   - StoredBytes >= maxBytes denies with DenialRemoteCopyCapExceeded and
-//     user-actionable guidance without deleting existing backups.
+//   - StoredBytes >= maxBytes denies with DenialRemoteCopyCapExceeded. Its
+//     guidance never asks for originals to go or for another plan: the copies
+//     that exist stay readable, local backups continue, and the person may add
+//     a second local drive or wait until older retained versions expire.
 func enforceRemoteCopyCap(ctx context.Context, usage UsageReader, tenantID, stackID, nodeRef string, maxBytes int64) (jobs.BackupAdmissionDecision, bool) {
 	if maxBytes <= 0 {
 		if usage != nil {
@@ -135,15 +137,15 @@ func remoteCopyCapExceededDecision(storedBytes, maxBytes int64) jobs.BackupAdmis
 			"guidance": map[string]any{
 				"title": "Off-site backup storage limit reached",
 				"body": fmt.Sprintf(
-					"Your off-site backup copy has reached its %s plan limit. Existing off-site backups remain intact and readable, and local backups continue as usual, while new off-site copies are paused until space is freed or your plan limit increases.",
+					"Your off-site backup copy has reached its included %s limit. Your original photos, videos and files stay untouched, the off-site copies that already exist stay intact and readable, and the backups on this server continue as usual. New off-site copies are paused until older retained versions expire and the measured size is below the limit again.",
 					limitLabel,
 				),
 				"next_steps": []string{
-					"Remove unneeded photos or videos so your next off-site copy fits below the plan limit.",
-					"Switch to the regular Pro allowance or upgrade your plan for more off-site backup capacity.",
+					"Attach a second local USB or external drive to this server for another copy of everything. This needs no plan change.",
+					"Or keep everything as it is: off-site copies resume by themselves once older retained versions expire and the next measurement is below the limit.",
 				},
 			},
-			"remediation": "Free space below the plan's off-site backup limit or upgrade your plan to resume off-site copies.",
+			"remediation": "Off-site copies resume once the measured off-site size is below the included limit. A second local drive adds another copy meanwhile without a plan change.",
 		},
 	}
 }

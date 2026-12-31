@@ -168,7 +168,7 @@ type StackServerDetailsPayloadWire = Omit<
 export interface StackOperationService {
   id?: string;
   management_state?: RegistryManagementState;
-  catalog?: Pick<ServiceCatalogRef, "id">;
+  catalog?: Pick<ServiceCatalogRef, "id" | "logo">;
   name: string;
   display_name: string;
   type: string;

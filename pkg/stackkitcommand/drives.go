@@ -166,14 +166,20 @@ func driveCommandName(operation agentpb.StackKitOperation) string {
 
 // Drive is one attached drive as `stackkit drive list` reports it.
 type Drive struct {
-	ID         string `json:"id"`
-	State      string `json:"state"`
-	Reason     string `json:"reason,omitempty"`
-	Name       string `json:"name"`
-	SizeBytes  int64  `json:"sizeBytes"`
-	UUID       string `json:"uuid,omitempty"`
-	Removable  bool   `json:"removable"`
-	MountPoint string `json:"mountPoint,omitempty"`
+	ID                    string `json:"id"`
+	State                 string `json:"state"`
+	Reason                string `json:"reason,omitempty"`
+	Name                  string `json:"name"`
+	SizeBytes             int64  `json:"sizeBytes"`
+	UUID                  string `json:"uuid,omitempty"`
+	Removable             bool   `json:"removable"`
+	MountPoint            string `json:"mountPoint,omitempty"`
+	ParentDisk            string `json:"parentDisk,omitempty"`
+	Kind                  string `json:"kind,omitempty"`
+	FreeBytes             *int64 `json:"freeBytes,omitempty"`
+	ObservedAt            string `json:"observedAt,omitempty"`
+	PhysicallyIndependent *bool  `json:"physicallyIndependent,omitempty"`
+	ReadOnly              *bool  `json:"readOnly,omitempty"`
 }
 
 // DriveList is the data document of `stackkit drive list`.

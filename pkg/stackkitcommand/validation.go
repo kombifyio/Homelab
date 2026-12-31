@@ -365,8 +365,8 @@ func checkHomeAndLinkFields(command *agentpb.StackKitCommand) error {
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT && len(command.AdvancedTrustBundle) != 0 {
 		return fmt.Errorf("StackKit advanced_trust_bundle is only valid for advanced trust import")
 	}
-	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL && len(command.AgentLinkRequest) != 0 {
-		return fmt.Errorf("StackKit agent_link_request is only valid for agent link install")
+	if !IsAgentLinkOperation(command.Operation) && len(command.AgentLinkRequest) != 0 {
+		return fmt.Errorf("StackKit agent_link_request is only valid for agent link operations")
 	}
 	return nil
 }

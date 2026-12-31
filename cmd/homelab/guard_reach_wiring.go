@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"github.com/kombifyio/homelab/pkg/terminalrelay"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -33,6 +35,8 @@ const (
 	guardReachAnnounceMCPEnv     = "HOMELAB_GUARD_REACH_ANNOUNCE_MCP_HOST"
 	guardReachPaperworkEnv       = "HOMELAB_GUARD_REACH_VERIFY_PAPERWORK_ROUTE"
 	guardReachPaperworkSignInEnv = "HOMELAB_LINKED_PAPERWORK_SIGN_IN_ENABLED"
+	// guardReachServerKeyEnv has the name of the Gateway's own switch for the same way of pairing. Both are off by default.
+	guardReachServerKeyEnv = "HOMELAB_SERVER_KEY_PAIRING_ENABLED"
 )
 
 // guardReachReusesSharedServiceSecret reports whether the dedicated Connect
@@ -95,12 +99,25 @@ func bootDedicatedHomelabGateway(log *logger.Logger, disabledEvent string) *guar
 // relayRevokingAccess revokes a Guard's access and disconnects its terminal
 // relay, so a revocation through Connect ends its terminal sessions too.
 type relayRevokingAccess struct {
-	access guardreach.AccessRevoker
-	relay  *terminalrelay.Hub
+	access interface {
+		guardreach.AccessRevoker
+		RevokeGuardAccess(ctx context.Context, tenantID, workerID string, now time.Time) error
+	}
+	relay *terminalrelay.Hub
 }
 
 func (a relayRevokingAccess) RevokeGuardAccess(ctx context.Context, tenantID, workerID string, now time.Time) error {
 	if err := a.access.RevokeGuardAccess(ctx, tenantID, workerID, now); err != nil {
+		return err
+	}
+	a.relay.DisconnectWorker(tenantID, workerID)
+	return nil
+}
+
+// RevokeGuardPairing also closes the terminal relay of a later pairing, which it
+// otherwise leaves alone; that Guard connects again.
+func (a relayRevokingAccess) RevokeGuardPairing(ctx context.Context, tenantID, workerID string, pairing int64, now time.Time) error {
+	if err := a.access.RevokeGuardPairing(ctx, tenantID, workerID, pairing, now); err != nil {
 		return err
 	}
 	a.relay.DisconnectWorker(tenantID, workerID)
@@ -158,15 +175,16 @@ func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orche
 	service, err := guardreach.New(guardreach.Config{
 		Store: reachStore, Me: me, Connect: gateway,
 		Identities: guardreach.ControlPlane{Workers: store, Identities: store, Servers: store}, Access: relayRevokingAccess{access: store, relay: relay},
-		AgentLinks:      agentLinks,
-		AnnounceMCPHost: os.Getenv(guardReachAnnounceMCPEnv) == "true",
-		InstallZones:    kombifyme.InstallZonesEnabled(),
-		StackDomains:    guardreach.ControlPlaneStacks{Stacks: store},
-		SignInOrigins:   guardreach.ControlPlaneSignInOrigins{Stacks: store, Workers: store, Homelabs: store},
-		PaperworkRoutes: paperworkRoutes,
-		PaperworkSignIn: envBoolDefault(guardReachPaperworkSignInEnv, false),
-		RelayURL:        os.Getenv(guardReachRelayEnv),
-		RevocationPoll:  poll, Logger: log.Logger,
+		AgentLinks:       agentLinks,
+		AnnounceMCPHost:  os.Getenv(guardReachAnnounceMCPEnv) == "true",
+		InstallZones:     kombifyme.InstallZonesEnabled(),
+		StackDomains:     guardreach.ControlPlaneStacks{Stacks: store},
+		SignInOrigins:    guardreach.ControlPlaneSignInOrigins{Stacks: store, Workers: store, Homelabs: store},
+		PaperworkRoutes:  paperworkRoutes,
+		PaperworkSignIn:  envBoolDefault(guardReachPaperworkSignInEnv, false),
+		ServerKeyPairing: envBoolDefault(guardReachServerKeyEnv, false),
+		RelayURL:         os.Getenv(guardReachRelayEnv),
+		RevocationPoll:   poll, Logger: log.Logger,
 	})
 	if err != nil {
 		log.Warn("guard_reach_disabled", "reason", err.Error())
@@ -209,20 +227,52 @@ func (a guardReachAgentLinks) LinkedMembers(ctx context.Context, row guardreach.
 	return members, nil
 }
 
-// Install pins the link on the node. A new key or owner waits there for the
-// Owner's passkey step-up; the node then answers pending and the reach
-// reconciler dispatches again until the Owner approved or the request lapsed.
-func (a guardReachAgentLinks) Install(ctx context.Context, row guardreach.Row, request []byte) error {
+// Install hands the link to the node. A new key or owner waits there for the
+// Owner's passkey step-up; the node answers pending until then.
+func (a guardReachAgentLinks) Install(ctx context.Context, row guardreach.Row, request []byte) (bool, error) {
 	result, err := a.run(ctx, row, agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL, request)
 	if err == nil && stackkitcommand.AgentLinkResultPending(result) {
-		return guardreach.ErrAgentLinkOwnerPending
+		return false, guardreach.ErrAgentLinkOwnerPending
 	}
-	return err
+	if err != nil {
+		return false, agentLinkError(err)
+	}
+	return stackkitcommand.AgentLinkResultMoreRights(result), nil
 }
 
-func (a guardReachAgentLinks) Remove(ctx context.Context, row guardreach.Row) error {
-	_, err := a.run(ctx, row, agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE, nil)
-	return err
+// agentLinkError keeps the fixed code of a failure and nothing of its text.
+func agentLinkError(err error) error {
+	var refused *orchestrator.IdentityOperationError
+	var missing *agentcontrol.MissingCapabilityError
+	switch {
+	case errors.As(err, &refused):
+		switch refused.ReasonCode {
+		case stackkitcommand.AgentLinkConfirmationExpired, stackkitcommand.AgentLinkAttemptSuperseded:
+			return guardreach.ErrAgentLinkOwnerExpired
+		}
+		return &guardreach.AgentLinkFailure{ReasonCode: refused.ReasonCode, Answered: true}
+	case errors.Is(err, orchestrator.ErrIdentityServerOffline):
+		return &guardreach.AgentLinkFailure{ReasonCode: guardreach.ReasonAgentLinkOffline}
+	case errors.As(err, &missing):
+		return &guardreach.AgentLinkFailure{ReasonCode: guardreach.ReasonAgentLinkUpdate}
+	}
+	return &guardreach.AgentLinkFailure{}
+}
+
+// AnswersAttempts reads what the node's Guard last reported; it asks no server.
+func (a guardReachAgentLinks) AnswersAttempts(ctx context.Context, row guardreach.Row) (bool, error) {
+	numbered, err := a.orch.SupportsAgentLinkAttempts(ctx, row.TenantID, row.OwnerSubjectID, row.StackID)
+	if err != nil {
+		return false, agentLinkError(err)
+	}
+	return numbered, nil
+}
+
+func (a guardReachAgentLinks) Remove(ctx context.Context, row guardreach.Row, request []byte) error {
+	if _, err := a.run(ctx, row, agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE, request); err != nil {
+		return agentLinkError(err)
+	}
+	return nil
 }
 
 func (a guardReachAgentLinks) run(ctx context.Context, row guardreach.Row, operation agentpb.StackKitOperation, request []byte) (*agentpb.StackKitResult, error) {

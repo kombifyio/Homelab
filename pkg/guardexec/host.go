@@ -87,6 +87,7 @@ func NewHost(cfg HostConfig) (*Host, error) {
 	host.observer.supportFile = filepath.Join(cfg.StateDir, hostSecuritySupportFile)
 	host.observer.setupFile = filepath.Join(cfg.StateDir, "backup-setup.json")
 	host.observer.lookFile = filepath.Join(cfg.StateDir, "backup-look.json")
+	host.observer.watchFile = filepath.Join(cfg.StateDir, "network-watch-repair.json")
 	host.observer.mayChange = func() bool {
 		_, trialOpen := host.cfg.Updater.openTrial()
 		return !trialOpen && !host.DenyMutations()

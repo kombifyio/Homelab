@@ -1,3 +1,4 @@
+import { companion, bindCompanionClose } from "#lib/creation/companion.js";
 /**
  * The creation module's side of the host contract: events go out through the
  * authenticated bridge, and the frame a person works in may hold back a close.
@@ -23,13 +24,24 @@ let hosted = false;
 export function markCreationHosted(): void {
   if (hosted) return;
   hosted = true;
+  if (companion) {
+    bindCompanionClose(() => void requestCreationClose());
+    return;
+  }
   onCreationCommand((command) => {
     if (command.command === "close-request") void requestCreationClose();
   });
 }
 
 export function emitCreationEvent(event: CreationEvent): void {
-  if (!hosted || !isEmbeddedFrame()) return;
+  if (!hosted) return;
+  if (companion) {
+    companion.postMessage(
+      JSON.stringify({ schema: CREATION_EVENT_SCHEMA, ...event }),
+    );
+    return;
+  }
+  if (!isEmbeddedFrame()) return;
   sendToPortal({
     type: "creation-event",
     schema: CREATION_EVENT_SCHEMA,

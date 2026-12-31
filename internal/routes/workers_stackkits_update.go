@@ -26,6 +26,7 @@ type WorkerStackKitsUpdates interface {
 	StackKitsUpdate(ctx context.Context, tenantID, ownerID, workerID string) (orchestrator.StackKitsUpdateView, error)
 	SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string, window *controlplane.UpdateWindow) (orchestrator.StackKitsUpdateView, error)
 	EvaluateStackKitsUpdate(ctx context.Context, tenantID, workerID string) (string, error)
+	VerifyAfterStackKitsUpdate(ctx context.Context, tenantID, workerID string) (string, error)
 }
 
 func (h workerRouteHandlers) ownedWorkerForStackKitsUpdate(e *httpx.Event, capability string) (ownerID, tenantID, workerID string, err error) {
@@ -104,11 +105,11 @@ func (h workerRouteHandlers) setStackKitsUpdateBehavior(e *httpx.Event) error {
 	return httpx.Success(e, http.StatusOK, view)
 }
 
-// stackKitsUpdateEvaluator starts a node's pending update off the heartbeat
-// path: at most one evaluation per node per interval and process, and at most
-// a few at once per process, so a Guard that reports a pending release on every
-// heartbeat never loops. The claim in the worker row makes the start once-only
-// across replicas.
+// stackKitsUpdateEvaluator starts a node's pending update, and the read of what
+// it runs after one, off the heartbeat path: at most one evaluation per node per
+// interval and process, and at most a few at once per process, so a Guard that
+// reports a pending release on every heartbeat never loops. The claim in the
+// worker row makes the start once-only across replicas.
 type stackKitsUpdateEvaluator struct {
 	updates  WorkerStackKitsUpdates
 	interval time.Duration
@@ -133,7 +134,7 @@ func newStackKitsUpdateEvaluator(updates WorkerStackKitsUpdates) *stackKitsUpdat
 }
 
 func (ev *stackKitsUpdateEvaluator) observe(requestCtx context.Context, tenantID, workerID string, convergence *runtimeconvergence.Snapshot) {
-	if ev == nil || convergence == nil || !stackKitsUpdatePending(*convergence) {
+	if ev == nil || convergence == nil {
 		return
 	}
 	select {
@@ -142,6 +143,7 @@ func (ev *stackKitsUpdateEvaluator) observe(requestCtx context.Context, tenantID
 		// Busy: a later heartbeat of this node evaluates it.
 		return
 	}
+	pending := stackKitsUpdatePending(*convergence)
 	key := tenantID + "\x00" + workerID
 	now := time.Now()
 	ev.mu.Lock()
@@ -162,8 +164,17 @@ func (ev *stackKitsUpdateEvaluator) observe(requestCtx context.Context, tenantID
 		// Detached from the heartbeat, but on the same Guard-ingress login.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), time.Minute)
 		defer cancel()
-		if _, err := ev.updates.EvaluateStackKitsUpdate(ctx, tenantID, workerID); err != nil {
-			logger.Default().Warn("stackkits_update_evaluation_failed", "worker_id", workerID, "error", err.Error())
+		if pending {
+			started, err := ev.updates.EvaluateStackKitsUpdate(ctx, tenantID, workerID)
+			if err != nil {
+				logger.Default().Warn("stackkits_update_evaluation_failed", "worker_id", workerID, "error", err.Error())
+			}
+			if started != "" {
+				return
+			}
+		}
+		if _, err := ev.updates.VerifyAfterStackKitsUpdate(ctx, tenantID, workerID); err != nil {
+			logger.Default().Warn("applied_state_verify_failed", "worker_id", workerID, "error", err.Error())
 		}
 	}()
 }

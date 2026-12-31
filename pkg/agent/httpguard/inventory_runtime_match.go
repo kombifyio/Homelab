@@ -98,6 +98,7 @@ func mergeRuntimeMeasurement(declared, measured Service) Service {
 	// control plane recognizes a StackKit container the same way it recognizes
 	// an unmanaged one.
 	declared.Labels, declared.Fingerprint = measured.Labels, measured.Fingerprint
+	declared.Favicon = measured.Favicon
 	declared.ObservedRelations = measured.ObservedRelations
 	return declared
 }

@@ -55,12 +55,6 @@ type ServiceRuntimeRouteConfig struct {
 	// HostEligibility is the node eligibility of the host primitives' card
 	// admission (the same rules as the owner's host routes).
 	HostEligibility *HostOperationEligibility
-	// ManagedPoolEnabled reports whether the curated Managed Apps shared pool is
-	// enabled; nil checks HOMELAB_IONOS_SHARED_POOL_ENABLED.
-	ManagedPoolEnabled func() bool
-	// ManagedPoolExecutor dispatches tenant-scoped IONOS Shared Pool commands
-	// when managed migration execution is requested; nil fails closed with 503.
-	ManagedPoolExecutor ManagedPoolExecutor
 	// TerminalFacts is the server-level application terminal fact behind each
 	// service's `terminal` (design 9.2); nil reads it as not connected.
 	TerminalFacts *ServerTerminalFacts
@@ -135,8 +129,6 @@ type serviceRuntimeHandlers struct {
 	// commandChannelUnsupported serves a projector without cards.
 	commandChannelUnsupported        bool
 	hostEligibility                  *HostOperationEligibility
-	managedPoolEnabled               func() bool
-	managedPoolExecutor              ManagedPoolExecutor
 	adoptedEligibility               AdoptedRestartEligibilityChecker
 	requireGatewayAdoptedEligibility bool
 	adoptedEscalator                 AdoptedHAEscalator
@@ -207,18 +199,11 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 	if h.stackKitRelease == nil {
 		h.stackKitRelease = pinnedStackKitRelease()
 	}
-	h.managedPoolEnabled = cfg.ManagedPoolEnabled
-	if h.managedPoolEnabled == nil {
-		h.managedPoolEnabled = defaultManagedPoolEnabled
-	}
-	h.managedPoolExecutor = cfg.ManagedPoolExecutor
 	r.GET("/api/v1/services", h.list)
 	r.GET("/api/v1/services/{serviceId}", h.get)
 	r.GET("/api/v1/services/{serviceId}/automatic-update-holds", h.updateHolds)
 	r.POST("/api/v1/services/{serviceId}/automatic-update-holds/release", h.updateHolds)
 	r.GET("/api/v1/services/{serviceId}/enrichment", h.getServiceEnrichment)
-	r.GET("/api/v1/services/{serviceId}/managed-migration/eligibility", h.managedMigrationEligibility)
-	r.POST("/api/v1/services/{serviceId}/managed-migration", h.planManagedMigration)
 	r.POST("/api/v1/catalog/enrich", h.enrichCatalog)
 	r.GET("/api/v1/services/{serviceId}/metrics", h.serviceMetrics)
 	r.GET("/api/v1/service-applications", h.listApplications)

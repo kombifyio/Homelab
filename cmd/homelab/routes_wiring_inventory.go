@@ -170,10 +170,6 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	if engine := monitorAlertEngine(deps); engine != nil && serverRuntimeStore != nil {
 		engine.SetSuppression(maintenanceAlertSuppression(serverRuntimeStore))
 	}
-	var managedPoolExecutor routes.ManagedPoolExecutor
-	if deps.startup != nil {
-		managedPoolExecutor = deps.startup.managedPoolExecutor
-	}
 	var holds appupdateauthority.PostgresStore
 	if deps.v2 != nil && deps.v2.db != nil {
 		holds.DB = deps.v2.db.DB
@@ -221,7 +217,6 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		Store:       serviceRuntimeStore, Stacks: stackStores.Stacks, Servers: serverRuntimeStore, Jobs: stackStores.Jobs, Orchestrator: deps.orch,
 		Page:                             servicePageStore(deps.v2),
 		ActionCards:                      actionCards,
-		ManagedPoolExecutor:              managedPoolExecutor,
 		TerminalFacts:                    state.terminalFacts,
 		RepairRefusals:                   repairRefusals,
 		AdoptedRestartEligibility:        serviceAdoptedEligibility,

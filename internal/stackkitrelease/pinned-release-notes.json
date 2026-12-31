@@ -1,8 +1,122 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.72.65",
+  "version": "v0.72.69",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.72.69",
+      "date": "2026-12-31",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "storage",
+          "text": "keep each application's data on its chosen drive, never on the server's disk when the drive is gone, and copy a memory card without touching it"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "guard included off-site copies and scope Kopia migration"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "show for each kind of data what a restore brings back, and check the saved recovery key"
+        },
+        {
+          "kind": "added",
+          "scope": "catalog",
+          "text": "the Wiki of a home follows our newest verified image"
+        },
+        {
+          "kind": "added",
+          "scope": "drive",
+          "text": "a disk is formatted only after all of it was read as empty, and every drive states its physical disk, age and uses"
+        },
+        {
+          "kind": "added",
+          "scope": "storage",
+          "text": "recommend household storage from measured free space and planned growth"
+        },
+        {
+          "kind": "added",
+          "scope": "catalog",
+          "text": "core versions wait for the owner, and a home is set up with them first"
+        },
+        {
+          "kind": "fixed",
+          "scope": "catalog",
+          "text": "raise installed images to their newest versions"
+        },
+        {
+          "kind": "fixed",
+          "scope": "network",
+          "text": "apply a new address only once it stays and only to a running home"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a home with Kopia 0.23 gets its local backup again"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.68",
+      "date": "2026-12-31",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "a new server asks kombify itself to be paired, switched off"
+        },
+        {
+          "kind": "added",
+          "scope": "logos",
+          "text": "draw every application's logo from kombify or the app itself and drop Logo Link"
+        },
+        {
+          "kind": "added",
+          "scope": "catalog",
+          "text": "homes install the newest application versions, raised every six hours"
+        },
+        {
+          "kind": "fixed",
+          "scope": "catalog",
+          "text": "the version raise survives an empty build cache"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.67",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "use-cases",
+          "text": "the paired host gets its own access to Navidrome"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "backup and network watcher survive a StackKits update"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "updates work on a home nobody reached over SSH since its start"
+        }
+      ]
+    },
+    {
+      "version": "v0.72.66",
+      "date": "2026-12-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "ente",
+          "text": "publish temporary operator counts from a private node"
+        }
+      ]
+    },
     {
       "version": "v0.72.65",
       "date": "2026-12-30",
@@ -436,72 +550,8 @@
           "text": "keep gVisor APT inputs readable under a restrictive umask"
         }
       ]
-    },
-    {
-      "version": "v0.72.29",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "wizard",
-          "text": "adult, child or guest when choosing apps for a person"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "a waiting person tells the Owner with one tap"
-        }
-      ]
-    },
-    {
-      "version": "v0.72.28",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "verify signed homelab configurations before accepting them"
-        },
-        {
-          "kind": "fixed",
-          "scope": "cli",
-          "text": "a refused plan names the release that wrote it and the way on"
-        }
-      ]
-    },
-    {
-      "version": "v0.72.27",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "home-graph",
-          "text": "list and remove areas no room uses any more"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep shared homelab files readable across application updates"
-        }
-      ]
-    },
-    {
-      "version": "v0.72.26",
-      "date": "2026-12-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "advanced",
-          "text": "a change set can remove an app that leaves its Terramate root behind"
-        },
-        {
-          "kind": "fixed",
-          "scope": "checks",
-          "text": "read Homelab SSH controls from the host validator and restore Go formatting"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "4ed68147354032cbbb7726ab4a5cefdf588c630b268b788807187e3a73fe13df"
+  "releaseIndexSha256": "538db1c7fe7d622a34614192000b7824dd0df2f1f7bfbb12002ee4012840cb7c"
 }

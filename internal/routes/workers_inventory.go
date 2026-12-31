@@ -168,6 +168,9 @@ type workerInventoryService struct {
 	// own port; both feed pkg/appcatalog recognition on read.
 	Labels      map[string]string `json:"labels"`
 	Fingerprint string            `json:"fingerprint"`
+	// Favicon is the unit's own icon as an inline image, sent for a unit the
+	// Guard could not name; it is drawn for this account only.
+	Favicon string `json:"favicon"`
 	// ObservedRelations are the per-service relations the Guard read, each
 	// with its own observed_complete (httpguard.ObservedRelation). An older
 	// Guard sends none.
@@ -215,6 +218,9 @@ type runtimeAgentAuthContext struct {
 	// ProofThumbprint is the thumbprint of the key that signed the request's
 	// proof; empty for bearer requests.
 	ProofThumbprint string
+	// Identity is the bound host key this request was checked against; nil for
+	// bearer requests.
+	Identity *controlplane.WorkerIdentity
 }
 
 type committedWorkerInventory struct {

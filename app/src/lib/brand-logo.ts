@@ -56,6 +56,24 @@ export function isAppIconUrl(value: string): boolean {
   return rest.length > 0 && !/[\s?#\\]|\.\./.test(rest);
 }
 
+/** The Gateway's icon of an application's own website, read once per domain. */
+export const SITE_ICON_BASE = "https://api.kombify.io/v1/site-icons/";
+
+/** The favicon the Guard read from an application on the owner's own server. */
+const INLINE_FAVICON =
+  /^data:image\/(png|x-icon|gif|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Whether a recognition's logo may be drawn: our icon set, a website icon
+ * kombify serves, or the application's own favicon inline.
+ */
+export function isAppLogoUrl(value: string): boolean {
+  if (isAppIconUrl(value)) return true;
+  if (value.startsWith(SITE_ICON_BASE))
+    return /^[a-z0-9.-]+$/.test(value.slice(SITE_ICON_BASE.length));
+  return value.length <= 33 * 1024 && INLINE_FAVICON.test(value);
+}
+
 /**
  * Pick the logo of one application, or undefined to draw the monogram. A
  * "hidden" override ends the search: nothing else is shown for that app.

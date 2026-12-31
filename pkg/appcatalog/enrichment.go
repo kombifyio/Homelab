@@ -21,8 +21,6 @@ const (
 	EnrichSourceExa      = "exa"
 	EnrichSourceParallel = "parallel"
 	EnrichSourceFallback = "fallback"
-
-	contextDevLogoEndpoint = "https://logos.context.dev/"
 )
 
 // EnrichRequest identifies an application to resolve metadata for.
@@ -67,12 +65,11 @@ type SearchProvider interface {
 
 // EnricherConfig configures an Enricher.
 type EnricherConfig struct {
-	Providers        []SearchProvider
-	LogoLinkClientID string
-	LocalOnly        bool
-	CacheTTL         time.Duration
-	CacheMaxEntries  int
-	Now              func() time.Time
+	Providers       []SearchProvider
+	LocalOnly       bool
+	CacheTTL        time.Duration
+	CacheMaxEntries int
+	Now             func() time.Time
 }
 
 type enrichCacheEntry struct {
@@ -84,16 +81,16 @@ type enrichCacheEntry struct {
 // Enricher resolves application metadata in two tiers:
 //   - Tier 0 (instant, offline): embedded/released appcatalog + mirrored icons.
 //   - Tier 1 (optional Connected-mode): pluggable web search (TinyFish, Exa,
-//     Parallel) and Context.dev Logo Link fallback when no mirrored icon exists.
+//     Parallel). Logos come from the catalog entry (WebsiteLogo without a
+//     mirrored icon), never from a search.
 //
-// In local-only/offline mode Tier 1 and Context.dev are never called.
+// In local-only/offline mode Tier 1 is never called.
 type Enricher struct {
-	providers        []SearchProvider
-	logoLinkClientID string
-	localOnly        bool
-	cacheTTL         time.Duration
-	cacheMax         int
-	now              func() time.Time
+	providers []SearchProvider
+	localOnly bool
+	cacheTTL  time.Duration
+	cacheMax  int
+	now       func() time.Time
 
 	mu    sync.RWMutex
 	cache map[string]enrichCacheEntry
@@ -114,13 +111,12 @@ func NewEnricher(cfg EnricherConfig) *Enricher {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &Enricher{
-		providers:        append([]SearchProvider(nil), cfg.Providers...),
-		logoLinkClientID: strings.TrimSpace(cfg.LogoLinkClientID),
-		localOnly:        cfg.LocalOnly,
-		cacheTTL:         ttl,
-		cacheMax:         maxEntries,
-		now:              now,
-		cache:            make(map[string]enrichCacheEntry),
+		providers: append([]SearchProvider(nil), cfg.Providers...),
+		localOnly: cfg.LocalOnly,
+		cacheTTL:  ttl,
+		cacheMax:  maxEntries,
+		now:       now,
+		cache:     make(map[string]enrichCacheEntry),
 	}
 }
 
@@ -135,7 +131,7 @@ func (e *Enricher) ConnectedEnabled() bool {
 	if e == nil || e.localOnly {
 		return false
 	}
-	return len(e.providers) > 0 || e.logoLinkClientID != ""
+	return len(e.providers) > 0
 }
 
 // Enrich resolves metadata for req. It always succeeds fail-closed, falling back
@@ -242,13 +238,6 @@ func (e *Enricher) applyTier1(ctx context.Context, req EnrichRequest, meta *Enri
 					break
 				}
 			}
-		}
-	}
-	// Context.dev Logo Link fallback: only when Connected mode is active,
-	// brand_domain is known, no mirrored icon exists, and LogoRemoved is false.
-	if !e.localOnly && e.logoLinkClientID != "" && meta.BrandDomain != "" && meta.Logo == nil && !meta.LogoRemoved {
-		if logoURL := ContextDevLogoURL(meta.BrandDomain, e.logoLinkClientID); logoURL != "" {
-			meta.IconURL = logoURL
 		}
 	}
 }
@@ -378,20 +367,6 @@ func isValidPublicDomain(host string) bool {
 		}
 	}
 	return true
-}
-
-// ContextDevLogoURL builds the Context.dev Logo Link URL for a validated
-// public brand domain and client ID. Returns "" if inputs are invalid.
-func ContextDevLogoURL(domain, clientID string) string {
-	domain = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), "www.")
-	clientID = strings.TrimSpace(clientID)
-	if clientID == "" || !isValidPublicDomain(domain) {
-		return ""
-	}
-	q := url.Values{}
-	q.Set("domain", domain)
-	q.Set("client_id", clientID)
-	return contextDevLogoEndpoint + "?" + q.Encode()
 }
 
 func normalizeSourceRepoURL(repo string) string {

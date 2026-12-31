@@ -85,7 +85,8 @@ type StackAppliedState struct {
 // under other names (older versions used the server's host name) are about the
 // same node, so this newer proof replaces them. FromVerify marks a Verify of persisted Apply evidence:
 // it only re-verifies an existing row whose recorded release equals Release,
-// because the Verify names its own release, not the one that applied.
+// because the Verify names its own release, not the one that applied. After an
+// update or a way back the row names none, and the Verify's release fills it.
 type AppliedStateVerification struct {
 	SourceCommandID string
 	TenantID        string
@@ -219,17 +220,21 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 			args := []any{tenantID, stackID, nodeRef, strings.TrimSpace(v.ServerIDs[nodeRef]), v.Release.Version, v.Release.ArchiveSHA256,
 				v.Release.IndexSHA256, v.PlanHash, v.ApplyResultHash, nullableTime(v.AppliedAt), now, string(raw), jobID, v.SourceOperation, editionBinding}
 			if v.FromVerify {
-				// Only the release recorded for the node may verify it again.
+				// Only the release recorded for the node may verify it again. An
+				// update or a way back leaves none: StackKits verifies only a
+				// home its own release applied, so a Verify that passed names it.
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE stack_applied_states SET
 						server_id = NULLIF($4, ''), generation = generation + 1, status = 'verified', reason_code = NULL,
+						release_version = $5, release_archive_sha256 = COALESCE(release_archive_sha256, NULLIF($6, '')),
 						release_index_sha256 = COALESCE(NULLIF($7, ''), release_index_sha256),
 						release_edition_binding = COALESCE(NULLIF($15, '')::jsonb, release_edition_binding), plan_hash = NULLIF($8, ''),
 						apply_result_hash = $9, applied_at = $10, verified_at = $11, checked_at = NULL, workloads = $12::jsonb,
 						source_job_id = $13, source_operation = $14, observed_at = $11, updated_at = now()
 					WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
-						AND release_version = $5 AND COALESCE(release_archive_sha256, '') = $6
-						AND (release_index_sha256 IS NULL OR release_index_sha256 = NULLIF($7, ''))
+						AND ((release_version = $5 AND COALESCE(release_archive_sha256, '') = $6
+								AND (release_index_sha256 IS NULL OR release_index_sha256 = NULLIF($7, '')))
+							OR (release_version IS NULL AND status = 'unverified' AND source_operation IN ('upgrade', 'rollback')))
 						AND source_job_id IS DISTINCT FROM $13 AND observed_at <= $11
 						AND (status = 'unverified' OR apply_result_hash IS DISTINCT FROM $9 OR server_id IS DISTINCT FROM NULLIF($4, '')
 							OR (release_index_sha256 IS NULL AND $7 <> '')
@@ -367,6 +372,90 @@ func (s *PostgresStore) RecordAppliedStateConfirmation(ctx context.Context, v Ap
 			tenantID, stackID, v.CheckedAt.UTC(), strings.TrimSpace(v.NodeRef))
 		return err
 	}))
+}
+
+// workerAppliedStateReadKey holds the last read of an unverified applied state
+// that Homelab started for a node without a click (ClaimAppliedStateRead).
+const workerAppliedStateReadKey = "applied_state_read"
+
+// UnreadAppliedState is a node whose applied state an update or a way back left
+// open. Mark names exactly this change of it.
+type UnreadAppliedState struct{ NodeRef, Mark string }
+
+// AppliedStateReads starts the read of what a home runs after an update.
+type AppliedStateReads interface {
+	// UnreadAppliedStates lists the nodes of the deployment an update or a way
+	// back left without a release.
+	UnreadAppliedStates(ctx context.Context, tenantID, stackID string) ([]UnreadAppliedState, error)
+	// ClaimAppliedStateRead reserves the read of one of them for the caller. It
+	// answers true at most once per retry for the same mark, whatever other
+	// process asks, and never while a job of the deployment is open.
+	ClaimAppliedStateRead(ctx context.Context, tenantID, workerID, stackID string, unread UnreadAppliedState, retry time.Duration) (bool, error)
+	// AppliedStateReadAlone reports whether no job of the deployment but jobID
+	// is open.
+	AppliedStateReadAlone(ctx context.Context, tenantID, stackID, jobID string) (bool, error)
+}
+
+// unreadAppliedState is the condition both queries share. The mark changes with
+// each job that leaves the state open.
+const (
+	unreadAppliedState = `status = 'unverified' AND release_version IS NULL AND source_operation IN ('upgrade', 'rollback')`
+	unreadAppliedMark  = `stack_id || '/' || node_ref || '#' || generation || '#' || source_job_id`
+)
+
+func (s *PostgresStore) UnreadAppliedStates(ctx context.Context, tenantID, stackID string) ([]UnreadAppliedState, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("controlplane: database not configured")
+	}
+	unread, err := queryTenantRows(ctx, s, tenantID, `
+		SELECT node_ref, `+unreadAppliedMark+` FROM stack_applied_states
+		WHERE tenant_id = $1 AND stack_id = $2 AND `+unreadAppliedState+` ORDER BY node_ref`,
+		func(row rowScanner) (*UnreadAppliedState, error) {
+			var found UnreadAppliedState
+			return &found, row.Scan(&found.NodeRef, &found.Mark)
+		}, stackID)
+	return unread, appliedStateError(err)
+}
+
+func (s *PostgresStore) ClaimAppliedStateRead(ctx context.Context, tenantID, workerID, stackID string, unread UnreadAppliedState, retry time.Duration) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("controlplane: database not configured")
+	}
+	claimed := false
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		// The row of the worker is the lock: a second process waits for it and
+		// then finds the claim of the first.
+		result, err := tx.ExecContext(ctx, `
+			UPDATE workers SET resources_json = COALESCE(resources_json, '{}'::jsonb) ||
+				jsonb_build_object('`+workerAppliedStateReadKey+`', jsonb_build_object('mark', $5::text, 'at', extract(epoch FROM now())))
+			WHERE tenant_id = $1 AND id = $2
+				AND ((resources_json->'`+workerAppliedStateReadKey+`'->>'mark') IS DISTINCT FROM $5
+					OR (resources_json->'`+workerAppliedStateReadKey+`'->>'at')::numeric <= extract(epoch FROM now()) - $6)
+				AND EXISTS (SELECT 1 FROM stack_applied_states WHERE tenant_id = $1 AND stack_id = $3 AND node_ref = $4
+					AND `+unreadAppliedState+` AND `+unreadAppliedMark+` = $5)
+				AND NOT EXISTS (SELECT 1 FROM jobs WHERE tenant_id = $1 AND stack_id = $3
+					AND state IN ('pending', 'waiting', 'running'))`,
+			tenantID, workerID, stackID, unread.NodeRef, unread.Mark, retry.Seconds())
+		if err != nil {
+			return err
+		}
+		rows, err := result.RowsAffected()
+		claimed = err == nil && rows == 1
+		return err
+	})
+	return claimed, appliedStateError(err)
+}
+
+func (s *PostgresStore) AppliedStateReadAlone(ctx context.Context, tenantID, stackID, jobID string) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, fmt.Errorf("controlplane: database not configured")
+	}
+	alone := false
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM jobs WHERE tenant_id = $1 AND stack_id = $2 AND id <> $3
+			AND state IN ('pending', 'waiting', 'running'))`, tenantID, stackID, jobID).Scan(&alone)
+	})
+	return alone, appliedStateError(err)
 }
 
 func (s *PostgresStore) ListStackAppliedStates(ctx context.Context, tenantID, stackID string) ([]StackAppliedState, error) {

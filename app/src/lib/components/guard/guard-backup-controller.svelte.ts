@@ -7,11 +7,13 @@ import {
   extractRemoteCopyCapSummary,
   stackKitRecoveryPoints,
   stackKitOffsiteCopy,
+  stackKitRecoveryReceipts,
   stackKitStagedRestore,
   stackKitRestoreOutcome,
   stackKitBackupResultMatchesScope,
   type StackKitRecoveryPoint,
   type StackKitOffsiteCopy,
+  type RecoveryReceipts,
   type StackKitBackupOperation,
   type StackKitRestoreBinding,
   type StackKitRestoreAdmission,
@@ -85,6 +87,10 @@ export function createGuardBackupController(options: BackupOptions) {
   // This server's newest remote copy, when its backup status reports an
   // attached store. Null on a server without one (its backup stays local).
   let offsiteCopy = $state<StackKitOffsiteCopy | null>(null);
+  // What a restore brings back per kind of data; null also for a server whose
+  // release does not report it (`statusRead` tells the two apart).
+  let receipts = $state<RecoveryReceipts | null>(null);
+  let statusRead = $state(false);
   let backupErrorDetails = $state<unknown>(undefined);
   let selectedAnchor = $state("");
   let confirmingRestore = $state(false);
@@ -123,6 +129,8 @@ export function createGuardBackupController(options: BackupOptions) {
       closeBackupJob();
       recoveryPoints = [];
       offsiteCopy = null;
+      receipts = null;
+      statusRead = false;
       backupErrorDetails = undefined;
       selectedAnchor = "";
       confirmingRestore = false;
@@ -284,6 +292,8 @@ export function createGuardBackupController(options: BackupOptions) {
           if (operation === "backup_status") {
             recoveryPoints = stackKitRecoveryPoints(job.result, node, scope);
             offsiteCopy = stackKitOffsiteCopy(job.result, node, scope);
+            receipts = stackKitRecoveryReceipts(job.result, node, scope);
+            statusRead = true;
             backupErrorDetails = undefined;
             inventory.refresh();
             selectedAnchor = "";
@@ -321,6 +331,8 @@ export function createGuardBackupController(options: BackupOptions) {
         }
         recoveryPoints = [];
         offsiteCopy = null;
+        receipts = null;
+        statusRead = false;
         selectedAnchor = "";
         backupPhase = "loaded";
         close();
@@ -358,6 +370,8 @@ export function createGuardBackupController(options: BackupOptions) {
     backupErrorDetails = undefined;
     recoveryPoints = [];
     offsiteCopy = null;
+    receipts = null;
+    statusRead = false;
     selectedAnchor = "";
     confirmingRestore = false;
     backupPhase = "loading";
@@ -397,6 +411,8 @@ export function createGuardBackupController(options: BackupOptions) {
       backupError = parsed.message;
       backupErrorDetails = parsed.details;
       offsiteCopy = null;
+      receipts = null;
+      statusRead = false;
       backupPhase = "loaded";
     }
   }
@@ -674,6 +690,16 @@ export function createGuardBackupController(options: BackupOptions) {
     },
     get offsiteCopy() {
       return offsiteCopy;
+    },
+    get receipts() {
+      return receipts;
+    },
+    get statusRead() {
+      return statusRead;
+    },
+    /** The copy the plan includes, as Homelab last knew it. */
+    get remoteCopy() {
+      return inventory.current?.remote_copy;
     },
     get phase() {
       return backupPhase;

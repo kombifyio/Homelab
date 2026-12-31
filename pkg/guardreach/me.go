@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -32,6 +33,14 @@ type MeError struct {
 
 func (e *MeError) Error() string {
 	return fmt.Sprintf("kombify.me answered HTTP %d (%s)", e.Status, firstNonEmpty(e.ReasonCode, "no reason code"))
+}
+
+// saysMe reports whether kombify.me refused a Guard binding call with this status
+// for this reason. Its Guard API names every reason with the prefix guard_relay_.
+// The same words under another status, a 503 say, decide nothing.
+func saysMe(err error, status int, reason string) bool {
+	var denial *MeError
+	return errors.As(err, &denial) && denial.Status == status && denial.ReasonCode == "guard_relay_"+reason
 }
 
 func meFailure(err error) error {
@@ -100,6 +109,9 @@ type RoutePlacement struct {
 	// and a flat route would make the base flat for good. A base that is flat
 	// or not the stack's domain refuses the route.
 	Zone string
+	// Passthrough serves every path unchanged. kombify.me confirms the address
+	// for linked Paperwork sign-in in this mode only (paperworkPassthrough).
+	Passthrough bool
 }
 
 // zoneOfAddress reports whether zone, <base>.kombify.me, can be the base
@@ -181,6 +193,9 @@ func (m *Me) EnsureRoute(ctx context.Context, address kombifyme.ManagedAddress, 
 			request["layout"] = layoutZone
 			routeName = service + "." + baseName
 		}
+		if place.Passthrough {
+			request["routing_mode"] = "passthrough"
+		}
 		route, err := m.client.Forward(ctx, http.MethodPost, "subdomains/auto-register/service", request, "")
 		if err != nil {
 			// If the lease sweep deleted the base or route while service
@@ -249,15 +264,22 @@ type MeRegistration struct {
 	KeyThumbprint                string
 	Generation                   int64
 	Routes                       []string
+	// KeySuccession proves a routine renewal: without it kombify.me takes a new
+	// key for a new server binding.
+	KeySuccession []string
 }
 
 // RegisterServer binds the server, its key and its routes at kombify.me. A
 // higher generation replaces worker and key and closes the old key's sessions.
 func (m *Me) RegisterServer(ctx context.Context, in MeRegistration) error {
-	response, err := m.client.Forward(ctx, http.MethodPut, "guard/servers", map[string]any{
+	request := map[string]any{
 		"tenant_id": in.TenantID, "server_id": in.ServerID, "owner_ref": in.Address.OwnerRef, "stack_ref": in.Address.StackRef,
 		"worker_id": in.WorkerID, "guard_key_thumbprint": in.KeyThumbprint, "generation": in.Generation, "routes": in.Routes,
-	}, "")
+	}
+	if len(in.KeySuccession) > 0 {
+		request["key_succession"] = in.KeySuccession
+	}
+	response, err := m.client.Forward(ctx, http.MethodPut, "guard/servers", request, "")
 	if err != nil {
 		return meFailure(err)
 	}
@@ -268,21 +290,26 @@ func (m *Me) RegisterServer(ctx context.Context, in MeRegistration) error {
 	return nil
 }
 
-// RevokeServer detaches one server. A server kombify.me never bound is not an
-// error: there is nothing to revoke.
-func (m *Me) RevokeServer(ctx context.Context, tenantID, serverID, reason string) error {
-	_, err := m.client.Forward(ctx, http.MethodPost, "guard/servers/revoke", map[string]any{
-		"tenant_id": tenantID, "server_id": serverID, "reason": reason,
+// RevokeServer detaches one server up to generation. It succeeds only when
+// kombify.me says that it keeps every registration up to there out, also one that
+// is still on its way to it, or that it holds a higher generation by now and
+// changed nothing. That it does not know the server is no such answer.
+func (m *Me) RevokeServer(ctx context.Context, tenantID, serverID string, generation int64, reason string) error {
+	response, err := m.client.Forward(ctx, http.MethodPost, "guard/servers/revoke", map[string]any{
+		"tenant_id": tenantID, "server_id": serverID, "generation": generation, "reason": reason,
 	}, "")
-	if err == nil {
+	if err != nil {
+		if failure := meFailure(err); !saysMe(failure, http.StatusConflict, "binding_superseded") {
+			return failure
+		}
 		return nil
 	}
-	failure := meFailure(err)
-	var denial *MeError
-	if errors.As(failure, &denial) && denial.Status == http.StatusNotFound && denial.ReasonCode == "binding_not_found" {
-		return nil
+	body, _ := response.Body.(map[string]any)
+	through, _ := body["revoked_through"].(float64)
+	if response.Status != http.StatusOK || body["state"] != "revoked" || through != math.Trunc(through) || int64(through) < generation {
+		return &MeError{Status: http.StatusBadGateway, ReasonCode: "revocation_unproven", Retryable: true}
 	}
-	return failure
+	return nil
 }
 
 // DeregisterBinding removes every kombify.me subdomain, install-zone wildcard

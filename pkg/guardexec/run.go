@@ -130,7 +130,10 @@ func ServeConnection(ctx context.Context, conn net.Conn, opts Options) error {
 		Backend: host, Replay: &FileReplay{Dir: filepath.Join(opts.StateDir, "admitted")},
 		AllowPeer: peerPolicy(opts.GuardUser), Log: opts.Log,
 		GuardIdentity: func() (guardbinding.GuardIdentity, error) { return guardbinding.ReadGuardIdentity(opts.StateDir) },
-		RILIdentity:   func() (nodeproof.Identity, error) { return nodeproof.LoadLocalIdentity(opts.StateDir) },
+		KeepEnrollment: func(id guardbinding.GuardIdentity, enrollment int64) error {
+			return guardbinding.KeepEnrollment(opts.StateDir, id, enrollment)
+		},
+		RILIdentity: func() (nodeproof.Identity, error) { return nodeproof.LoadLocalIdentity(opts.StateDir) },
 		Pins: func() ([]guardbinding.PinnedKey, error) {
 			return guardbinding.ReadPins(filepath.Join(opts.StateDir, guardbinding.PinFile))
 		},

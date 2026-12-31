@@ -321,6 +321,9 @@ func buildInventoryRegistryProjection(worker controlplane.Worker, nodeID string,
 		if fingerprint := boundedFingerprint(svc.Fingerprint); fingerprint != "" {
 			serviceMetadata[serviceFingerprintKey] = fingerprint
 		}
+		if favicon := boundedFavicon(svc.Favicon); favicon != "" {
+			serviceMetadata[serviceFaviconKey] = favicon
+		}
 		// Always written, so a report without relations (an older Guard, a
 		// unit no probe reads) replaces what an earlier report stored.
 		serviceMetadata[serviceObservedRelationsKey] = inventoryObservedRelations(svc.ObservedRelations)

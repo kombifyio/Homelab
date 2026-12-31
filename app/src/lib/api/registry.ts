@@ -100,6 +100,23 @@ export interface CanonicalGuardReachTarget {
   reason_code?: string;
 }
 
+/** Whether the owner's assistant may act for them on a server. */
+export interface CanonicalAgentLink {
+  state:
+    | "preparing"
+    | "awaiting_confirmation"
+    | "not_confirmed"
+    | "linked"
+    | "failed"
+    | "withdrawal_open";
+  /**
+   * Fixed code of what stopped a failed link, and of what a linked or not
+   * confirmed one still needs.
+   */
+  reason_code?: string;
+  updated_at?: string;
+}
+
 /**
  * kombify Guard reach as the control plane persisted it. `ready` is the
  * "Reachable and governed" state; nothing here is derived client-side, and a
@@ -123,6 +140,7 @@ export interface CanonicalGuardReach {
     reason_code?: string;
     reported_at?: string;
   };
+  agent_link?: CanonicalAgentLink;
   updated_at: string;
 }
 

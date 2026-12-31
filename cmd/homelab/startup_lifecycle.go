@@ -17,7 +17,6 @@ import (
 	"github.com/kombifyio/homelab/internal/backupjobs"
 	"github.com/kombifyio/homelab/internal/homeassistant"
 	"github.com/kombifyio/homelab/internal/homerestore"
-	"github.com/kombifyio/homelab/internal/ionospooltunnel"
 	"github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/providercontrol"
@@ -54,12 +53,10 @@ import (
 )
 
 type startupContext struct {
-	poolTunnel          *ionospooltunnel.Tunnel
-	managedPoolExecutor routes.ManagedPoolExecutor
-	cfg                 *config.Config
-	identity            instance.Identity
-	enrollmentResolver  *enrollment.Resolver
-	enrollment          enrollment.Enrollment
+	cfg                *config.Config
+	identity           instance.Identity
+	enrollmentResolver *enrollment.Resolver
+	enrollment         enrollment.Enrollment
 }
 
 type v2Boot struct {

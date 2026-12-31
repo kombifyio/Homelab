@@ -43,7 +43,10 @@ type backupLook struct {
 // there. Every backup, copy, restore and Apply changes the records of the home,
 // so the next question after it looks.
 // An answer that is not healthy is never kept.
-func (o *Observer) BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error) {
+func (o *Observer) BackupStatus(ctx context.Context, params BackupStatusParams) (answer Observation, err error) {
+	// Looked at each time and never kept with an answer.
+	watch := o.repairNetworkWatch(ctx, agentpkg.HostSecurityWorkspace())
+	defer func() { answer.NetworkWatch = watch }()
 	mark, applied := o.homeMark()
 	if params.Known && mark != "" && !backupProgramGone(agentpkg.HostSecurityWorkspace()) && agentpkg.ObserveStackKitHome(ctx).State != nodehome.StateNone {
 		if look, ok := o.keptBackupLook(); ok && look.Home == mark && look.holds(time.Now()) {

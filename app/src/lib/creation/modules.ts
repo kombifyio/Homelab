@@ -155,6 +155,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         modernFounding: frame.context.features.isEnabled(
           MODERN_HOMELAB_FOUNDING_FLAG,
         ),
+        storageHeld: Boolean(frame.storageHold),
         fitEnabled: frame.context.features.isEnabled("server_hardware_fit"),
         recommendationState: frame.recommendationState,
         detectedExistingApps: frame.detectedExistingApps,

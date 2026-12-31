@@ -207,18 +207,26 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		if !command.OwnerApproved || len(request) == 0 || len(request) > stackkitcommand.MaxAgentLinkRequestBytes {
 			return nil, fmt.Errorf("StackKit agent link install requires Owner approval and a bounded request")
 		}
-		return []string{
+		args := []string{
 			"identity", "agent-link", "install",
 			"--file", stackKitAgentLinkRequestPath,
 			"--expect-sha256", stackkitcommand.AgentLinkRequestDigest(request),
-			"--wait", stackkitcommand.AgentLinkOwnerWait,
-			"--owner-approve", "--json",
-		}, nil
+		}
+		if attempt := stackkitcommand.AgentLinkRequestAttempt(request); attempt != 0 {
+			args = append(args, "--attempt", strconv.FormatInt(attempt, 10), "--wait", "0s")
+		} else {
+			args = append(args, "--wait", stackkitcommand.AgentLinkOwnerWait)
+		}
+		return append(args, "--owner-approve", "--json"), nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE:
 		if !command.OwnerApproved {
 			return nil, fmt.Errorf("StackKit agent link removal requires Owner approval")
 		}
-		return []string{"identity", "agent-link", "remove", "--owner-approve", "--json"}, nil
+		args := []string{"identity", "agent-link", "remove"}
+		if attempt := stackkitcommand.AgentLinkRequestAttempt(command.AgentLinkRequest); attempt != 0 {
+			args = append(args, "--attempt", strconv.FormatInt(attempt, 10))
+		}
+		return append(args, "--owner-approve", "--json"), nil
 	default:
 		return nil, fmt.Errorf("unsupported StackKit operation %s", command.Operation.String())
 	}

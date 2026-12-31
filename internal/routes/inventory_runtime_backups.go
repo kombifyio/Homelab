@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kombifyio/homelab/internal/protection"
+	"github.com/kombifyio/homelab/internal/storagerisk"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -116,10 +117,13 @@ type runtimeBackupServer struct {
 	RemoteCopy *runtimeBackupRemoteCopy `json:"remote_copy,omitempty"`
 	// OffsiteConfigured is true once a finished remote copy exists that can
 	// still be read. OffsiteStoredBytes is the measured size of the whole
-	// store, not of one copy.
+	// store, not of one copy. RemoteCopyMaxBytes is the fixed size the plan's
+	// remote copy may reach, the limit that size is admitted against; it is
+	// absent without a fixed limit.
 	OffsiteConfigured  bool                   `json:"offsite_configured"`
 	OffsiteStoredBytes *int64                 `json:"offsite_stored_bytes,omitempty"`
 	OffsiteMeasuredAt  *time.Time             `json:"offsite_measured_at,omitempty"`
+	RemoteCopyMaxBytes *int64                 `json:"remote_copy_max_bytes,omitempty"`
 	Schedule           *runtimeBackupSchedule `json:"schedule,omitempty"`
 	// Recent is the outcome of the newest backup run per UTC day, newest first,
 	// for the last days that had a run. A day without a run has no entry.
@@ -183,8 +187,12 @@ type runtimeBackups struct {
 	// Homes is the verdict about each whole home, made for its owner only. It is
 	// absent when none could be made and when the read names one server: a home
 	// without a verdict is never to be taken for a protected one.
-	Homes   []protection.Verdict  `json:"homes,omitempty"`
-	Servers []runtimeBackupServer `json:"servers"`
+	Homes []protection.Verdict `json:"homes,omitempty"`
+	// StorageRisks is what is at risk on the storage of those homes, the most
+	// urgent first (storagerisk.Fact). It is absent when Homes is: an absent
+	// list is never to be taken for storage without a risk.
+	StorageRisks []storagerisk.Fact    `json:"storage_risks,omitzero"`
+	Servers      []runtimeBackupServer `json:"servers"`
 }
 
 func (h inventoryHandlers) httpInternalRuntimeBackups(e *httpx.Event) error {
@@ -229,7 +237,7 @@ func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventory
 		response.Servers = append(response.Servers, server)
 	}
 	if serverID == "" {
-		response.Homes = h.homeVerdicts(ctx, app, scope, facts, response.Servers, views, postureReadable)
+		response.Homes, response.StorageRisks = h.homeVerdicts(ctx, app, scope, facts, response.Servers, views, postureReadable, storageDisks(ctx, reader, readScope, now))
 	}
 	return response, nil
 }
@@ -297,6 +305,9 @@ func (h inventoryHandlers) runtimeBackupServerFrom(fact controlplane.InventoryBa
 		ServerID: fact.ServerID, State: guardposture.RecoveryUnknown, ReasonCode: "posture_unavailable",
 		OffsiteConfigured: fact.OffsiteConfigured, OffsiteStoredBytes: fact.StoredBytes, OffsiteMeasuredAt: fact.UsageMeasuredAt,
 		RemoteCopy: runtimeBackupRemoteCopyFrom(fact.RemoteCopy), Recent: []runtimeBackupDay{},
+	}
+	if limit := fact.RemoteCopyMaxBytes; limit != nil && *limit > 0 {
+		server.RemoteCopyMaxBytes = limit
 	}
 	switch {
 	case !postureReadable:

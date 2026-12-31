@@ -76,6 +76,12 @@ export {
   stackKitRestoreOutcome,
   runStackKitLifecycleOperation,
 } from "./stacks/backups";
+export {
+  stackKitRecoveryReceipts,
+  type RecoveryKind,
+  type RecoveryKindReceipt,
+  type RecoveryReceipts,
+} from "./stacks/recovery-receipts";
 
 // Stack operations and server payloads
 export type {

@@ -85,6 +85,8 @@ type portProbe struct {
 	scheme string
 	// app is the application id the responses fingerprinted, or "".
 	app string
+	// mark is the port's own icon, read only when nothing fingerprinted it.
+	mark string
 }
 
 // portProber probes one port. Production uses probeOnePort; it is a seam so a
@@ -291,6 +293,11 @@ func applyFingerprint(service *Service, job probeJob, observed []observedPort, h
 		return
 	}
 	service.Fingerprint = best.probe.app
+	// Only an application the catalog cannot draw carries its icon, so a report
+	// stays small.
+	if entry := appcatalog.Match(serviceSubject(*service)); entry == nil || entry.Logo == nil {
+		service.Favicon = best.probe.mark
+	}
 	if address := hostForPublishedPort(best.port.bind, host); address != "" {
 		service.InternalAddress = best.probe.scheme + "://" +
 			net.JoinHostPort(address, strconv.Itoa(best.port.hostPort))

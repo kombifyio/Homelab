@@ -63,6 +63,8 @@ type Config struct {
 	Logger                         *slog.Logger
 	Now                            func() time.Time
 	PaperworkSignIn                PaperworkNodeCustody
+	// Connector asks for the pairing of this server's connector; nil never asks.
+	Connector ConnectorPairer
 }
 
 // Agent runs the exchange loop and owns the relay connection.
@@ -73,6 +75,9 @@ type Agent struct {
 
 	mu        sync.Mutex
 	proofSent map[string]time.Time
+	// connectorTask is nil while this server may not ask to be paired.
+	connectorTask   *guardreach.ConnectorPairingTask
+	connectorAsking bool
 }
 
 // New validates the configuration.
@@ -154,6 +159,7 @@ func (a *Agent) Run(ctx context.Context) {
 			proofs, deliverNow = a.answer(document)
 			wait = a.apply(ctx, document)
 			paperwork = a.answerPaperworkSignIn(ctx, document)
+			a.followConnectorPairing(ctx, document.ConnectorPairing)
 			if paperwork != nil && !document.PaperworkSignIn.Steady && wait > a.cfg.PendingInterval {
 				wait = a.cfg.PendingInterval
 			}
@@ -212,7 +218,7 @@ func (a *Agent) answer(document *guardreach.Document) ([]guardreach.ProofSubmiss
 		if throttled {
 			continue
 		}
-		proof, err := a.cfg.Manager.MintHostProof(guardidentity.HostProofInput{
+		proof, succession, err := a.cfg.Manager.MintConnectProof(guardidentity.HostProofInput{
 			Issuer: request.WorkerID, Subject: request.ServerID, TenantID: request.TenantID,
 			Audience: guardidentity.AudienceConnect, Generation: request.Generation, Now: a.cfg.Now(),
 		})
@@ -220,7 +226,7 @@ func (a *Agent) answer(document *guardreach.Document) ([]guardreach.ProofSubmiss
 			a.log.Warn("guard_reach_proof_not_minted", "error", err.Error())
 			continue
 		}
-		out = append(out, guardreach.ProofSubmission{Audience: request.Audience, Generation: request.Generation, Proof: proof})
+		out = append(out, guardreach.ProofSubmission{Audience: request.Audience, Generation: request.Generation, Proof: proof, KeySuccession: succession})
 	}
 	return out, len(out) > 0
 }

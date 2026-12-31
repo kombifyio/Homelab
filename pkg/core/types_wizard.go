@@ -33,6 +33,9 @@ type WizardRecommendationRequest struct {
 	ComputeProfile      string                       `json:"compute_profile,omitempty"`
 	UseCaseSettings     map[string]map[string]any    `json:"use_case_settings,omitempty"`
 	UseCaseCapabilities map[string]map[string]string `json:"use_case_capabilities,omitempty"`
+	// StorageNeed is the household's own library estimate. Without it the
+	// selected use cases' released storage footprints are the whole need.
+	StorageNeed *WizardStorageNeed `json:"storage_need,omitempty"`
 }
 
 // WizardObservedHostCapacity carries scoped, observed inventory from a

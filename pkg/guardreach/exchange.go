@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 )
 
@@ -33,6 +36,9 @@ type ProofSubmission struct {
 	Audience   string `json:"audience"`
 	Generation int64  `json:"generation"`
 	Proof      string `json:"proof"`
+	// KeySuccession is the Guard's last key renewals, each stated by the older
+	// key; Connect keeps the server's pairing only with it.
+	KeySuccession []string `json:"key_succession,omitempty"`
 }
 
 // RelayStatus is the Guard's own report of its relay connection.
@@ -44,9 +50,12 @@ type RelayStatus struct {
 
 // ExchangeRequest is what a Guard sends on each reach exchange.
 type ExchangeRequest struct {
-	Proofs          []ProofSubmission      `json:"proofs,omitempty"`
-	Relay           *RelayStatus           `json:"relay,omitempty"`
-	PaperworkSignIn *PaperworkSignInReport `json:"paperwork_sign_in,omitempty"`
+	// Identity is what the control plane read to sign the Guard in for this
+	// request; the Guard itself does not send it.
+	Identity        *controlplane.WorkerIdentity `json:"-"`
+	Proofs          []ProofSubmission            `json:"proofs,omitempty"`
+	Relay           *RelayStatus                 `json:"relay,omitempty"`
+	PaperworkSignIn *PaperworkSignInReport       `json:"paperwork_sign_in,omitempty"`
 }
 
 // ProofRequest asks the Guard to mint one host proof with exactly these claims.
@@ -81,6 +90,16 @@ type Document struct {
 	KombifyMe       *RelayTarget         `json:"kombify_me,omitempty"`
 	ProofRequests   []ProofRequest       `json:"proof_requests,omitempty"`
 	PaperworkSignIn *PaperworkSignInTask `json:"paperwork_sign_in,omitempty"`
+	// ConnectorPairing lets the server ask kombify to pair its connector.
+	ConnectorPairing *ConnectorPairingTask `json:"connector_pairing,omitempty"`
+}
+
+// ConnectorPairingTask names the Connect tenant that lists the server. The
+// Gateway compares it with its own directory; Homelab pairs nothing with it.
+type ConnectorPairingTask struct {
+	TenantID string `json:"tenant_id"`
+	// Grant is signed for this Guard's privileged half, which refuses without it.
+	Grant *guardbinding.ConnectorPairingGrant `json:"grant,omitempty"`
 }
 
 // Exchange handles one Guard exchange: it records the Guard's relay report,
@@ -109,7 +128,7 @@ func (s *Service) Exchange(ctx context.Context, tenantID, workerID string, req E
 			continue
 		}
 		var regErr error
-		resolvedSignIn, regErr = s.registerConnect(ctx, tenantID, workerID, submission.Proof)
+		resolvedSignIn, regErr = s.registerConnect(ctx, tenantID, workerID, submission, req.Identity)
 		if regErr != nil {
 			s.log.Warn("guard_reach_connect_registration_failed", "worker_id", workerID, "error", regErr.Error())
 		}
@@ -158,8 +177,16 @@ func (s *Service) document(ctx context.Context, row Row, resolvedSignIn *signInO
 			TenantID: row.TenantID, ServerID: row.ServerID, WorkerID: row.WorkerID, Generation: row.Generation, Address: row.Me.Ref,
 			TargetPort: row.Public.Port,
 		}
+	} else if progress := row.PaperworkSignIn; progress.active() && !progress.broken(row) && progress.renewing(row) {
+		// kombify.me still serves the address for the key before: the Guard keeps the
+		// session it has until the new key is registered there.
+		doc.KombifyMe = &RelayTarget{
+			State: string(TargetRegistered), RelayURL: s.cfg.RelayURL, Audience: guardidentity.AudienceRelay,
+			TenantID: row.TenantID, ServerID: row.ServerID, WorkerID: row.WorkerID, Generation: progress.Generation,
+			Address: strings.TrimPrefix(progress.Origin, "https://"), TargetPort: row.Public.Port,
+		}
 	}
-	needProof := row.ProofWanted(now) || (s.cfg.AgentLinks != nil && row.agentKeyRefreshWanted(now)) || s.paperworkOriginRefresh(row)
+	needProof := row.ProofWanted(now) || row.enrollmentWanted(now) || s.dailyRefreshWanted(row, now) || s.paperworkOriginRefresh(row, now)
 	if !needProof && s.signInOriginEligible(row, now) {
 		var want signInOriginDecision
 		if resolvedSignIn != nil {
@@ -176,6 +203,9 @@ func (s *Service) document(ctx context.Context, row Row, resolvedSignIn *signInO
 		}}
 	}
 	doc.PaperworkSignIn = s.paperworkTask(row)
+	if s.cfg.ServerKeyPairing && row.ConnectTenantID != "" {
+		doc.ConnectorPairing = &ConnectorPairingTask{TenantID: row.ConnectTenantID}
+	}
 	return doc
 }
 
@@ -257,6 +287,7 @@ type View struct {
 	// panel shows as "Not enabled" with an enable action.
 	Public          ViewPublic           `json:"public"`
 	PaperworkSignIn *PaperworkSignInView `json:"paperwork_sign_in,omitempty"`
+	AgentLink       *ViewAgentLink       `json:"agent_link,omitempty"`
 	UpdatedAt       time.Time            `json:"updated_at"`
 }
 
@@ -292,7 +323,7 @@ type ViewRelay struct {
 // generation than the binding) read as pending, never as reachable.
 func ViewOf(row Row) View {
 	view := View{State: ReadinessState(row), Generation: row.Generation, UpdatedAt: row.UpdatedAt}
-	view.PaperworkSignIn = paperworkSignInView(row)
+	view.PaperworkSignIn, view.AgentLink = paperworkSignInView(row), agentLinkView(row)
 	if row.Public.Enabled {
 		view.Public = ViewPublic{
 			Enabled: true, Service: row.Public.Service, Scheme: row.Public.Scheme, TargetPort: row.Public.Port,

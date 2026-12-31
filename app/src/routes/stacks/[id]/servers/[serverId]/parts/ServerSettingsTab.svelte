@@ -4,6 +4,7 @@
   import type { StackServerDetailsPayload } from "#lib/api/stacks.js";
   import ManagedRuntimeRecreatePanel from "#lib/components/managed-runtime/ManagedRuntimeRecreatePanel.svelte";
   import ServerAgentActionsSetting from "#lib/components/server-access/ServerAgentActionsSetting.svelte";
+  import ServerAgentLinkSetting from "#lib/components/server-access/ServerAgentLinkSetting.svelte";
   import ServerConnectorSetting from "#lib/components/server-access/ServerConnectorSetting.svelte";
   import ServerExecutionNodeSetting from "#lib/components/server-access/ServerExecutionNodeSetting.svelte";
   import ServerTerminalAccessSetting from "#lib/components/server-access/ServerTerminalAccessSetting.svelte";
@@ -116,6 +117,9 @@
       />
       <!-- The switch is stored on the canonical server; the route can carry the agent's worker id. -->
       <ServerAgentActionsSetting
+        serverId={canonicalServer?.id || details.server.server_id || serverId}
+      />
+      <ServerAgentLinkSetting
         serverId={canonicalServer?.id || details.server.server_id || serverId}
       />
       {#if canonicalServer && connector}

@@ -466,11 +466,6 @@ func serveControlPlane(ctx context.Context, deps *routeDeps, workers *controlPla
 		}
 	}()
 
-	defer func() {
-		if startup.poolTunnel != nil {
-			startup.poolTunnel.Close()
-		}
-	}()
 	transferRelay := bootTransferRelay(log)
 	if transferRelay != nil {
 		defer transferRelay.Close()

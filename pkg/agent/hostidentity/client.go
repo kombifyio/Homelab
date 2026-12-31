@@ -106,6 +106,8 @@ type Client struct {
 	mode       Mode
 	token      string
 	expires    time.Time
+	// continuity is what the last exchange said about a key rotation.
+	continuity guardidentity.KeyContinuity
 	// pendingApproval is set while a key bind waits for the owner; Maintain then
 	// looks again at pendingApprovalRetry instead of its slow cadence.
 	pendingApproval atomic.Bool
@@ -189,11 +191,23 @@ func (c *Client) Establish(ctx context.Context) (Mode, error) {
 		}
 		return ModeLegacy, err
 	}
-	if rotated := c.resolvePendingRotation(ctx); rotated {
-		c.log.Info("guard_identity_rotation_completed")
+	staged, unsettled := c.cfg.Manager.PendingRotation()
+	if staged != nil {
+		held, stagedErr := c.stagedKeyHeld(ctx, staged)
+		if held {
+			if err := c.cfg.Manager.CommitRotation(); err != nil {
+				return ModeLegacy, err
+			}
+			c.log.Info("guard_identity_rotation_completed")
+		}
+		unsettled = stagedErr
 	}
 	err := c.exchangeAndStore(ctx)
 	var apiErr *APIError
+	if unsettled != nil && errors.As(err, &apiErr) && apiErr.Reason == guardidentity.ReasonKeyMismatch {
+		// The control plane may hold the staged key: this is no lost binding yet.
+		return ModeLegacy, fmt.Errorf("an earlier key rotation is still unresolved: %w", unsettled)
+	}
 	if errors.As(err, &apiErr) && apiErr.Code == guardidentity.CodeProofInvalid && apiErr.Reason == guardidentity.ReasonIdentityUnbound {
 		if bindErr := c.bind(ctx); bindErr != nil {
 			if c.awaitingApproval(bindErr) {
@@ -423,13 +437,17 @@ func (c *Client) exchange(ctx context.Context) (string, time.Time, error) {
 	}
 	var envelope struct {
 		Data struct {
-			AccessToken string `json:"access_token"`
-			ExpiresIn   int    `json:"expires_in"`
+			AccessToken   string                      `json:"access_token"`
+			ExpiresIn     int                         `json:"expires_in"`
+			KeyContinuity guardidentity.KeyContinuity `json:"key_continuity"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(payload, &envelope) != nil || envelope.Data.AccessToken == "" || envelope.Data.ExpiresIn <= 0 {
 		return "", time.Time{}, errors.New("control plane returned an unusable access token response")
 	}
+	c.mu.Lock()
+	c.continuity = envelope.Data.KeyContinuity
+	c.mu.Unlock()
 	return envelope.Data.AccessToken, c.cfg.Now().Add(time.Duration(envelope.Data.ExpiresIn) * time.Second), nil
 }
 
@@ -543,41 +561,71 @@ func (c *Client) Rotate(ctx context.Context) error {
 	if c.Mode() != ModeHostKey {
 		return errors.New("key rotation requires an established host identity")
 	}
-	if c.cfg.Manager.PendingRotation() != nil {
-		// An earlier rotation got no definitive answer. Settle it first: the
-		// control plane may already hold the staged key, and submitting it
-		// again, or a fresh one, would race a rotation that already happened.
-		if c.resolvePendingRotation(ctx) {
+	if err := c.cfg.Manager.FinishSwap(); err != nil {
+		return err
+	}
+	staged, err := c.cfg.Manager.PendingRotation()
+	if err != nil {
+		return err
+	}
+	if staged != nil {
+		// An earlier rotation got no final answer. Settle it first: the control
+		// plane may already hold the staged key.
+		switch held, err := c.stagedKeyHeld(ctx, staged); {
+		case err != nil:
+			return fmt.Errorf("an earlier key rotation is still unresolved; it is retried on the next maintenance pass: %w", err)
+		case held:
 			c.log.Info("guard_identity_rotation_completed")
-			c.dropToken()
-			_, err := c.accessToken(ctx, true)
-			return err
+			return c.commitRotation(ctx)
 		}
-		if c.cfg.Manager.PendingRotation() != nil {
-			return errors.New("an earlier key rotation is still unresolved; it is retried on the next maintenance pass")
-		}
+	}
+	// The exchange also says whether a renewal now keeps the server's pairing.
+	if _, err := c.accessToken(ctx, true); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	continuity := c.continuity
+	c.mu.Unlock()
+	switch continuity.State {
+	case guardidentity.ContinuityNone, guardidentity.ContinuityRequired:
+	default:
+		return errors.New("the control plane cannot keep the server's pairing over a key rotation yet; the key stays and the rotation is retried")
 	}
 	next, err := c.cfg.Manager.StageRotation()
 	if err != nil {
 		return err
 	}
-	if err := c.submitRotation(ctx, next); err != nil {
+	if err := c.submitRotation(ctx, next, continuity); err != nil {
 		return err
 	}
-	if err := c.cfg.Manager.CommitRotation(); err != nil {
-		return err
-	}
+	return c.commitRotation(ctx)
+}
+
+func (c *Client) commitRotation(ctx context.Context) error {
+	committed := c.cfg.Manager.CommitRotation()
+	// Also after a failed file step the new key may be in use; the token of the old one is not.
 	c.dropToken()
-	_, err = c.accessToken(ctx, true)
+	if committed != nil {
+		return committed
+	}
+	_, err := c.accessToken(ctx, true)
 	return err
 }
 
-func (c *Client) submitRotation(ctx context.Context, next ed25519.PrivateKey) error {
+// maxRotationAnswer bounds the answer to a key rotation; a longer success answer
+// was not read in full and confirms nothing.
+const maxRotationAnswer = 64 << 10
+
+func (c *Client) submitRotation(ctx context.Context, next ed25519.PrivateKey, continuity guardidentity.KeyContinuity) error {
 	newProof, err := guardidentity.SignProof(next, guardidentity.ProofInput{Method: http.MethodPost, URL: c.cfg.Endpoints.RotateURL, Now: c.cfg.Now()})
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]any{"new_public_key": guardidentity.PublicJWK(next), "new_key_proof": newProof})
+	succession, err := c.cfg.Manager.StateSuccession(next, continuity)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(map[string]any{"new_public_key": guardidentity.PublicJWK(next), "new_key_proof": newProof, "key_succession": succession})
 	if err != nil {
 		return err
 	}
@@ -594,63 +642,69 @@ func (c *Client) submitRotation(ctx context.Context, next ed25519.PrivateKey) er
 		return err
 	}
 	defer func() { _ = response.Body.Close() }()
-	payload, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+	payload, err := io.ReadAll(io.LimitReader(response.Body, maxRotationAnswer+1))
+	if err != nil {
+		return fmt.Errorf("read the control plane's answer to the key rotation: %w", err)
+	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		apiErr := parseAPIError(response, payload, c.cfg.Now())
-		// Only a definitive refusal proves the control plane kept the current
-		// key. A gateway or server failure may follow an accepted rotation, so
-		// the staged key stays for resolvePendingRotation to settle.
-		if definitiveRefusal(apiErr) {
-			c.cfg.Manager.DiscardRotation()
-		}
-		return apiErr
+		// No answer to this request drops the staged key: a refused clock, a
+		// proxy or a lost connection says nothing about an earlier attempt that
+		// may have been accepted. stagedKeyHeld settles it.
+		return parseAPIError(response, payload, c.cfg.Now())
+	}
+	if len(payload) > maxRotationAnswer {
+		return errors.New("the control plane's answer to the key rotation is too long; the rotation is settled on the next maintenance pass")
+	}
+	if !namesKey(payload, next) {
+		return errors.New("the control plane did not confirm the new identity key; the rotation is settled on the next maintenance pass")
 	}
 	return nil
 }
 
-// definitiveRefusal reports a client-error answer that will not change on
-// retry. Server errors, 408 and 429 say nothing about what was committed.
-func definitiveRefusal(apiErr *APIError) bool {
-	return apiErr != nil && apiErr.Status >= http.StatusBadRequest && apiErr.Status < http.StatusInternalServerError &&
-		apiErr.Status != http.StatusRequestTimeout && apiErr.Status != http.StatusTooManyRequests
+// identityBindingHostKey is how the control plane names a worker bound to its host key.
+const identityBindingHostKey = "host_key"
+
+// namesKey reports whether an answer of the control plane says in full that key
+// is the bound identity key. A success without it, for example from a proxy, or
+// one that is cut off confirms nothing.
+func namesKey(payload []byte, key ed25519.PrivateKey) bool {
+	var envelope struct {
+		Data struct {
+			State         string `json:"identity_state"`
+			Binding       string `json:"identity_binding"`
+			KeyThumbprint string `json:"key_thumbprint"`
+		} `json:"data"`
+	}
+	thumbprint, err := guardidentity.PublicJWK(key).Thumbprint()
+	return err == nil && json.Unmarshal(payload, &envelope) == nil && envelope.Data.KeyThumbprint == thumbprint &&
+		envelope.Data.State == string(StateBound) && envelope.Data.Binding == identityBindingHostKey
 }
 
-// resolvePendingRotation finishes a rotation that was interrupted after the
-// control plane accepted it but before the key file switched.
-func (c *Client) resolvePendingRotation(ctx context.Context) bool {
-	next := c.cfg.Manager.PendingRotation()
-	if next == nil {
-		return false
-	}
-	// Try the staged key: if the control plane already rotated, it is accepted.
-	proof, err := guardidentity.SignProof(next, guardidentity.ProofInput{Method: http.MethodPost, URL: c.cfg.Endpoints.TokenURL, Now: c.cfg.Now()})
+// stagedKeyHeld asks the control plane whether the staged key is already the
+// identity key, by proving it. Only "this is not the key" is an answer; the
+// staged key is then submitted again. Everything else leaves both keys.
+func (c *Client) stagedKeyHeld(ctx context.Context, staged ed25519.PrivateKey) (bool, error) {
+	req, err := c.newRequest(ctx, c.cfg.Endpoints.TokenURL, nil, staged)
 	if err != nil {
-		return false
+		return false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.Endpoints.TokenURL, nil)
-	if err != nil {
-		return false
+	payload, err := c.do(req)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Code == guardidentity.CodeProofInvalid && apiErr.Reason == guardidentity.ReasonKeyMismatch {
+		return false, nil
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.cfg.AgentToken))
-	req.Header.Set(guardidentity.ProofHeader, proof)
-	if tenant := strings.TrimSpace(c.cfg.TenantID); tenant != "" {
-		req.Header.Set("X-Kombify-Tenant-ID", tenant)
+	if err == nil && !namesKey(payload, staged) {
+		return false, errors.New("the control plane did not say which identity key it holds")
 	}
-	if _, doErr := c.do(req); doErr != nil {
-		// Refused: the rotation never completed on the control plane, so the
-		// staged key is dropped and the current key stays. Any other failure
-		// leaves the staged key, which may be the only one still accepted.
-		var apiErr *APIError
-		if errors.As(doErr, &apiErr) && definitiveRefusal(apiErr) {
-			c.cfg.Manager.DiscardRotation()
-		}
-		return false
-	}
-	return c.cfg.Manager.CommitRotation() == nil
+	return err == nil, err
 }
 
-// MaybeRotate rotates the key when it is older than the rotation interval.
+// MaybeRotate rotates the key when it is older than the rotation interval. An
+// unfinished swap comes first: its record already carries the new key's age.
 func (c *Client) MaybeRotate(ctx context.Context) error {
+	if err := c.cfg.Manager.FinishSwap(); err != nil {
+		return err
+	}
 	if c.Mode() != ModeHostKey || c.cfg.Manager.KeyAge() < c.cfg.RotateAfter {
 		return nil
 	}

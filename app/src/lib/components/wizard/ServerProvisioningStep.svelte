@@ -25,6 +25,7 @@
     reviewMode = false,
     joinSurface = false,
     substepOffset = 0,
+    storageHeld = false,
     serverFit,
   }: {
     config: StackConfig;
@@ -41,6 +42,7 @@
      * CSS counters, so it cannot continue the count of the step on its own.
      */
     substepOffset?: number;
+    storageHeld?: boolean;
     serverFit?: ServerFit;
   } = $props();
 
@@ -98,7 +100,7 @@
       onChooseMode={controller.chooseMode}
     />
 
-    {#if controller.branch === "new" && !availability.managedRuntimeSelectable}
+    {#if controller.branch === "new" && !availability.managedRuntimeSelectable && !storageHeld}
       <ManagedAvailabilityNote
         planNeeded={availability.planNeeded}
         managedPlan={availability.managedPlan}
@@ -149,7 +151,7 @@
         <ManagedServerOptions
           bind:config
           bind:offeringReady={controller.offeringReady}
-          allowanceVerified={availability.managedRuntimeSelectable}
+          allowanceVerified={!storageHeld && availability.managedRuntimeSelectable}
           tierRequired={availability.managedAllowance === "tier_required"}
           providers={availability.visibleManagedProviders}
           onselect={controller.selectManagedProvider}

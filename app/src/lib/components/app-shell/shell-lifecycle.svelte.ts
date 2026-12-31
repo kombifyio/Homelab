@@ -1,3 +1,4 @@
+import { companion } from "#lib/creation/companion.js";
 import { browser } from "$app/env";
 import { afterNavigate } from "$app/navigation";
 import { page } from "$app/state";
@@ -106,13 +107,13 @@ export function createShellLifecycle(options: ShellLifecycleOptions) {
 
   // The account's AI use needs the signed-in session: read it again at every sign-in and sign-out.
   $effect(() => {
-    if (!authInitialized || onSso) return;
+    if (companion || !authInitialized || onSso) return;
     void authStore.isAuthenticated;
     void refreshAiSetup(true);
   });
 
   $effect(() => {
-    if (!authInitialized || onSso) {
+    if (companion || !authInitialized || onSso) {
       return;
     }
 
@@ -185,6 +186,13 @@ export function createShellLifecycle(options: ShellLifecycleOptions) {
   onMount(() => {
     const stopSessionDrafts = watchSessionDrafts();
     document.getElementById("homelab-initial-loading")?.remove();
+    if (companion) {
+      // Only the sheet lives here. No account menus, navigation previews or second Companion.
+      theme.init();
+      initI18n();
+      void authStore.init().then(() => deploymentMode.init(authStore.deploymentMode));
+      return stopSessionDrafts;
+    }
     // Initialize bridge early when in iframe to receive theme messages ASAP
     if (window.parent !== window) {
       initBridge();
